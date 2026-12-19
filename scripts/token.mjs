@@ -1,0 +1,10 @@
+import { createHmac } from "node:crypto";
+
+export function token(secret) {
+  const encode = value => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const now = Math.floor(Date.now()/1000);
+  const data = encode({alg:"HS256",typ:"JWT"})+"."+encode({
+    sub:"staff-cashier-a",iss:"taukei-local-auth",aud:"taukei-api",sv:1,iat:now,exp:now+3600
+  });
+  return data+"."+createHmac("sha256",secret).update(data).digest("base64url");
+}

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { randomBytes, createHmac } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { token } from "./token.mjs";
 import { existsSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
 
@@ -14,12 +15,7 @@ if (!existsSync(file)) {
 }
 const env = parseEnv(readFileSync(file,"utf8"));
 if (args[0] === "token") {
-  const encode = value => Buffer.from(JSON.stringify(value)).toString("base64url");
-  const now = Math.floor(Date.now()/1000);
-  const data = encode({alg:"HS256",typ:"JWT"})+"."+encode({
-    sub:"staff-cashier-a",iss:"taukei-local-auth",aud:"taukei-api",sv:1,iat:now,exp:now+3600
-  });
-  console.log(data+"."+createHmac("sha256",env.JWT_KEY).update(data).digest("base64url"));
+  console.log(token(env.JWT_KEY));
 } else {
   execFileSync("docker",["compose","-p",`taukei-smoke-${site}`,"-f","infrastructure/docker/compose.yaml","--env-file",file,...args],{stdio:"inherit",env:{...process.env,...env}});
 }

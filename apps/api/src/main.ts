@@ -31,7 +31,7 @@ async function bootstrap(): Promise<void> {
   const document = SwaggerModule.createDocument(app, openApiConfig);
   SwaggerModule.setup("api/v1/docs", app, document);
 
-  await app.listen(config.port, "0.0.0.0");
+  await app.listen(config.port, process.env.API_HOST ?? "0.0.0.0");
   console.log(
     JSON.stringify({
       event: "api_started",
