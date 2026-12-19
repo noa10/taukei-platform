@@ -1,0 +1,10 @@
+{
+  "name": "@taukei/api-client-ts",
+  "version": "0.1.0",
+  "private": true,
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc --strict --target ES2022 --module commonjs --declaration --outDir dist src/index.ts"
+  }
+}
