@@ -47,7 +47,14 @@
             }
           },
           "503": {
-            "description": "Database is unavailable"
+            "description": "Database is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorDto"
+                }
+              }
+            }
           }
         },
         "summary": "Database readiness and installation identity",
@@ -96,16 +103,64 @@
             }
           },
           "400": {
-            "description": "Invalid idempotency key or request"
+            "description": "Invalid idempotency key or request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorDto"
+                }
+              }
+            }
           },
           "401": {
-            "description": "Invalid, expired or revoked staff session"
+            "description": "Invalid, expired or revoked staff session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Staff assignment unavailable or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorDto"
+                }
+              }
+            }
           },
           "409": {
-            "description": "Same request key with altered payload or already-paid checkout"
+            "description": "Same request key with altered payload or already-paid checkout",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorDto"
+                }
+              }
+            }
           },
           "422": {
-            "description": "Unavailable staff assignment, menu item, modifier, shift or insufficient cash"
+            "description": "Unavailable menu item, modifier, shift or insufficient cash",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorDto"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorDto"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -145,10 +200,44 @@
             }
           },
           "401": {
-            "description": "Invalid, expired or revoked staff session"
+            "description": "Invalid, expired or revoked staff session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Staff assignment unavailable or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorDto"
+                }
+              }
+            }
           },
           "404": {
-            "description": "Checkout does not exist or belongs to another cashier"
+            "description": "Checkout does not exist or belongs to another cashier",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorDto"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorDto"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -180,6 +269,25 @@
       }
     },
     "schemas": {
+      "ApiErrorDto": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "statusCode": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "statusCode"
+        ]
+      },
       "SaleItemDto": {
         "type": "object",
         "properties": {
@@ -188,7 +296,7 @@
             "example": "nasi-lemak-ayam"
           },
           "quantity": {
-            "type": "number",
+            "type": "integer",
             "example": 1,
             "minimum": 1,
             "maximum": 99
@@ -219,9 +327,10 @@
             "example": "cash"
           },
           "tenderedSen": {
-            "type": "number",
+            "type": "integer",
             "example": 2000,
             "minimum": 0,
+            "maximum": 2000000000,
             "description": "Amount tendered in Malaysian sen"
           }
         },
@@ -271,7 +380,7 @@
             "type": "string"
           },
           "priceSen": {
-            "type": "number"
+            "type": "integer"
           }
         },
         "required": [
@@ -293,10 +402,10 @@
             "type": "string"
           },
           "quantity": {
-            "type": "number"
+            "type": "integer"
           },
           "unitPriceSen": {
-            "type": "number",
+            "type": "integer",
             "description": "Base price plus selected modifiers, in integer sen"
           },
           "modifiers": {
@@ -306,7 +415,7 @@
             }
           },
           "lineTotalSen": {
-            "type": "number"
+            "type": "integer"
           }
         },
         "required": [
@@ -345,14 +454,14 @@
             "description": "Kuala Lumpur business date"
           },
           "totalSen": {
-            "type": "number",
+            "type": "integer",
             "description": "Server-calculated total in integer sen"
           },
           "tenderedSen": {
-            "type": "number"
+            "type": "integer"
           },
           "changeSen": {
-            "type": "number"
+            "type": "integer"
           },
           "status": {
             "type": "string",

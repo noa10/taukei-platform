@@ -9,11 +9,11 @@ import {
   Matches,
   IsIn,
   IsInt,
-  IsOptional,
   IsString,
   Length,
   Max,
   Min,
+  ValidateIf,
   ValidateNested,
 } from "class-validator";
 
@@ -23,14 +23,14 @@ export class SaleItemDto {
   @Length(1, 100)
   productId: string;
 
-  @ApiProperty({ example: 1, minimum: 1, maximum: 99 })
+  @ApiProperty({ type: "integer", example: 1, minimum: 1, maximum: 99 })
   @IsInt()
   @Min(1)
   @Max(99)
   quantity: number;
 
   @ApiPropertyOptional({ example: ["extra-ayam"], type: [String] })
-  @IsOptional()
+  @ValidateIf((item: SaleItemDto) => item.modifierIds !== undefined)
   @IsArray()
   @ArrayMaxSize(25)
   @IsString({ each: true })
@@ -43,7 +43,7 @@ export class CashPaymentDto {
   @IsIn(["cash"])
   method: "cash";
 
-  @ApiProperty({ example: 2000, minimum: 0, description: "Amount tendered in Malaysian sen" })
+  @ApiProperty({ type: "integer", example: 2000, minimum: 0, maximum: 2_000_000_000, description: "Amount tendered in Malaysian sen" })
   @IsInt()
   @Min(0)
   @Max(2_000_000_000)
@@ -85,7 +85,7 @@ export class SaleModifierResponseDto {
   @ApiProperty()
   name: string;
 
-  @ApiProperty()
+  @ApiProperty({ type: "integer" })
   priceSen: number;
 }
 
@@ -99,16 +99,16 @@ export class SaleReceiptLineResponseDto {
   @ApiProperty()
   name: string;
 
-  @ApiProperty()
+  @ApiProperty({ type: "integer" })
   quantity: number;
 
-  @ApiProperty({ description: "Base price plus selected modifiers, in integer sen" })
+  @ApiProperty({ type: "integer", description: "Base price plus selected modifiers, in integer sen" })
   unitPriceSen: number;
 
   @ApiProperty({ type: [SaleModifierResponseDto] })
   modifiers: SaleModifierResponseDto[];
 
-  @ApiProperty()
+  @ApiProperty({ type: "integer" })
   lineTotalSen: number;
 }
 
@@ -128,13 +128,13 @@ export class SaleResponseDto {
   @ApiProperty({ format: "date", example: "2026-12-19", description: "Kuala Lumpur business date" })
   businessDate: string;
 
-  @ApiProperty({ description: "Server-calculated total in integer sen" })
+  @ApiProperty({ type: "integer", description: "Server-calculated total in integer sen" })
   totalSen: number;
 
-  @ApiProperty()
+  @ApiProperty({ type: "integer" })
   tenderedSen: number;
 
-  @ApiProperty()
+  @ApiProperty({ type: "integer" })
   changeSen: number;
 
   @ApiProperty({ enum: ["paid"] })

@@ -13,7 +13,9 @@ import {
   ApiBody,
   ApiConflictResponse,
   ApiCreatedResponse,
+  ApiForbiddenResponse,
   ApiHeader,
+  ApiInternalServerErrorResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -24,7 +26,7 @@ import {
 } from "@nestjs/swagger";
 import { SaleResponse } from "@taukei/contracts";
 import { AuthService } from "./auth.service";
-import { ApiProblem } from "./errors";
+import { ApiErrorDto, ApiProblem } from "./errors";
 import { CreateSaleDto, SaleResponseDto } from "./sales.dto";
 import { SalesService } from "./sales.service";
 
@@ -53,6 +55,9 @@ const SALE_RESPONSE_EXAMPLE: SaleResponse = {
 
 @ApiTags("sales")
 @ApiBearerAuth("staffSession")
+@ApiUnauthorizedResponse({ type: ApiErrorDto, description: "Invalid, expired or revoked staff session" })
+@ApiForbiddenResponse({ type: ApiErrorDto, description: "Staff assignment unavailable or forbidden" })
+@ApiInternalServerErrorResponse({ type: ApiErrorDto, description: "Internal server error" })
 @Controller()
 export class SalesController {
   constructor(
@@ -75,10 +80,9 @@ export class SalesController {
   })
   @ApiBody({ type: CreateSaleDto })
   @ApiCreatedResponse({ description: "Sale committed or original result replayed", type: SaleResponseDto })
-  @ApiBadRequestResponse({ description: "Invalid idempotency key or request" })
-  @ApiUnauthorizedResponse({ description: "Invalid, expired or revoked staff session" })
-  @ApiConflictResponse({ description: "Same request key with altered payload or already-paid checkout" })
-  @ApiUnprocessableEntityResponse({ description: "Unavailable staff assignment, menu item, modifier, shift or insufficient cash" })
+  @ApiBadRequestResponse({ type: ApiErrorDto, description: "Invalid idempotency key or request" })
+  @ApiConflictResponse({ type: ApiErrorDto, description: "Same request key with altered payload or already-paid checkout" })
+  @ApiUnprocessableEntityResponse({ type: ApiErrorDto, description: "Unavailable menu item, modifier, shift or insufficient cash" })
   async createSale(
     @Headers("authorization") authorization: string | undefined,
     @Headers("idempotency-key") idempotencyKey: string | undefined,
@@ -99,8 +103,7 @@ export class SalesController {
   @ApiOperation({ summary: "Resolve a committed or uncertain checkout" })
   @ApiParam({ name: "checkoutId", schema: { type: "string", example: "checkout-synthetic-001" } })
   @ApiOkResponse({ description: "Original sale result", type: SaleResponseDto })
-  @ApiUnauthorizedResponse({ description: "Invalid, expired or revoked staff session" })
-  @ApiNotFoundResponse({ description: "Checkout does not exist or belongs to another cashier" })
+  @ApiNotFoundResponse({ type: ApiErrorDto, description: "Checkout does not exist or belongs to another cashier" })
   async getCheckout(
     @Headers("authorization") authorization: string | undefined,
     @Param("checkoutId") checkoutId: string,

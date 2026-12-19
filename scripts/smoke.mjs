@@ -29,6 +29,19 @@ for (const site of ["a","b"]) {
     headers:{authorization:`Bearer ${tokens[site==="a"?"b":"a"]}`}
   })).status,401);
   assert.equal((await post({...body,payment:undefined})).status,400);
+  const invalid = await post({...body,items:[{...body.items[0],modifierIds:null}]});
+  assert.equal(invalid.status,400);
+  const problem = await invalid.json();
+  assert.equal(problem.code,"VALIDATION_ERROR");
+  assert.equal(problem.statusCode,400);
+  assert.match(problem.message,/modifierIds/);
+  assert.equal((await lookup()).status,404);
+  assert.equal(sql(site,`SELECT count(*) FROM payments WHERE checkout_id='${checkoutId}'`),"0");
+  for (const modifierIds of [undefined,[]]) {
+    const plain = await post({...body,checkoutId:randomUUID(),items:[{...body.items[0],modifierIds}]},randomUUID());
+    assert.equal(plain.status,201);
+    assert.equal((await plain.json()).totalSen,1200);
+  }
   const replies = await Promise.all([post(),post()]);
   const sale = await replies[0].json();
   assert.deepEqual(replies.map(reply=>reply.status),[201,201],JSON.stringify(sale));
