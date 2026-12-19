@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+.runtime/
+*.log
+.DS_Store
+packages/api-client-ts/dist/
+packages/api-client-dart/.dart_tool/
+packages/api-client-dart/build/
