@@ -2,6 +2,7 @@ import { Controller, Get, Inject, ServiceUnavailableException } from "@nestjs/co
 import { ApiOkResponse, ApiOperation, ApiServiceUnavailableResponse, ApiTags } from "@nestjs/swagger";
 import { APP_CONFIG, AppConfig } from "./config";
 import { DatabaseService } from "./database.service";
+import { ApiErrorDto } from "./errors";
 
 export interface InstallationHealth {
   service: "api";
@@ -37,7 +38,7 @@ export class HealthController {
       },
     },
   })
-  @ApiServiceUnavailableResponse({ description: "Database is unavailable" })
+  @ApiServiceUnavailableResponse({ type: ApiErrorDto, description: "Database is unavailable" })
   async ready(): Promise<InstallationHealth> {
     if (!(await this.database.ready())) {
       throw new ServiceUnavailableException("Database is unavailable");

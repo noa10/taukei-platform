@@ -1,5 +1,17 @@
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus } from "@nestjs/common";
 import { Response } from "express";
+import { ApiProperty } from "@nestjs/swagger";
+
+export class ApiErrorDto {
+  @ApiProperty()
+  code: string;
+
+  @ApiProperty()
+  message: string;
+
+  @ApiProperty({ type: "integer" })
+  statusCode: number;
+}
 
 export class ApiProblem extends HttpException {
   constructor(
