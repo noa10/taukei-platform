@@ -12,7 +12,7 @@ if (!jar || digest(readFileSync(jar)) !== '4da1a7cdb78c3a43b1eab0648891135e8c354
   throw Error('Provide the OpenAPI Generator CLI 7.15.0 jar as the first argument');
 }
 const spec = join(root, 'openapi/taukei-v1.json');
-if (digest(readFileSync(spec, 'utf8').replaceAll('\r\n', '\n')) !== '96817957348edbc756535b3522b5de31a8eb5df716602a612b7d46ca46711c65') {
+if (digest(readFileSync(spec, 'utf8').replaceAll('\r\n', '\n')) !== '314a27053195a488c72307e18dd3bd8a70112ee42a57485df4ec929eccb8f803') {
   throw Error('Review the new contract and update the approved spec digest before regeneration');
 }
 const temp = mkdtempSync(join(tmpdir(), 'taukei-'));
@@ -35,6 +35,9 @@ try {
       const usesJson = source.includes('JsonObject');
       source = source.replaceAll(jsonImport, (line, offset) =>
         usesJson && offset === source.indexOf(jsonImport) ? line : '');
+      if (!source.includes('ApiErrorDto')) {
+        source = source.replace("import 'package:taukei_api_client/src/model/api_error_dto.dart';\n", '');
+      }
     }
     writeFileSync(path, source.trimEnd() + '\n');
   }

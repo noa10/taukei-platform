@@ -21,7 +21,7 @@ abstract class SaleItemDto implements Built<SaleItemDto, SaleItemDtoBuilder> {
   String get productId;
 
   @BuiltValueField(wireName: r'quantity')
-  num get quantity;
+  int get quantity;
 
   @BuiltValueField(wireName: r'modifierIds')
   BuiltList<String>? get modifierIds;
@@ -57,7 +57,7 @@ class _$SaleItemDtoSerializer implements PrimitiveSerializer<SaleItemDto> {
     yield r'quantity';
     yield serializers.serialize(
       object.quantity,
-      specifiedType: const FullType(num),
+      specifiedType: const FullType(int),
     );
     if (object.modifierIds != null) {
       yield r'modifierIds';
@@ -99,8 +99,8 @@ class _$SaleItemDtoSerializer implements PrimitiveSerializer<SaleItemDto> {
         case r'quantity':
           final valueDes = serializers.deserialize(
             value,
-            specifiedType: const FullType(num),
-          ) as num;
+            specifiedType: const FullType(int),
+          ) as int;
           result.quantity = valueDes;
           break;
         case r'modifierIds':

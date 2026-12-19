@@ -22,7 +22,7 @@ abstract class CashPaymentDto implements Built<CashPaymentDto, CashPaymentDtoBui
 
   /// Amount tendered in Malaysian sen
   @BuiltValueField(wireName: r'tenderedSen')
-  num get tenderedSen;
+  int get tenderedSen;
 
   CashPaymentDto._();
 
@@ -55,7 +55,7 @@ class _$CashPaymentDtoSerializer implements PrimitiveSerializer<CashPaymentDto> 
     yield r'tenderedSen';
     yield serializers.serialize(
       object.tenderedSen,
-      specifiedType: const FullType(num),
+      specifiedType: const FullType(int),
     );
   }
 
@@ -90,8 +90,8 @@ class _$CashPaymentDtoSerializer implements PrimitiveSerializer<CashPaymentDto> 
         case r'tenderedSen':
           final valueDes = serializers.deserialize(
             value,
-            specifiedType: const FullType(num),
-          ) as num;
+            specifiedType: const FullType(int),
+          ) as int;
           result.tenderedSen = valueDes;
           break;
         default:

@@ -14,13 +14,13 @@ class _$SaleReceiptLineResponseDto extends SaleReceiptLineResponseDto {
   @override
   final String name;
   @override
-  final num quantity;
+  final int quantity;
   @override
-  final num unitPriceSen;
+  final int unitPriceSen;
   @override
   final BuiltList<SaleModifierResponseDto> modifiers;
   @override
-  final num lineTotalSen;
+  final int lineTotalSen;
 
   factory _$SaleReceiptLineResponseDto(
           [void Function(SaleReceiptLineResponseDtoBuilder)? updates]) =>
@@ -102,13 +102,13 @@ class SaleReceiptLineResponseDtoBuilder
   String? get name => _$this._name;
   set name(String? name) => _$this._name = name;
 
-  num? _quantity;
-  num? get quantity => _$this._quantity;
-  set quantity(num? quantity) => _$this._quantity = quantity;
+  int? _quantity;
+  int? get quantity => _$this._quantity;
+  set quantity(int? quantity) => _$this._quantity = quantity;
 
-  num? _unitPriceSen;
-  num? get unitPriceSen => _$this._unitPriceSen;
-  set unitPriceSen(num? unitPriceSen) => _$this._unitPriceSen = unitPriceSen;
+  int? _unitPriceSen;
+  int? get unitPriceSen => _$this._unitPriceSen;
+  set unitPriceSen(int? unitPriceSen) => _$this._unitPriceSen = unitPriceSen;
 
   ListBuilder<SaleModifierResponseDto>? _modifiers;
   ListBuilder<SaleModifierResponseDto> get modifiers =>
@@ -116,9 +116,9 @@ class SaleReceiptLineResponseDtoBuilder
   set modifiers(ListBuilder<SaleModifierResponseDto>? modifiers) =>
       _$this._modifiers = modifiers;
 
-  num? _lineTotalSen;
-  num? get lineTotalSen => _$this._lineTotalSen;
-  set lineTotalSen(num? lineTotalSen) => _$this._lineTotalSen = lineTotalSen;
+  int? _lineTotalSen;
+  int? get lineTotalSen => _$this._lineTotalSen;
+  set lineTotalSen(int? lineTotalSen) => _$this._lineTotalSen = lineTotalSen;
 
   SaleReceiptLineResponseDtoBuilder() {
     SaleReceiptLineResponseDto._defaults(this);

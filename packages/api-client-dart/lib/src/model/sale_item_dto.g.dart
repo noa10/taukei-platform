@@ -10,7 +10,7 @@ class _$SaleItemDto extends SaleItemDto {
   @override
   final String productId;
   @override
-  final num quantity;
+  final int quantity;
   @override
   final BuiltList<String>? modifierIds;
 
@@ -63,9 +63,9 @@ class SaleItemDtoBuilder implements Builder<SaleItemDto, SaleItemDtoBuilder> {
   String? get productId => _$this._productId;
   set productId(String? productId) => _$this._productId = productId;
 
-  num? _quantity;
-  num? get quantity => _$this._quantity;
-  set quantity(num? quantity) => _$this._quantity = quantity;
+  int? _quantity;
+  int? get quantity => _$this._quantity;
+  set quantity(int? quantity) => _$this._quantity = quantity;
 
   ListBuilder<String>? _modifierIds;
   ListBuilder<String> get modifierIds =>

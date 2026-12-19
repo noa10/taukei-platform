@@ -14,6 +14,7 @@ import 'package:built_value/iso_8601_date_time_serializer.dart';
 import 'package:taukei_api_client/src/date_serializer.dart';
 import 'package:taukei_api_client/src/model/date.dart';
 
+import 'package:taukei_api_client/src/model/api_error_dto.dart';
 import 'package:taukei_api_client/src/model/cash_payment_dto.dart';
 import 'package:taukei_api_client/src/model/create_sale_dto.dart';
 import 'package:taukei_api_client/src/model/sale_item_dto.dart';
@@ -24,6 +25,7 @@ import 'package:taukei_api_client/src/model/sale_response_dto.dart';
 part 'serializers.g.dart';
 
 @SerializersFor([
+  ApiErrorDto,
   CashPaymentDto,
   CreateSaleDto,
   SaleItemDto,

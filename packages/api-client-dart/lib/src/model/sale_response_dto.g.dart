@@ -65,11 +65,11 @@ class _$SaleResponseDto extends SaleResponseDto {
   @override
   final Date businessDate;
   @override
-  final num totalSen;
+  final int totalSen;
   @override
-  final num tenderedSen;
+  final int tenderedSen;
   @override
-  final num changeSen;
+  final int changeSen;
   @override
   final SaleResponseDtoStatusEnum status;
   @override
@@ -171,17 +171,17 @@ class SaleResponseDtoBuilder
   Date? get businessDate => _$this._businessDate;
   set businessDate(Date? businessDate) => _$this._businessDate = businessDate;
 
-  num? _totalSen;
-  num? get totalSen => _$this._totalSen;
-  set totalSen(num? totalSen) => _$this._totalSen = totalSen;
+  int? _totalSen;
+  int? get totalSen => _$this._totalSen;
+  set totalSen(int? totalSen) => _$this._totalSen = totalSen;
 
-  num? _tenderedSen;
-  num? get tenderedSen => _$this._tenderedSen;
-  set tenderedSen(num? tenderedSen) => _$this._tenderedSen = tenderedSen;
+  int? _tenderedSen;
+  int? get tenderedSen => _$this._tenderedSen;
+  set tenderedSen(int? tenderedSen) => _$this._tenderedSen = tenderedSen;
 
-  num? _changeSen;
-  num? get changeSen => _$this._changeSen;
-  set changeSen(num? changeSen) => _$this._changeSen = changeSen;
+  int? _changeSen;
+  int? get changeSen => _$this._changeSen;
+  set changeSen(int? changeSen) => _$this._changeSen = changeSen;
 
   SaleResponseDtoStatusEnum? _status;
   SaleResponseDtoStatusEnum? get status => _$this._status;

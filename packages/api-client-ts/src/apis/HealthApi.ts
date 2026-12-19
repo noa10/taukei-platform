@@ -14,6 +14,13 @@
 
 
 import * as runtime from '../runtime';
+import type {
+  ApiErrorDto,
+} from '../models/index';
+import {
+    ApiErrorDtoFromJSON,
+    ApiErrorDtoToJSON,
+} from '../models/index';
 
 /**
  *

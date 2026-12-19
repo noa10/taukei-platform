@@ -23,7 +23,7 @@ abstract class SaleModifierResponseDto implements Built<SaleModifierResponseDto,
   String get name;
 
   @BuiltValueField(wireName: r'priceSen')
-  num get priceSen;
+  int get priceSen;
 
   SaleModifierResponseDto._();
 
@@ -61,7 +61,7 @@ class _$SaleModifierResponseDtoSerializer implements PrimitiveSerializer<SaleMod
     yield r'priceSen';
     yield serializers.serialize(
       object.priceSen,
-      specifiedType: const FullType(num),
+      specifiedType: const FullType(int),
     );
   }
 
@@ -103,8 +103,8 @@ class _$SaleModifierResponseDtoSerializer implements PrimitiveSerializer<SaleMod
         case r'priceSen':
           final valueDes = serializers.deserialize(
             value,
-            specifiedType: const FullType(num),
-          ) as num;
+            specifiedType: const FullType(int),
+          ) as int;
           result.priceSen = valueDes;
           break;
         default:

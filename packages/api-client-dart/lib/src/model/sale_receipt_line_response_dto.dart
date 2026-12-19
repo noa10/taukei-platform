@@ -32,17 +32,17 @@ abstract class SaleReceiptLineResponseDto implements Built<SaleReceiptLineRespon
   String get name;
 
   @BuiltValueField(wireName: r'quantity')
-  num get quantity;
+  int get quantity;
 
   /// Base price plus selected modifiers, in integer sen
   @BuiltValueField(wireName: r'unitPriceSen')
-  num get unitPriceSen;
+  int get unitPriceSen;
 
   @BuiltValueField(wireName: r'modifiers')
   BuiltList<SaleModifierResponseDto> get modifiers;
 
   @BuiltValueField(wireName: r'lineTotalSen')
-  num get lineTotalSen;
+  int get lineTotalSen;
 
   SaleReceiptLineResponseDto._();
 
@@ -85,12 +85,12 @@ class _$SaleReceiptLineResponseDtoSerializer implements PrimitiveSerializer<Sale
     yield r'quantity';
     yield serializers.serialize(
       object.quantity,
-      specifiedType: const FullType(num),
+      specifiedType: const FullType(int),
     );
     yield r'unitPriceSen';
     yield serializers.serialize(
       object.unitPriceSen,
-      specifiedType: const FullType(num),
+      specifiedType: const FullType(int),
     );
     yield r'modifiers';
     yield serializers.serialize(
@@ -100,7 +100,7 @@ class _$SaleReceiptLineResponseDtoSerializer implements PrimitiveSerializer<Sale
     yield r'lineTotalSen';
     yield serializers.serialize(
       object.lineTotalSen,
-      specifiedType: const FullType(num),
+      specifiedType: const FullType(int),
     );
   }
 
@@ -149,15 +149,15 @@ class _$SaleReceiptLineResponseDtoSerializer implements PrimitiveSerializer<Sale
         case r'quantity':
           final valueDes = serializers.deserialize(
             value,
-            specifiedType: const FullType(num),
-          ) as num;
+            specifiedType: const FullType(int),
+          ) as int;
           result.quantity = valueDes;
           break;
         case r'unitPriceSen':
           final valueDes = serializers.deserialize(
             value,
-            specifiedType: const FullType(num),
-          ) as num;
+            specifiedType: const FullType(int),
+          ) as int;
           result.unitPriceSen = valueDes;
           break;
         case r'modifiers':
@@ -170,8 +170,8 @@ class _$SaleReceiptLineResponseDtoSerializer implements PrimitiveSerializer<Sale
         case r'lineTotalSen':
           final valueDes = serializers.deserialize(
             value,
-            specifiedType: const FullType(num),
-          ) as num;
+            specifiedType: const FullType(int),
+          ) as int;
           result.lineTotalSen = valueDes;
           break;
         default:

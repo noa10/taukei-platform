@@ -15,10 +15,13 @@
 
 import * as runtime from '../runtime';
 import type {
+  ApiErrorDto,
   CreateSaleDto,
   SaleResponseDto,
 } from '../models/index';
 import {
+    ApiErrorDtoFromJSON,
+    ApiErrorDtoToJSON,
     CreateSaleDtoFromJSON,
     CreateSaleDtoToJSON,
     SaleResponseDtoFromJSON,

@@ -6,14 +6,27 @@ Keep the bearer token server-side for the browser proxy. Reuse the original
 checkout ID, body and idempotency key on retry. Reconcile HTTP 409 before
 accepting cash again.
 
-Run from the repository root with Node 24 and TypeScript 5.9.3 on PATH.
+Run from the repository root with Node 24, pnpm 10.33.2, TypeScript 5.9.3,
+Java 21 and Dart 3.9.4 on PATH. Install locked workspace dependencies first.
 Start the paired disposable installations and run the root README smoke test
 first. The contract test adds one sale per installation on each run.
 
 ```sh
 npm --prefix packages/api-client-ts run build
 node --test tests/contracts/sales.test.mjs
+(cd packages/api-client-dart && dart pub get --enforce-lockfile)
+dart packages/api-client-dart/tool/http_check.dart
 ```
+
+Each HTTP suite adds a sale to each site. Both call `scripts/site.mjs` for
+synthetic credentials. For parallel fixtures set `TAUKEI_PORT_A` and
+`TAUKEI_PORT_B` to their loopback ports and select the matching token mode
+supported by that backend checkout. Never pass credentials as arguments.
+
+Run `node tests/contracts/check-drift.mjs /path/to/openapi-generator-cli-7.15.0.jar`
+to compare a fresh NestJS export, SDKs and Dart serializers with the working tree.
+This includes untracked files under both generated source directories. It builds
+the API and contracts, then uses temporary storage for the new spec and clients.
 
 ## Regeneration
 
@@ -34,7 +47,7 @@ dart build-check.dill
 git diff --exit-code -- lib pubspec.yaml ../api-client-ts/src
 ```
 
-Keep this draft provisional until macOS publishes a revised digest for integer
-money and quantities, typed errors and null modifier handling. Recheck the workspace
-lock with the root manifest owner before integration. The Dart check covers
-serialization only. It does not establish device or network recovery.
+The current digest targets MAC-003 at `2594eb7ed9f2374a21fb202b82d30452b38c0f30`.
+Recheck the workspace lock with the root manifest owner before integration.
+The HTTP suites verify concurrent replay, lookup, isolated credentials and typed
+conflicts. Physical device restarts and browser recovery require separate tests.

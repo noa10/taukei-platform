@@ -45,13 +45,13 @@ abstract class SaleResponseDto implements Built<SaleResponseDto, SaleResponseDto
 
   /// Server-calculated total in integer sen
   @BuiltValueField(wireName: r'totalSen')
-  num get totalSen;
+  int get totalSen;
 
   @BuiltValueField(wireName: r'tenderedSen')
-  num get tenderedSen;
+  int get tenderedSen;
 
   @BuiltValueField(wireName: r'changeSen')
-  num get changeSen;
+  int get changeSen;
 
   @BuiltValueField(wireName: r'status')
   SaleResponseDtoStatusEnum get status;
@@ -111,17 +111,17 @@ class _$SaleResponseDtoSerializer implements PrimitiveSerializer<SaleResponseDto
     yield r'totalSen';
     yield serializers.serialize(
       object.totalSen,
-      specifiedType: const FullType(num),
+      specifiedType: const FullType(int),
     );
     yield r'tenderedSen';
     yield serializers.serialize(
       object.tenderedSen,
-      specifiedType: const FullType(num),
+      specifiedType: const FullType(int),
     );
     yield r'changeSen';
     yield serializers.serialize(
       object.changeSen,
-      specifiedType: const FullType(num),
+      specifiedType: const FullType(int),
     );
     yield r'status';
     yield serializers.serialize(
@@ -194,22 +194,22 @@ class _$SaleResponseDtoSerializer implements PrimitiveSerializer<SaleResponseDto
         case r'totalSen':
           final valueDes = serializers.deserialize(
             value,
-            specifiedType: const FullType(num),
-          ) as num;
+            specifiedType: const FullType(int),
+          ) as int;
           result.totalSen = valueDes;
           break;
         case r'tenderedSen':
           final valueDes = serializers.deserialize(
             value,
-            specifiedType: const FullType(num),
-          ) as num;
+            specifiedType: const FullType(int),
+          ) as int;
           result.tenderedSen = valueDes;
           break;
         case r'changeSen':
           final valueDes = serializers.deserialize(
             value,
-            specifiedType: const FullType(num),
-          ) as num;
+            specifiedType: const FullType(int),
+          ) as int;
           result.changeSen = valueDes;
           break;
         case r'status':

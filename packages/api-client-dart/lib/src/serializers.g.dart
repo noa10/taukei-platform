@@ -7,6 +7,7 @@ part of 'serializers.dart';
 // **************************************************************************
 
 Serializers _$serializers = (Serializers().toBuilder()
+      ..add(ApiErrorDto.serializer)
       ..add(CashPaymentDto.serializer)
       ..add(CashPaymentDtoMethodEnum.serializer)
       ..add(CreateSaleDto.serializer)

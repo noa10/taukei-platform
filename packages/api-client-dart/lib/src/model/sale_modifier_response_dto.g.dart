@@ -12,7 +12,7 @@ class _$SaleModifierResponseDto extends SaleModifierResponseDto {
   @override
   final String name;
   @override
-  final num priceSen;
+  final int priceSen;
 
   factory _$SaleModifierResponseDto(
           [void Function(SaleModifierResponseDtoBuilder)? updates]) =>
@@ -72,9 +72,9 @@ class SaleModifierResponseDtoBuilder
   String? get name => _$this._name;
   set name(String? name) => _$this._name = name;
 
-  num? _priceSen;
-  num? get priceSen => _$this._priceSen;
-  set priceSen(num? priceSen) => _$this._priceSen = priceSen;
+  int? _priceSen;
+  int? get priceSen => _$this._priceSen;
+  set priceSen(int? priceSen) => _$this._priceSen = priceSen;
 
   SaleModifierResponseDtoBuilder() {
     SaleModifierResponseDto._defaults(this);

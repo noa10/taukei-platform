@@ -57,7 +57,7 @@ class _$CashPaymentDto extends CashPaymentDto {
   @override
   final CashPaymentDtoMethodEnum method;
   @override
-  final num tenderedSen;
+  final int tenderedSen;
 
   factory _$CashPaymentDto([void Function(CashPaymentDtoBuilder)? updates]) =>
       (CashPaymentDtoBuilder()..update(updates))._build();
@@ -105,9 +105,9 @@ class CashPaymentDtoBuilder
   CashPaymentDtoMethodEnum? get method => _$this._method;
   set method(CashPaymentDtoMethodEnum? method) => _$this._method = method;
 
-  num? _tenderedSen;
-  num? get tenderedSen => _$this._tenderedSen;
-  set tenderedSen(num? tenderedSen) => _$this._tenderedSen = tenderedSen;
+  int? _tenderedSen;
+  int? get tenderedSen => _$this._tenderedSen;
+  set tenderedSen(int? tenderedSen) => _$this._tenderedSen = tenderedSen;
 
   CashPaymentDtoBuilder() {
     CashPaymentDto._defaults(this);

@@ -13,6 +13,7 @@ export 'package:taukei_api_client/src/model/date.dart';
 export 'package:taukei_api_client/src/api/health_api.dart';
 export 'package:taukei_api_client/src/api/sales_api.dart';
 
+export 'package:taukei_api_client/src/model/api_error_dto.dart';
 export 'package:taukei_api_client/src/model/cash_payment_dto.dart';
 export 'package:taukei_api_client/src/model/create_sale_dto.dart';
 export 'package:taukei_api_client/src/model/sale_item_dto.dart';
