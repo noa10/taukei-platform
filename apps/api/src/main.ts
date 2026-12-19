@@ -1,0 +1,44 @@
+import "reflect-metadata";
+import { ValidationPipe } from "@nestjs/common";
+import { NestFactory } from "@nestjs/core";
+import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger";
+import { API_PREFIX } from "@taukei/contracts";
+import { AppModule } from "./app.module";
+import { APP_CONFIG, AppConfig } from "./config";
+import { ProblemFilter } from "./errors";
+
+async function bootstrap(): Promise<void> {
+  const app = await NestFactory.create(AppModule, { logger: ["log", "warn", "error"] });
+  const config = app.get<AppConfig>(APP_CONFIG);
+  app.setGlobalPrefix(API_PREFIX);
+  app.useGlobalPipes(
+    new ValidationPipe({
+      transform: true,
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      forbidUnknownValues: true,
+    }),
+  );
+  app.useGlobalFilters(new ProblemFilter());
+  app.enableShutdownHooks();
+
+  const openApiConfig = new DocumentBuilder()
+    .setTitle("Taukei API")
+    .setDescription("Version 1 cash sale and checkout recovery contract")
+    .setVersion("1.0.0")
+    .addBearerAuth({ type: "http", scheme: "bearer", bearerFormat: "JWT" }, "staffSession")
+    .build();
+  const document = SwaggerModule.createDocument(app, openApiConfig);
+  SwaggerModule.setup("api/v1/docs", app, document);
+
+  await app.listen(config.port, "0.0.0.0");
+  console.log(
+    JSON.stringify({
+      event: "api_started",
+      port: config.port,
+      installationId: config.installationId,
+    }),
+  );
+}
+
+void bootstrap();

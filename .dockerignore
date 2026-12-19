@@ -1,0 +1,10 @@
+**
+!package.json
+!pnpm-*.yaml
+!tsconfig.base.json
+!apps/api/package.json
+!apps/api/tsconfig.json
+!apps/api/src/**
+!packages/contracts/package.json
+!packages/contracts/tsconfig.json
+!packages/contracts/src/**

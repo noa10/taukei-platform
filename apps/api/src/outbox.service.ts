@@ -1,0 +1,81 @@
+import { writeFileSync } from "node:fs";
+import { Inject, Injectable } from "@nestjs/common";
+import { APP_CONFIG, AppConfig } from "./config";
+import { DatabaseService } from "./database.service";
+
+interface ClaimedEvent {
+  id: string;
+  job_id: string;
+  order_id: string;
+  revision: number;
+  attempts: number;
+  payload: Record<string, unknown>;
+}
+
+@Injectable()
+export class OutboxService {
+  constructor(
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly database: DatabaseService,
+  ) {}
+
+  async run(signal: AbortSignal): Promise<void> {
+    console.log(
+      JSON.stringify({
+        event: "worker_started",
+        workerId: this.config.workerId,
+        installationId: this.config.installationId,
+      }),
+    );
+    while (!signal.aborted) {
+      try {
+        const claimed = await this.database.query<ClaimedEvent>(
+          "SELECT * FROM worker_claim_events($1::text, $2::integer)",
+          [this.config.workerId, 20],
+        );
+        writeFileSync("/tmp/poll", "");
+        for (const notification of claimed) {
+          try {
+            if (
+              notification.payload.type !== "order.updated" ||
+              notification.payload.orderId !== notification.order_id ||
+              notification.payload.revision !== notification.revision
+            ) {
+              throw new Error("Outbox payload does not match immutable event metadata");
+            }
+            console.log(
+              JSON.stringify({
+                event: "order.updated",
+                installationId: this.config.installationId,
+                jobId: notification.job_id,
+                attempts: notification.attempts,
+                payload: notification.payload,
+              }),
+            );
+            const completed = await this.database.query<{ completed: boolean }>(
+              "SELECT worker_complete_event($1::uuid, $2::text) AS completed",
+              [notification.id, this.config.workerId],
+            );
+            if (!completed[0]?.completed) {
+              console.error(`Worker lost its claim on ${notification.id}`);
+            }
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            await this.database.query(
+              "SELECT worker_fail_event($1::uuid, $2::text, $3::text) AS failed",
+              [notification.id, this.config.workerId, message],
+            );
+            console.error(`Outbox delivery failed for ${notification.id}: ${message}`);
+          }
+        }
+        if (claimed.length === 0) {
+          await new Promise((resolve) => setTimeout(resolve, this.config.workerPollMs));
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        console.error(`Worker polling failed: ${message}`);
+        await new Promise((resolve) => setTimeout(resolve, Math.max(1000, this.config.workerPollMs)));
+      }
+    }
+  }
+}
