@@ -42,6 +42,12 @@ interface Operation {
   signal:AbortSignal
 }
 
+interface UnwrittenReconciliation {
+  installationId:string
+  pending:PendingSale
+  failure:CashierFailure|null
+}
+
 function failureFromError(error:unknown):CashierFailure {
   if(error instanceof CashierApiError)return error.failure
   return {kind:"network",message:"The till could not reach the API. Check the saved payment before collecting again."}
@@ -71,6 +77,7 @@ export class CashierController {
   private token=""
   private tokenStatus:TokenStatus="none"
   private blocked=false
+  private unwrittenReconciliation:UnwrittenReconciliation|null=null
   private busy=false
   private health:HealthInfo|null=null
   private healthError:string|null=null
@@ -147,6 +154,14 @@ export class CashierController {
     return opId===this.opSeq
   }
 
+  private verifiedSessionMatches(op:Operation,installationId:string,token:string):boolean {
+    return this.isCurrent(op.id)
+      &&this.installationId===installationId
+      &&this.token===token
+      &&this.tokenStatus==="verified"
+      &&Boolean(this.health&&this.health.installationId===installationId)
+  }
+
   private invalidateOperation():void {
     this.opSeq+=1
     this.activeController?.abort()
@@ -168,8 +183,22 @@ export class CashierController {
 
   private blockInMemory(message:string):void {
     this.blocked=true
-    this.state=this.state.receipt
-      ?{...this.state,failure:{kind:"storage",message}}
+    const held=this.unwrittenReconciliation
+    const base=held
+      ?this.pendingStateForDisk(held.pending,held.failure)
+      :this.state
+    const unsavedReceipt=this.state.receipt
+    const unsavedBrand=this.state.receiptBrandName
+    const unsavedPending=this.state.pending
+    const keepUnsavedReceipt=Boolean(unsavedReceipt&&unsavedBrand&&unsavedPending&&base.pending
+      &&samePendingIdentity(unsavedPending,base.pending))
+    this.state=base.pending||base.receipt
+      ?{
+        ...base,
+        receipt:keepUnsavedReceipt?unsavedReceipt:base.receipt,
+        receiptBrandName:keepUnsavedReceipt?unsavedBrand:base.receiptBrandName,
+        failure:{kind:"storage",message},
+      }
       :{
         ...emptyCashierState(this.target,this.installationId??""),
         failure:{kind:"storage",message},
@@ -205,7 +234,17 @@ export class CashierController {
     const unsavedPending=this.state.pending
     const keepUnsavedReceipt=Boolean(unsavedReceipt&&unsavedBrand&&unsavedPending&&next.pending
       &&samePendingIdentity(unsavedPending,next.pending))
-    if(!this.persist(next))return false
+    if(!this.persist(next)){
+      if(next.pending?.phase==="reconciliation"){
+        this.unwrittenReconciliation={
+          installationId:next.pending.installationId,
+          pending:{...next.pending,phase:"reconciliation"},
+          failure:next.failure,
+        }
+      }
+      return false
+    }
+    this.unwrittenReconciliation=null
     this.state=keepUnsavedReceipt
       ?{...next,receipt:unsavedReceipt,receiptBrandName:unsavedBrand}
       :next
@@ -217,6 +256,7 @@ export class CashierController {
     const unsavedPending=this.state.pending
     const unsavedBrand=this.state.receiptBrandName
     const unsavedFailure=this.state.failure
+    const heldReconciliation=this.unwrittenReconciliation
     const beforeState=JSON.stringify(this.state)
     const beforeToken=this.token
     const inspected=inspectCashierState(this.storage,this.target,installationId)
@@ -240,6 +280,26 @@ export class CashierController {
             :(unsavedFailure??this.state.failure),
         }
       }
+      if(heldReconciliation&&heldReconciliation.installationId===installationId){
+        if(this.state.receipt&&!this.state.pending){
+          this.unwrittenReconciliation=null
+        }else{
+          const diskPending=this.state.pending
+          if(!diskPending||samePendingIdentity(diskPending,heldReconciliation.pending)){
+            this.state={
+              ...this.state,
+              pending:heldReconciliation.pending,
+              failure:heldReconciliation.failure??this.state.failure
+                ??{kind:"storage",message:STORAGE_TRANSITION_MESSAGE},
+            }
+          }
+          this.blocked=true
+          if(unsavedReceipt&&unsavedBrand&&!this.state.receipt
+            &&samePendingIdentity(unsavedPending??heldReconciliation.pending,heldReconciliation.pending)){
+            this.state={...this.state,receipt:unsavedReceipt,receiptBrandName:unsavedBrand}
+          }
+        }
+      }
     }
     const storedToken=loadStaffToken(this.storage,this.target,installationId)
     if(!preserveTokenStatus||storedToken!==this.token){
@@ -261,6 +321,7 @@ export class CashierController {
     this.sessionError=null
     this.lockError=null
     this.blocked=false
+    this.unwrittenReconciliation=null
     this.health=null
     this.state=emptyCashierState(this.target,installationId)
     this.loadScopedState(installationId,false)
@@ -437,7 +498,7 @@ export class CashierController {
       this.tokenStatus="verified"
       this.sessionError=null
       this.emit()
-      return true
+      return this.verifiedSessionMatches(op,installationId,token)
     }catch(error){
       if(!this.isCurrent(op.id)||this.installationId!==installationId||this.token!==token)return false
       const failure=failureFromError(error)
@@ -491,6 +552,7 @@ export class CashierController {
       return
     }
     if(!this.tokenSet)return
+    const token=this.token
     if(options.verifyToken&&this.tokenStatus!=="verified"){
       const verified=await this.verifyTokenLocked(op)
       if(!verified){
@@ -498,7 +560,8 @@ export class CashierController {
         return
       }
     }
-    if(options.recoverPending&&this.state.pending&&this.tokenStatus==="verified")
+    if(!this.verifiedSessionMatches(op,installationId,token))return
+    if(options.recoverPending&&this.state.pending)
       await this.recoverPendingLocked(op)
   }
 
@@ -565,6 +628,7 @@ export class CashierController {
           if(this.state.pending)this.recordTokenVerificationFailureOnPending(op,installationId)
           return false
         }
+        if(!this.verifiedSessionMatches(op,installationId,token))return false
         try {
           saveStaffToken(this.storage,this.target,installationId,token)
         }catch{
@@ -574,6 +638,7 @@ export class CashierController {
           this.emit()
           return false
         }
+        if(!this.verifiedSessionMatches(op,installationId,token))return false
         if(this.state.pending)await this.recoverPendingLocked(op)
         return true
       })
@@ -602,11 +667,13 @@ export class CashierController {
           this.emit()
           return
         }
+        const token=this.token
         const verified=await this.verifyTokenLocked(op)
         if(!verified){
           if(this.state.pending)this.recordTokenVerificationFailureOnPending(op,installationId)
           return
         }
+        if(!this.verifiedSessionMatches(op,installationId,token))return
         if(this.state.pending)await this.recoverPendingLocked(op)
       })
     }finally{
@@ -701,6 +768,7 @@ export class CashierController {
           this.setReadyFailure({kind:"auth",message:"Connect and verify a staff session before taking payment."})
           return
         }
+        const token=this.token
         if(this.tokenStatus!=="verified"){
           const verified=await this.verifyTokenLocked(op)
           if(!verified){
@@ -712,9 +780,12 @@ export class CashierController {
             return
           }
         }
+        if(!this.verifiedSessionMatches(op,installationId,token))return
         this.loadScopedState(installationId,true)
+        if(!this.verifiedSessionMatches(op,installationId,token))return
         if(this.blocked||this.state.pending||this.state.receipt)return
-        if(!this.tokenSet||this.tokenStatus!=="verified"||!this.health||this.health.installationId!==installationId)return
+        const brandName=this.health?.brandName
+        if(!brandName)return
         const checkoutId=this.nextId()
         const idempotencyKey=this.nextId()
         const request:CreateSaleRequest={
@@ -726,7 +797,7 @@ export class CashierController {
         const pending:PendingSale={
           target:this.target,
           installationId,
-          brandName:this.health.brandName,
+          brandName,
           checkoutId,
           idempotencyKey,
           request,
@@ -737,12 +808,14 @@ export class CashierController {
         const next:CashierState={
           version:3,target:this.target,installationId,pending,receipt:null,receiptBrandName:null,failure:null,
         }
+        if(!this.verifiedSessionMatches(op,installationId,token))return
         if(!this.persist(next)){
           this.setReadyFailure({kind:"storage",message:STORAGE_FAILURE_MESSAGE})
           return
         }
         this.state=next
         this.emit()
+        if(!this.verifiedSessionMatches(op,installationId,token))return
         await this.sendPendingLocked(op,pending)
       })
     }finally{
@@ -755,12 +828,16 @@ export class CashierController {
   private async sendPendingLocked(op:Operation,pending:PendingSale):Promise<void> {
     const installationId=this.installationId
     const token=this.token
-    if(!installationId||installationId!==pending.installationId||pending.target!==this.target
-      ||pending.phase==="reconciliation")return
+    const statePending=this.state.pending
+    if(!installationId||this.blocked||!this.verifiedSessionMatches(op,installationId,token)
+      ||installationId!==pending.installationId||pending.target!==this.target
+      ||pending.phase!=="sending"||pending.originalReply!==null
+      ||!statePending||!samePendingIdentity(statePending,pending)
+      ||statePending.phase!=="sending"||statePending.originalReply!==null)return
     let currentPending=pending
     try {
       const posted=await this.api.createSale(token,pending.request,pending.idempotencyKey,op.signal)
-      if(!this.isCurrent(op.id)||this.installationId!==installationId||this.token!==token)return
+      if(!this.verifiedSessionMatches(op,installationId,token))return
       if(!matchesPendingSale(pending,posted)){
         this.failPendingLocked(pending,new CashierApiError({
           kind:"invalid-response",code:"RECEIPT_MISMATCH",message:CHECKOUT_MISMATCH_MESSAGE,
@@ -777,8 +854,9 @@ export class CashierController {
         this.state={...withReply,failure:{kind:"storage",message:STORAGE_REPLY_MESSAGE}}
       }
       this.emit()
+      if(!this.verifiedSessionMatches(op,installationId,token))return
       const lookup=await this.api.getCheckout(token,pending.checkoutId,op.signal)
-      if(!this.isCurrent(op.id)||this.installationId!==installationId||this.token!==token)return
+      if(!this.verifiedSessionMatches(op,installationId,token))return
       if(lookup===null){
         this.failPendingLocked(currentPending,new CashierApiError({
           kind:"invalid-response",code:"RECONCILIATION_REQUIRED",message:SAVED_REPLY_NOT_FOUND_MESSAGE,
@@ -793,13 +871,15 @@ export class CashierController {
       }
       this.finishWithReceiptLocked(currentPending,lookup)
     }catch(error){
-      if(!this.isCurrent(op.id)||this.installationId!==installationId||this.token!==token)return
+      if(!this.verifiedSessionMatches(op,installationId,token))return
       this.failPendingLocked(currentPending,error,currentPending.originalReply)
     }
   }
 
   private finishWithReceiptLocked(pending:PendingSale,sale:SaleResponse):void {
-    if(pending.phase==="reconciliation"||(pending.phase==="sending"&&pending.originalReply===null)){
+    const held=this.unwrittenReconciliation
+    if(this.blocked||pending.phase==="reconciliation"||(pending.phase==="sending"&&pending.originalReply===null)
+      ||Boolean(held&&held.installationId===pending.installationId&&samePendingIdentity(held.pending,pending))){
       this.emit()
       return
     }
@@ -810,6 +890,7 @@ export class CashierController {
     }
     if(this.persist(receiptState)){
       this.state=receiptState
+      this.unwrittenReconciliation=null
     }else{
       this.state={
         ...receiptState,pending,
@@ -872,6 +953,7 @@ export class CashierController {
           }))
           return
         }
+        const token=this.token
         if(this.tokenStatus!=="verified"){
           const verified=await this.verifyTokenLocked(op)
           if(!verified){
@@ -879,9 +961,11 @@ export class CashierController {
             return
           }
         }
+        if(!this.verifiedSessionMatches(op,installationId,token))return
         this.loadScopedState(installationId,true)
+        if(!this.verifiedSessionMatches(op,installationId,token))return
         pending=this.state.pending
-        if(pending&&this.tokenStatus==="verified")await this.recoverPendingLocked(op)
+        if(pending)await this.recoverPendingLocked(op)
       })
     }finally{
       this.finishOperation(op)
@@ -895,7 +979,7 @@ export class CashierController {
     const installationId=this.installationId
     const token=this.token
     if(!pending||!installationId||pending.installationId!==installationId||pending.target!==this.target)return
-    if(!this.health||this.health.installationId!==installationId)return
+    if(!this.verifiedSessionMatches(op,installationId,token))return
     const originalPhase=pending.phase
     const outcomeUnknown=originalPhase==="sending"&&pending.originalReply===null
     const phase:PendingPhase=originalPhase==="reconciliation"||outcomeUnknown?"reconciliation":"checking"
@@ -907,9 +991,10 @@ export class CashierController {
       return
     }
     this.emit()
+    if(!this.verifiedSessionMatches(op,installationId,token))return
     try {
       const sale=await this.api.getCheckout(token,working.checkoutId,op.signal)
-      if(!this.isCurrent(op.id)||this.installationId!==installationId||this.token!==token)return
+      if(!this.verifiedSessionMatches(op,installationId,token))return
       if(sale){
         if(!matchesPendingSale(working,sale)){
           this.failRecoveryLocked(working,new CashierApiError({
@@ -982,7 +1067,7 @@ export class CashierController {
       }
       this.emit()
     }catch(error){
-      if(!this.isCurrent(op.id)||this.installationId!==installationId||this.token!==token)return
+      if(!this.verifiedSessionMatches(op,installationId,token))return
       this.failRecoveryLocked(working,error)
     }
   }
@@ -1029,6 +1114,7 @@ export class CashierController {
         if(!this.retryCreationAllowed())return
         const pending=this.state.pending
         if(!pending)return
+        const token=this.token
         if(this.tokenStatus!=="verified"){
           const verified=await this.verifyTokenLocked(op)
           if(!verified){
@@ -1036,19 +1122,22 @@ export class CashierController {
             return
           }
         }
+        if(!this.verifiedSessionMatches(op,installationId,token))return
         this.loadScopedState(installationId,true)
+        if(!this.verifiedSessionMatches(op,installationId,token))return
         const ready=this.state.pending
-        if(!ready||!this.retryCreationAllowed()||this.tokenStatus!=="verified"
-          ||ready.originalReply!==null||this.state.receipt
-          ||!this.health||this.health.installationId!==installationId)return
+        if(!ready||!this.retryCreationAllowed()
+          ||ready.originalReply!==null||this.state.receipt)return
         const sending:PendingSale={...ready,phase:"sending"}
         const next=this.pendingStateForDisk(sending,null)
+        if(!this.verifiedSessionMatches(op,installationId,token)||!this.retryCreationAllowed())return
         if(!this.commitPendingState(next)){
           this.state={...this.state,failure:{kind:"storage",message:"The till could not save the retry. It did not send another request."}}
           this.emit()
           return
         }
         this.emit()
+        if(!this.verifiedSessionMatches(op,installationId,token))return
         await this.sendPendingLocked(op,sending)
       })
     }finally{
