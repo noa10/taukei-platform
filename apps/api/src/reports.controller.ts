@@ -10,14 +10,39 @@ import {
 import { Response } from "express";
 import { RequireAuth } from "./auth.decorators";
 import { AuthenticatedRequest } from "./auth.guard";
-import { ApiErrorDto } from "./errors";
-import { ReportsService } from "./reports.service";
+import { ApiErrorDto, ApiProblem } from "./errors";
+import { ReportsService, salesCsv } from "./reports.service";
+
+function parseDay(value: unknown): string {
+  if (typeof value === "string" && /^(?!0000)\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const date = new Date(value + "T00:00:00Z");
+    if (Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value) {
+      return value;
+    }
+  }
+  throw new ApiProblem("INVALID_BUSINESS_DATE", "Expected a valid YYYY-MM-DD businessDate", 400);
+}
 
 @ApiExcludeController()
 @ApiTags("reports")
 @Controller("reports")
 export class ReportsController {
   constructor(private readonly reports: ReportsService) {}
+
+  @Get("sales")
+  @RequireAuth("either")
+  async dailySales(@Req() request: AuthenticatedRequest, @Res() response: Response): Promise<void> {
+    const businessDate = parseDay(request.query.businessDate);
+    const rows = await this.reports.sales(request.staff!, businessDate);
+    response.setHeader("Cache-Control", "no-store");
+    response.json({
+      businessDate,
+      saleCount: rows.length,
+      totalSen: rows.reduce((sum, row) => sum + row.total_sen, 0),
+      tenderedSen: rows.reduce((sum, row) => sum + row.tendered_sen, 0),
+      changeSen: rows.reduce((sum, row) => sum + row.change_sen, 0),
+    });
+  }
 
   @Get("sales.csv")
   @RequireAuth("either")
@@ -32,8 +57,10 @@ export class ReportsController {
     @Req() request: AuthenticatedRequest,
     @Res() response: Response,
   ): Promise<void> {
-    const csv = await this.reports.exportSales(request.staff!);
-    const date = new Date().toISOString().slice(0, 10);
+    const day = request.query.businessDate;
+    const businessDate = day === undefined ? undefined : parseDay(day);
+    const csv = salesCsv(await this.reports.sales(request.staff!, businessDate));
+    const date = businessDate ?? new Date().toISOString().slice(0, 10);
     response.setHeader("Content-Type", "text/csv; charset=utf-8");
     response.setHeader(
       "Content-Disposition",

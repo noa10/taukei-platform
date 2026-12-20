@@ -70,15 +70,15 @@ export class ReportsService {
     private readonly database: DatabaseService,
   ) {}
 
-  async exportSales(staff: AuthedStaff): Promise<string> {
+  async sales(staff: AuthedStaff, businessDate?: string): Promise<SalesExportRow[]> {
     if (staff.role !== "manager" && staff.role !== "owner") {
       throw new ApiProblem("ROLE_FORBIDDEN", "Manager or owner role is required", 403);
     }
     const now = this.config.testClockIso ? new Date(this.config.testClockIso) : new Date();
-    const rows = await this.database.query<SalesExportRow>(
+    return this.database.query<SalesExportRow>(
       `SELECT * FROM api_export_sales(
         $1::text, $2::text, $3::text, $4::integer, $5::text, $6::timestamptz
-      )`,
+      ) WHERE $7::text IS NULL OR business_date = $7::text`,
       [
         staff.installationId,
         staff.host,
@@ -86,8 +86,8 @@ export class ReportsService {
         staff.sessionVersion,
         staff.sessionHash,
         now.toISOString(),
+        businessDate ?? null,
       ],
     );
-    return salesCsv(rows);
   }
 }
