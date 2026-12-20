@@ -592,15 +592,16 @@ SELECT admin_bind_installation('auth-other-merchant', 'merchant-auth-other', 'ou
     const tamperedSignatureBytes = Buffer.from(validSignaturePart, "base64url");
     tamperedSignatureBytes[0] ^= 0x80;
     const wrongSignature = `${validHeader}.${validPayload}.${tamperedSignatureBytes.toString("base64url")}`;
+    const now = Math.floor(Date.now() / 1000);
     const invalidTokens = [
       ["malformed", "not-a-token", "INVALID_SESSION"],
       ["alg", tokenFor(site, "auth-cashier", { header: { alg: "HS512", typ: "JWT" } }), "INVALID_SESSION"],
       ["typ", tokenFor(site, "auth-cashier", { header: { alg: "HS256", typ: "JWS" } }), "INVALID_SESSION"],
       ["headerExtra", tokenFor(site, "auth-cashier", { header: { alg: "HS256", typ: "JWT", kid: "1" } }), "INVALID_SESSION"],
-      ["expired", tokenFor(site, "auth-cashier", { payload: { iat: Math.floor(Date.now() / 1000) - 100, exp: Math.floor(Date.now() / 1000) - 10 } }), "INVALID_SESSION"],
-      ["futureIat", tokenFor(site, "auth-cashier", { payload: { iat: Math.floor(Date.now() / 1000) + 120 } }), "INVALID_SESSION"],
-      ["expTooLong", tokenFor(site, "auth-cashier", { payload: { exp: Math.floor(Date.now() / 1000) + 31 * 24 * 3600 } }), "INVALID_SESSION"],
-      ["lifetimeTooLong", tokenFor(site, "auth-cashier", { payload: { iat: Math.floor(Date.now() / 1000) - 10 * 24 * 3600, exp: Math.floor(Date.now() / 1000) + 20 * 24 * 3600 + 1 } }), "INVALID_SESSION"],
+      ["expired", tokenFor(site, "auth-cashier", { payload: { iat: now - 100, exp: now - 10 } }), "INVALID_SESSION"],
+      ["futureIat", tokenFor(site, "auth-cashier", { payload: { iat: now + 120 } }), "INVALID_SESSION"],
+      ["expTooLong", tokenFor(site, "auth-cashier", { payload: { exp: now + 31 * 24 * 3600 } }), "INVALID_SESSION"],
+      ["lifetimeTooLong", tokenFor(site, "auth-cashier", { payload: { iat: now - 10 * 24 * 3600, exp: now + 20 * 24 * 3600 + 1 } }), "INVALID_SESSION"],
       ["issuer", tokenFor(site, "auth-cashier", { payload: { iss: "wrong-issuer" } }), "INVALID_SESSION"],
       ["audience", tokenFor(site, "auth-cashier", { payload: { aud: "wrong-audience" } }), "INVALID_SESSION"],
       ["missingInst", tokenFor(site, "auth-cashier", { omit: ["inst"] }), "INVALID_SESSION"],
