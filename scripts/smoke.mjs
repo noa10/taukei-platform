@@ -11,7 +11,9 @@ import { parseEnv } from "node:util";
 const run = (site,...args) => execFileSync(process.execPath, ["scripts/site.mjs",site,...args], {encoding:"utf8"}).trim();
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   const sql = (site,query) => run(site,"exec","-T","db","psql","-XqAt","-v","ON_ERROR_STOP=1","-U","postgres","-d","taukei","-c",query);
-  await smoke(sql,{a:run("a","token"),b:run("b","token")},{verifyWorkerLogs:true});
+  await smoke(sql,{a:run("a","token"),b:run("b","token")},{
+    readWorkerLogs:site=>run(site,"logs","--no-color","--tail","1000","worker")
+  });
 }
 
 async function droppedResponse(url, options) {
@@ -42,7 +44,37 @@ async function droppedResponse(url, options) {
   }
 }
 
-export async function smoke(sql,tokens,{verifyWorkerLogs=false,jwtKeys}={}) {
+export function missingWorkerOrders(site,workerLog,ownOrders,otherOrders) {
+  const own = new Set(ownOrders);
+  const fixtureIds = new Set([...ownOrders,...otherOrders]);
+  const seen = new Set();
+  let started = false;
+  for (const line of workerLog.split(/\r?\n/)) {
+    const start = line.indexOf("{");
+    if (start < 0) continue;
+    let event;
+    try { event = JSON.parse(line.slice(start)); } catch {
+      assert.ok(![...fixtureIds].some(id=>line.includes(id)), `worker ${site} logged a malformed fixture event`);
+      continue;
+    }
+    if (event?.event==="worker_started") {
+      assert.equal(event.installationId,site);
+      started = true;
+    }
+    if (event?.event==="order.updated") assert.equal(event.installationId,site);
+    const payloadId = event?.payload?.orderId;
+    const jobReferencesFixture = typeof event?.jobId==="string" && [...fixtureIds].some(id=>event.jobId.includes(id));
+    if (!fixtureIds.has(payloadId) && !jobReferencesFixture) continue;
+    assert.equal(event.event,"order.updated");
+    assert.ok(own.has(payloadId), `worker ${site} logged a foreign or missing fixture payload ID`);
+    assert.equal(event.jobId,`order.updated:${payloadId}:1`);
+    seen.add(payloadId);
+  }
+  assert.ok(!otherOrders.some(id=>workerLog.includes(id)), `worker ${site} log contains an opposite-site order ID`);
+  return {started, missing:ownOrders.filter(id=>!seen.has(id))};
+}
+
+export async function smoke(sql,tokens,{jwtKeys,readWorkerLogs}={}) {
 const keyFor = (site) => jwtKeys?.[site] ?? parseEnv(readFileSync(`.runtime/${site}.env`, "utf8")).JWT_KEY;
 const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const tokenFor = (site, sub, {header, payload} = {}) => {
@@ -172,37 +204,23 @@ for (const site of ["a","b"]) {
 }
 assert.notEqual(results[0].orderId,results[1].orderId);
 assert.equal(results[0].orderNumber,results[1].orderNumber,"Use paired fresh volumes to compare order numbers");
-for (const [index,site] of ["a","b"].entries()) {
-  assert.equal(sql(site,`SELECT count(*) FROM outbox_events WHERE order_id='${results[1-index].orderId}'`),"0");
-}
-if (verifyWorkerLogs) {
-  const workerLogs = {
-    a: run("a","logs","--no-color","--tail","1000","worker"),
-    b: run("b","logs","--no-color","--tail","1000","worker")
-  };
-  for (const site of ["a","b"]) {
-    const other = site==="a"?"b":"a";
-    const allOwn = createdOrders[site].concat(createdOrders[other]);
-    const events = workerLogs[site].split(/\r?\n/).map(line=>{
-      const start = line.indexOf("{");
-      if (start < 0) return undefined;
-      try { return JSON.parse(line.slice(start)); } catch { return undefined; }
-    }).filter(event=>event?.event==="order.updated");
-    assert.ok(events.length > 0, `worker ${site} emitted order.updated`);
-    assert.ok(workerLogs[site].includes(`"installationId":"${site}"`), `worker ${site} started with own installation`);
-    for (const event of events) {
-      assert.equal(event.installationId, site);
-      const orderId = event.payload?.orderId;
-      if (!allOwn.includes(orderId)) continue;
-      assert.equal(event.jobId, `order.updated:${orderId}:1`);
-      assert.ok(createdOrders[site].includes(orderId), `worker ${site} logged only own-site order IDs`);
-      assert.ok(!createdOrders[other].includes(orderId), `worker ${site} logged other site's order`);
-    }
-    const ownSale = results[site==="a"?0:1];
-    const otherSale = results[site==="a"?1:0];
-    assert.ok(events.some(event=>event.jobId===`order.updated:${ownSale.orderId}:1`), `worker ${site} logged its RM15 job`);
-    assert.ok(!workerLogs[site].includes(otherSale.orderId), `worker ${site} log excludes other site's sale`);
+for (const site of ["a","b"]) {
+  const other = site==="a"?"b":"a";
+  const ownIds = createdOrders[site].map(id=>`'${id}'`).join(",");
+  const otherIds = createdOrders[other].map(id=>`'${id}'`).join(",");
+  assert.equal(sql(site,`SELECT count(*) FROM outbox_events WHERE order_id IN (${otherIds})`),"0");
+  if (!readWorkerLogs) continue;
+  let evidence;
+  let published;
+  for (let attempt=0;attempt<12;attempt++) {
+    published = sql(site,`SELECT count(*) FROM outbox_events WHERE order_id IN (${ownIds}) AND status='published'`);
+    evidence = missingWorkerOrders(site,readWorkerLogs(site),createdOrders[site],createdOrders[other]);
+    if (evidence.started && evidence.missing.length===0 && published===String(createdOrders[site].length)) break;
+    await delay(250);
   }
+  assert.ok(evidence.started, `worker ${site} started with its own installation`);
+  assert.equal(evidence.missing.length,0, `worker ${site} did not log every current order`);
+  assert.equal(published,String(createdOrders[site].length), `worker ${site} did not publish every current order`);
 }
 return results;
 }

@@ -1,6 +1,6 @@
 # Windows browser verification for W01
 
-Use the exact native draft commit from private coordination issue 2. This Windows gate uses the MAC-003 contract at `2594eb7ed9f2374a21fb202b82d30452b38c0f30`. Linux and macOS retain the README Docker gate. Only synthetic data is permitted.
+Use the exact native draft commit from private coordination issue 2. This Windows gate uses the backend contract at `8f3f38284acab579bc6638ed89b4954490e5517b`. Linux and macOS retain the README Docker gate. Only synthetic data is permitted.
 
 ## Preflight in PowerShell
 
@@ -28,7 +28,7 @@ node scripts/native.mjs smoke
 if ($LASTEXITCODE -ne 0) { throw 'Smoke failed' }
 ```
 
-Expected OpenAPI SHA-256 is `314a27053195a488c72307e18dd3bd8a70112ee42a57485df4ec929eccb8f803`. Stop on a mismatch. If a port is occupied or server binaries are missing, report the conflict. Leave existing EnvKit services alone.
+Expected OpenAPI SHA-256 is `b60b7995871bc5b77ca58d0da1854155075debbec795c79b9ff8e89b64bd9cb6`. Stop on a mismatch. If a port is occupied or server binaries are missing, report the conflict. Leave existing EnvKit services alone.
 
 ## What to verify
 

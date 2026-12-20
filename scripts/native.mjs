@@ -710,13 +710,14 @@ try {
   startSite("a",55431,3101);
   startSite("b",55432,3102);
   await Promise.all(["a","b"].map(ready));
-  const results = await smoke((site,input)=>sites[site].query(input),{a:sites.a.token,b:sites.b.token},{jwtKeys:{a:sites.a.jwt,b:sites.b.jwt}});
-  for (const [index,site] of ["a","b"].entries()) {
-    const job = sites[site].query(`SELECT job_id FROM outbox_events WHERE order_id='${results[index].orderId}'`);
-    assert.ok(job && sites[site].events.includes(JSON.stringify(job)));
-    assert.ok(!sites[site==="a"?"b":"a"].events.includes(JSON.stringify(job)));
-    await ready(site);
-  }
+  await smoke((site,input)=>sites[site].query(input),{a:sites.a.token,b:sites.b.token},{
+    jwtKeys:{a:sites.a.jwt,b:sites.b.jwt},
+    readWorkerLogs:site=>{
+      const log = sites[site].events;
+      return log.slice(0,log.lastIndexOf("\n")+1);
+    }
+  });
+  await Promise.all(["a","b"].map(ready));
   console.log("Native A/B passed including job isolation, post-commit loss and SQL reconciliation");
   if (command==="up") {
     for (const state of Object.values(sites)) {
