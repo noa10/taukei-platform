@@ -1,0 +1,494 @@
+{
+  "openapi": "3.0.0",
+  "paths": {
+    "/api/v1/health/live": {
+      "get": {
+        "operationId": "HealthController_live",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "example": {
+                    "status": "ok",
+                    "service": "api"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "summary": "Process liveness probe",
+        "tags": [
+          "health"
+        ]
+      }
+    },
+    "/api/v1/health/ready": {
+      "get": {
+        "operationId": "HealthController_ready",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "example": {
+                    "service": "api",
+                    "status": "ready",
+                    "installationId": "site-a",
+                    "brandName": "Warung Alpha"
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Database readiness and installation identity",
+        "tags": [
+          "health"
+        ]
+      }
+    },
+    "/api/v1/sales": {
+      "post": {
+        "description": "Prices items from the current installation menu, atomically commits the sale and notification intent, and replays the original response for the same idempotency key and payload.",
+        "operationId": "SalesController_createSale",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "16–200 character request key chosen before transmission",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 200,
+              "example": "550e8400-e29b-41d4-a716-446655440000"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSaleDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Sale committed or original result replayed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaleResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid idempotency key or request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, expired or revoked staff session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Staff assignment unavailable or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Same request key with altered payload or already-paid checkout",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorDto"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unavailable menu item, modifier, shift or insufficient cash",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorDto"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "staffSession": []
+          }
+        ],
+        "summary": "Commit one cash sale",
+        "tags": [
+          "sales"
+        ]
+      }
+    },
+    "/api/v1/checkouts/{checkoutId}": {
+      "get": {
+        "operationId": "SalesController_getCheckout",
+        "parameters": [
+          {
+            "name": "checkoutId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "example": "checkout-synthetic-001"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Original sale result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaleResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, expired or revoked staff session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Staff assignment unavailable or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Checkout does not exist or the caller is not authorized to read it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorDto"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "staffSession": []
+          }
+        ],
+        "summary": "Resolve a committed or uncertain checkout",
+        "tags": [
+          "sales"
+        ]
+      }
+    }
+  },
+  "info": {
+    "title": "Taukei API",
+    "description": "Version 1 cash sale and checkout recovery contract. The source installation is authenticated by its isolated API endpoint and signing key; monetary values are integer Malaysian sen.",
+    "version": "1.0.0",
+    "contact": {}
+  },
+  "tags": [],
+  "servers": [],
+  "components": {
+    "securitySchemes": {
+      "staffSession": {
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "type": "http"
+      }
+    },
+    "schemas": {
+      "ApiErrorDto": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "statusCode": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "statusCode"
+        ]
+      },
+      "SaleItemDto": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string",
+            "example": "nasi-lemak-ayam"
+          },
+          "quantity": {
+            "type": "integer",
+            "example": 1,
+            "minimum": 1,
+            "maximum": 99
+          },
+          "modifierIds": {
+            "example": [
+              "extra-ayam"
+            ],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "productId",
+          "quantity"
+        ]
+      },
+      "CashPaymentDto": {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "enum": [
+              "cash"
+            ],
+            "example": "cash"
+          },
+          "tenderedSen": {
+            "type": "integer",
+            "example": 2000,
+            "minimum": 0,
+            "maximum": 2000000000,
+            "description": "Amount tendered in Malaysian sen"
+          }
+        },
+        "required": [
+          "method",
+          "tenderedSen"
+        ]
+      },
+      "CreateSaleDto": {
+        "type": "object",
+        "properties": {
+          "checkoutId": {
+            "type": "string",
+            "example": "checkout-synthetic-001",
+            "description": "Durable client-generated checkout identifier"
+          },
+          "shiftId": {
+            "type": "string",
+            "example": "shift-synthetic-001"
+          },
+          "items": {
+            "minItems": 1,
+            "maxItems": 100,
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SaleItemDto"
+            }
+          },
+          "payment": {
+            "$ref": "#/components/schemas/CashPaymentDto"
+          }
+        },
+        "required": [
+          "checkoutId",
+          "shiftId",
+          "items",
+          "payment"
+        ]
+      },
+      "SaleModifierResponseDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "priceSen": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "priceSen"
+        ]
+      },
+      "SaleReceiptLineResponseDto": {
+        "type": "object",
+        "properties": {
+          "lineNumber": {
+            "type": "integer"
+          },
+          "productId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer"
+          },
+          "unitPriceSen": {
+            "type": "integer",
+            "description": "Base price plus selected modifiers, in integer sen"
+          },
+          "modifiers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SaleModifierResponseDto"
+            }
+          },
+          "lineTotalSen": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "lineNumber",
+          "productId",
+          "name",
+          "quantity",
+          "unitPriceSen",
+          "modifiers",
+          "lineTotalSen"
+        ]
+      },
+      "SaleResponseDto": {
+        "type": "object",
+        "properties": {
+          "saleId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "receiptId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "orderId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "orderNumber": {
+            "type": "string",
+            "description": "Installation-local human-readable order number"
+          },
+          "businessDate": {
+            "type": "string",
+            "format": "date",
+            "example": "2026-12-19",
+            "description": "Kuala Lumpur business date"
+          },
+          "totalSen": {
+            "type": "integer",
+            "description": "Server-calculated total in integer sen"
+          },
+          "tenderedSen": {
+            "type": "integer"
+          },
+          "changeSen": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "paid"
+            ]
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SaleReceiptLineResponseDto"
+            }
+          }
+        },
+        "required": [
+          "saleId",
+          "receiptId",
+          "orderId",
+          "orderNumber",
+          "businessDate",
+          "totalSen",
+          "tenderedSen",
+          "changeSen",
+          "status",
+          "lines"
+        ]
+      }
+    }
+  }
+}

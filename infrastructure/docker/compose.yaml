@@ -1,0 +1,45 @@
+x-runtime: &runtime
+  build:
+    context: ../..
+    dockerfile: infrastructure/docker/Dockerfile
+  depends_on:
+    db:
+      condition: service_healthy
+  environment: &env
+    INSTALLATION_ID: ${SITE:?}
+    DATABASE_URL: postgres://taukei_app:${APP_PASSWORD:?}@db/taukei
+services:
+  db:
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    environment:
+      POSTGRES_DB: taukei
+      POSTGRES_PASSWORD: ${OWNER_PASSWORD:?}
+      APP_PASSWORD: ${APP_PASSWORD:?}
+    volumes:
+      - data:/var/lib/postgresql/data
+      - ../../db:/fixtures:ro
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=$$POSTGRES_PASSWORD psql -h localhost -U postgres -d taukei -Atc 'SELECT 1 FROM staff LIMIT 1' | grep -qx 1"]
+      interval: 2s
+      retries: 30
+  api:
+    <<: *runtime
+    ports: ["127.0.0.1:${API_PORT:?}:3001"]
+    environment:
+      <<: *env
+      BRAND_NAME: Synthetic ${SITE}
+      AUTH_JWT_SECRET: ${JWT_KEY:?}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/v1/health/ready').then(res=>process.exit(res.ok?0:1))"]
+      interval: 3s
+      retries: 20
+  worker:
+    <<: *runtime
+    command: ["node","apps/api/dist/worker.js"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "process.exit(Date.now()-require('fs').statSync('/tmp/poll').mtimeMs<15000?0:1)"]
+      interval: 3s
+      retries: 20
+volumes:
+  data:

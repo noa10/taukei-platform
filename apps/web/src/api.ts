@@ -1,0 +1,168 @@
+import type {
+  CashierFailure,CreateSaleRequest,HealthInfo,SaleResponse,
+} from "./types"
+import {isRecord,isSaleResponse} from "./validation"
+
+export {isSaleResponse}
+
+export const DEFAULT_TIMEOUT_MS=8_000
+
+const TIMEOUT_MESSAGE="The till did not hear back in time. It must check the saved payment before collecting again."
+const NETWORK_MESSAGE="The till could not reach the API. It must check the saved payment before collecting again."
+
+export class CashierRequestCancelled extends Error {
+  constructor(){
+    super("The till request was superseded.")
+    this.name="CashierRequestCancelled"
+  }
+}
+
+export class CashierApiError extends Error {
+  readonly failure:CashierFailure
+  constructor(failure:CashierFailure) {
+    super(failure.message)
+    this.name="CashierApiError"
+    this.failure=failure
+  }
+}
+
+export interface CashierApi {
+  readonly target:string
+  createSale(staffToken:string,request:CreateSaleRequest,idempotencyKey:string,signal?:AbortSignal):Promise<SaleResponse>
+  getCheckout(staffToken:string,checkoutId:string,signal?:AbortSignal):Promise<SaleResponse|null>
+  health(signal?:AbortSignal):Promise<HealthInfo>
+}
+
+export interface ApiClientOptions {
+  baseUrl?:string
+  fetchImpl?:typeof fetch
+  timeoutMs?:number
+}
+
+function url(baseUrl:string,path:string):string {
+  return baseUrl?`${baseUrl.replace(/\/+$/,"")}${path}`:path
+}
+
+function resolveTarget(baseUrl?:string):string {
+  const configured=baseUrl?.trim()
+    ||(typeof window!=="undefined"&&window.location?.origin?window.location.origin:"")
+  if(!configured)throw new Error("The till API target must be an explicit HTTP origin.")
+  let parsed:URL
+  try {
+    parsed=new URL(configured)
+  } catch {
+    throw new Error("The till API target must be an explicit HTTP origin.")
+  }
+  if(parsed.protocol!=="http:"&&parsed.protocol!=="https:")
+    throw new Error("The till API target must use HTTP or HTTPS.")
+  return parsed.href.replace(/\/+$/,"")
+}
+
+async function readFailure(response:Response):Promise<CashierFailure> {
+  const status=response.status
+  try {
+    const body:unknown=await response.json()
+    if(isRecord(body)&&typeof body.code==="string"&&typeof body.message==="string")
+      return {kind:status===401||status===403?"auth":"http",status,code:body.code,message:body.message}
+  } catch {
+    // The generic status below remains safe when the server sends no JSON body.
+  }
+  return {kind:status===401||status===403?"auth":"http",status,message:`The till API returned HTTP ${status}.`}
+}
+
+export function createCashierApi(options:ApiClientOptions={}):CashierApi {
+  const baseUrl=resolveTarget(options.baseUrl)
+  if(!Number.isFinite(options.timeoutMs??DEFAULT_TIMEOUT_MS)||(options.timeoutMs??DEFAULT_TIMEOUT_MS)<=0)
+    throw new Error("The till API timeout must be a positive number.")
+  const timeoutMs=options.timeoutMs??DEFAULT_TIMEOUT_MS
+  const send=options.fetchImpl??globalThis.fetch.bind(globalThis)
+
+  async function request<T>(
+    path:string,
+    init:RequestInit,
+    staffToken:string|undefined,
+    externalSignal:AbortSignal|undefined,
+    consume:(response:Response)=>Promise<T>,
+  ):Promise<T>{
+    if(externalSignal?.aborted)throw new CashierRequestCancelled()
+    const controller=new AbortController()
+    let timedOut=false
+    const onAbort=()=>controller.abort()
+    externalSignal?.addEventListener("abort",onAbort,{once:true})
+    const timer=setTimeout(()=>{
+      timedOut=true
+      controller.abort()
+    },timeoutMs)
+    const headers=new Headers(init.headers)
+    if(staffToken)headers.set("Authorization",`Bearer ${staffToken}`)
+    try {
+      const response=await send(url(baseUrl,path),{
+        ...init,headers,credentials:"omit",redirect:"error",signal:controller.signal,
+      })
+      const result=await consume(response)
+      if(externalSignal?.aborted)throw new CashierRequestCancelled()
+      if(timedOut)throw new CashierApiError({kind:"timeout",message:TIMEOUT_MESSAGE})
+      return result
+    } catch(error) {
+      if(externalSignal?.aborted)throw new CashierRequestCancelled()
+      if(timedOut)throw new CashierApiError({kind:"timeout",message:TIMEOUT_MESSAGE})
+      if(error instanceof CashierApiError||error instanceof CashierRequestCancelled)throw error
+      throw new CashierApiError({kind:"network",message:NETWORK_MESSAGE})
+    } finally {
+      clearTimeout(timer)
+      externalSignal?.removeEventListener("abort",onAbort)
+    }
+  }
+
+  async function readSale(response:Response):Promise<SaleResponse> {
+    let body:unknown
+    try {
+      body=await response.json()
+    } catch {
+      throw new CashierApiError({kind:"invalid-response",message:"The sale response was interrupted. The till must check the saved payment."})
+    }
+    if(!isSaleResponse(body))
+      throw new CashierApiError({kind:"invalid-response",message:"The sale response could not be verified. The till must check the saved payment."})
+    return body
+  }
+
+  return {
+    target:baseUrl,
+    async createSale(staffToken,requestBody,idempotencyKey,signal) {
+      return request("/api/v1/sales",{
+        method:"POST",
+        headers:{"Content-Type":"application/json","Idempotency-Key":idempotencyKey},
+        body:JSON.stringify(requestBody),
+      },staffToken,signal,async response=>{
+        if(response.status===201)return readSale(response)
+        throw new CashierApiError(await readFailure(response))
+      })
+    },
+
+    async getCheckout(staffToken,checkoutId,signal) {
+      return request(`/api/v1/checkouts/${encodeURIComponent(checkoutId)}`,{method:"GET"},staffToken,signal,async response=>{
+        if(response.status===200)return readSale(response)
+        const failure=await readFailure(response)
+        if(failure.kind==="http"&&failure.status===404&&failure.code==="CHECKOUT_NOT_FOUND")return null
+        throw new CashierApiError(failure)
+      })
+    },
+
+    async health(signal) {
+      return request("/api/v1/health/ready",{method:"GET"},undefined,signal,async response=>{
+        if(!response.ok)throw new CashierApiError(await readFailure(response))
+        let body:unknown
+        try {
+          body=await response.json()
+        } catch {
+          throw new CashierApiError({kind:"invalid-response",message:"The till API health response could not be read."})
+        }
+        if(!isRecord(body)||body.service!=="api"||body.status!=="ready"
+          ||typeof body.installationId!=="string"||body.installationId.length===0
+          ||typeof body.brandName!=="string"||body.brandName.length===0)
+          throw new CashierApiError({kind:"invalid-response",message:"The till API health response could not be read."})
+        return {service:"api",status:"ready",installationId:body.installationId,brandName:body.brandName}
+      })
+    },
+  }
+}
