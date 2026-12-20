@@ -10,6 +10,7 @@ async function generate(): Promise<void> {
   process.env.DATABASE_URL = "postgres://localhost/unused";
   process.env.INSTALLATION_ID = "schema";
   process.env.AUTH_JWT_SECRET = "schema-generation-only".repeat(2);
+  process.env.API_ALLOWED_HOSTS = "127.0.0.1:3001";
   const app = await NestFactory.create(AppModule, { logger: false });
   app.setGlobalPrefix(API_PREFIX);
   const config = new DocumentBuilder()

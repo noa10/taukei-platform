@@ -1,6 +1,10 @@
-# Taukei W01 backend smoke test
+# Taukei synthetic local stack
 
-Use Node 24+ and Docker Desktop with Linux containers and Compose v2. Run from the repository root in PowerShell or a POSIX shell. Use only disposable synthetic data. No host PostgreSQL or pnpm installation is needed.
+Use Node 24+ and pnpm 10.33.2. Use only disposable synthetic data. Never paste tokens or environment files into evidence.
+
+## Run
+
+### Docker Desktop (Linux containers, Compose v2)
 
 ```powershell
 git rev-parse HEAD
@@ -11,22 +15,64 @@ node scripts/site.mjs b ps
 node scripts/smoke.mjs
 ```
 
+`site.mjs` creates `.runtime/a.env` and `.runtime/b.env` with per-site owner/app passwords and JWT keys. The Docker Compose path has not been run in this environment; the native path below is the verified one.
+
 Expect three healthy services per site and two pass lines. Each fresh database starts at order 1. The test uses one checkout ID and key across both sites, checks distinct order IDs, rejects cross-site tokens, races duplicate POSTs, reads back the receipt, checks two conflicts, retires settled and unused keys to verify durable 409 IDEMPOTENCY_KEY_RETIRED behavior and runtime-role denial, waits for worker publication and checks payment grants and rollback across eight tables. Rollbacks consume sequence values. Run on paired fresh volumes before manual sales.
 
-## Browser handoff
+### Native (PostgreSQL 19)
 
-Use `http://127.0.0.1:3101/api/v1` for A and port `3102` for B. Check `/health/ready` and `/docs` under that prefix. See `openapi/taukei-v1.json`. Proxy requests through the local web server. Keep `.runtime` secrets off the client. `node scripts/site.mjs a token` prints a one-hour synthetic bearer token for A. Substitute `b` for B. Never paste tokens or environment files into evidence.
+Set `TAUKEI_PG_BIN` to a PostgreSQL 19 `bin` directory containing `initdb`, `pg_ctl`, `postgres`, `psql` and `pg_isready`:
 
-POST `/sales` with JSON, `Authorization: Bearer <token>` and `Idempotency-Key` set to a fresh UUID. Replace the sample checkout ID with another UUID. Persist both IDs and the body before sending.
+```powershell
+$env:TAUKEI_PG_BIN = 'C:\Users\i772\AppData\Local\envkit\services\postgres\19.0\bin'
+node scripts/native.mjs doctor
+node scripts/native.mjs smoke
+```
+
+The smoke command creates disposable A/B clusters (ports 55431/55432), binds API A/B to 3101/3102, starts API and worker, runs the baseline sale checks and the auth/role boundary checks, then stops PostgreSQL and removes the temporary directories. `node scripts/native.mjs up` keeps both stacks running until Ctrl+C.
+
+## API and auth boundaries
+
+The API listens under `http://127.0.0.1:3101/api/v1` (A) and `http://127.0.0.1:3102/api/v1` (B). `node scripts/site.mjs a token` prints a one-hour synthetic bearer token for A; substitute `b` for B. The JWT is HS256 `typ=JWT` and requires `sub`, `iss` (`taukei-local-auth`), `aud` (`taukei-api`), `exp`, `iat`, `sv` and `inst` (the installation ID). The JWT lifetime from issuance (`exp - iat`) must not exceed 30 days, regardless of how much time remains at verification. A token issued for A is rejected by B.
+
+The API requires `API_ALLOWED_HOSTS` (comma-separated exact `host[:port]` values). Requests with a missing or unlisted `Host` return `421 HOST_NOT_ALLOWED`. `X-Merchant-Id`, `X-Outlet-Id`, `X-Role`, `X-Staff-Role`, `X-Staff-Id`, `X-Installation-Id`, `X-Forwarded-Host`, `Forwarded` and merchant/outlet/role/staff/installation query overrides return `400 BOUNDARY_OVERRIDE_REJECTED`; extra body fields fail validation with `400 VALIDATION_ERROR`.
+
+The synthetic binding in `db/migrations/0003_auth_boundaries.sql` defines a merchant, outlet, installation host binding and `outlet_memberships`. It is numbered `0003` so TK-005's pending `0002_idempotency_retirement.sql` can merge first; when both branches are combined apply `0001`, seed, `0002` then `0003`. Native setup applies `0002` automatically when that file is present, then `0003`; combined Docker `init.sql` must list both migrations in that order. The owner-only `admin_bind_installation(installation_id, merchant_id, outlet_id, host)` function is used by init/native setup; `taukei_app` has no direct SELECT or DML on `staff`, `shifts`, `web_sessions`, `installations`, `outlet_memberships`, `merchants` or `outlets`, and no EXECUTE on the old `api_create_sale`/`api_get_checkout` functions. Runtime calls are scoped through the new definer functions (`api_authorize_bearer`, `api_create_web_session`, `api_resolve_web_session`, `api_revoke_web_session`, `api_create_sale_scoped`, `api_get_checkout_scoped`, `api_export_sales`).
+
+Every protected call rechecks host, installation, active staff and `session_version`, active membership whose role matches the staff role, and outlet/merchant active state. New sale writes also require an open shift owned by the caller at the outlet. A cashier can read only their own checkout; managers and owners can read same-outlet checkouts. Other outlets, merchants and cashiers get `403 STAFF_FORBIDDEN`/`403 ROLE_FORBIDDEN` where the role boundary rejects the call, or `404 CHECKOUT_NOT_FOUND` for scoped checkout lookups and writes. Inactive staff or stale `sv` returns `401 SESSION_REVOKED`. Sale idempotency requests are bound to the authenticated staff, checkout, merchant and outlet, and the sale-time merchant/outlet scope is snapshotted on the checkout, order and idempotency request by triggers. Shift staff/outlet are frozen, and scope columns are immutable; a replay with a different binding is `409 IDEMPOTENCY_CONFLICT`. Historical checkout lookup, CSV export and exact key replay use the stored sale-time scope and do not join mutable shift scope. A new key targeting a stored checkout that is not authorized for that staff member, shift and scope returns `404 CHECKOUT_NOT_FOUND` before any paid status can be revealed; the owner's own different key on a paid checkout still returns `409 CHECKOUT_ALREADY_PAID`, and an authorized exact replay returns the original receipt without writes.
+
+### Web sessions and CSRF
+
+Bearer JWTs are for mobile/service clients. Browser sessions use an opaque cookie and CSRF protection:
+
+- `POST /api/v1/auth/session` requires a bearer JWT and returns `201` with `{staffId, role, merchantId, outletId, installationId, expiresAt, csrfToken}` plus `Set-Cookie: taukei_session_<installationId>=<token>; HttpOnly; SameSite=Strict; Path=/api/v1; Max-Age=<ttl>`. `Secure` is added when `AUTH_COOKIE_SECURE=true` (the default in production). The raw token is never stored in the database; `web_sessions` stores its SHA-256 hash. Session creation ignores any existing cookie so a valid bearer can reauthenticate past an expired, forged, duplicate or foreign cookie and receive a replacement; it accepts no request body other than an empty JSON object `{}` and rejects other JSON or text bodies with `400 INVALID_SESSION_REQUEST`.
+- `GET /api/v1/auth/session` requires the cookie and returns the identity and CSRF token with `Cache-Control: no-store`.
+- `DELETE /api/v1/auth/session` requires the cookie and `X-CSRF-Token`; it accepts only an absent or empty JSON-object body, rejects other JSON/text bodies with `400 INVALID_SESSION_REQUEST` before revoking, then revokes the session and clears the cookie.
+- Cookie-authenticated unsafe requests (`POST`, `PUT`, `PATCH`, `DELETE`) must send `X-CSRF-Token`. Missing returns `403 CSRF_REQUIRED`; wrong returns `403 CSRF_INVALID`.
+- On protected data routes and `GET`/`DELETE /api/v1/auth/session`, sending both a bearer token and the session cookie returns `400 AMBIGUOUS_AUTHENTICATION`. `POST /api/v1/auth/session` is the safe-reauthentication exception described above. A cookie token is not accepted as a bearer JWT, and a JWT is not accepted as a session cookie.
+
+`AUTH_SESSION_TTL_SECONDS` defaults to `28800` (8 hours; range `60..86400`). Expired, revoked, staff-version-stale, role-drifted, inactive-membership or inactive-staff sessions are rejected on every request. `AUTH_COOKIE_SECURE` defaults to `true` when `NODE_ENV=production`, otherwise `false`. The bearer issuer/audience can be overridden with `AUTH_ISSUER`/`AUTH_AUDIENCE`.
+
+After `corepack pnpm build`, `node --test tests/auth/session-cookie.test.mjs` checks the Secure/HttpOnly cookie attributes and the `AUTH_COOKIE_SECURE` defaults without a live stack. `scripts/auth-checks.mjs` exercises live native HTTP/API and direct SQL boundary checks, including safe bearer reauthentication past invalid cookies, strict session-create and session-delete body rejection, canonical foreign checkout GET in both directions with both stores snapshotted, per-row snapshots around rejected reads/writes, request-binding replay denials, immutable sale-time scope triggers and historical lookup/CSV/replay after a deliberately drifted shift scope.
+
+### Sales, checkout recovery and role-scoped export
+
+POST `/api/v1/sales` with a valid bearer token or web session cookie, `Idempotency-Key` (16-200 characters), and this body:
 
 ```json
 {"checkoutId":"replace-me","shiftId":"shift-synthetic-001","items":[{"productId":"nasi-lemak-ayam","quantity":1,"modifierIds":["extra-ayam"]}],"payment":{"method":"cash","tenderedSen":2000}}
 ```
 
-Expect HTTP 201, total 1500 sen and change 500. After a lost response GET `/checkouts/{checkoutId}` with the same authorization. If unresolved retry the identical request with the original key. Stop on 409 and reconcile; `IDEMPOTENCY_KEY_RETIRED` on POST is final even when GET still recovers the original receipt. Report the SHA, OS, service health and sanitized test results in the private PR.
+Expect `201`, total 1500 sen and change 500. Persist the checkout ID, body and key before sending. After a lost response GET `/api/v1/checkouts/{checkoutId}` with the same identity. If unresolved, retry the identical request with the original key; stop on `409` and reconcile. For a retired key, a valid POST returns `409 IDEMPOTENCY_KEY_RETIRED` even when GET still recovers the original receipt. For active keys, a changed payload or replay under a different staff, checkout or outlet binding returns `409 IDEMPOTENCY_CONFLICT`; a different key against the same staff member's paid checkout returns `409 CHECKOUT_ALREADY_PAID`. Unauthorized reads or writes of another outlet's, merchant's or cashier's stored checkout are hidden as `404 CHECKOUT_NOT_FOUND` or `403 STAFF_FORBIDDEN` as appropriate.
 
-## Cleanup and scope
+`GET /api/v1/reports/sales.csv` is manager/owner only; a cashier gets `403 ROLE_FORBIDDEN` and a guest or other-outlet/merchant caller is rejected. Rows are limited to the authenticated installation's merchant/outlet sale-time scope and returned as `text/csv; charset=utf-8` with `Content-Disposition: attachment`, `Cache-Control: no-store` and formula-neutralized cells. The auth/session and reports routes are internal implementation routes, not part of the frozen outside contract.
 
-Use `node scripts/site.mjs a down` and repeat for B. Add `-v` only to erase disposable site data. Initialization runs on empty volumes. Keep `.runtime` while reusing volumes. For failures inspect `node scripts/site.mjs a logs --tail 50 api worker db` locally.
+## Frozen contract and scope
 
-This experiment uses local PostgreSQL, synthetic staff tokens and a worker that logs events. Windows verification, web retry UI, Supabase Auth and Storage, backups, generated clients and WebSocket delivery remain separate checks. Do not deploy this fixture.
+`openapi/taukei-v1.json` and the generated TypeScript/Dart clients remain the frozen PR #1 snapshot (canonical LF SHA-256 `b60b7995871bc5b77ca58d0da1854155075debbec795c79b9ff8e89b64bd9cb6`). The new `/auth/session` and `/reports/sales.csv` routes are internal and excluded from that frozen spec and client snapshot; contract regeneration is a separate step. `/docs` continues to expose only the frozen health/sales/checkout contract. Existing generated sales/checkout callers must use a token carrying the required `inst` claim (the token printed by `site.mjs` now does); reissue existing synthetic tokens after deployment.
+
+The slice uses a synthetic pre-opened shift, fixed RM15 menu fixture and local counter. Physical devices, Supabase Auth/Storage, WebSocket delivery, manager reconciliation UI, shift opening, menu management, production reporting/printing, backups and Docker Compose verification remain outside this slice. The existing web till in `apps/web/src/controller.ts` still stores its bearer token via the `localStorage` adapter in `apps/web/src/main.ts`; the HTTP-only session-cookie/CSRF boundary is implemented and API-verified, but the browser till has not been migrated to cookies. Cookie transport checks here run over local HTTP; real HTTPS transport and physical-device mobile secure storage have not been run. `scripts/auth-checks.mjs` covers host, installation, membership, role, outlet, shift, bearer/cookie, CSRF, safe reauthentication, expiry/revocation, replay binding, sale-time scope history, row-value snapshots and scoped CSV checks; it runs from `smoke.mjs` and `native.mjs`.
+
+## Cleanup
+
+For Docker: `node scripts/site.mjs a down` and `node scripts/site.mjs b down`; add `-v` only to erase disposable site data. Keep `.runtime` while reusing volumes. For failures inspect `node scripts/site.mjs a logs --tail 50 api worker db` locally. Do not deploy this fixture.

@@ -6,6 +6,7 @@ import {
   HttpCode,
   Param,
   Post,
+  Req,
 } from "@nestjs/common";
 import {
   ApiBadRequestResponse,
@@ -25,7 +26,8 @@ import {
   ApiUnprocessableEntityResponse,
 } from "@nestjs/swagger";
 import { SaleResponse } from "@taukei/contracts";
-import { AuthService } from "./auth.service";
+import { RequireAuth } from "./auth.decorators";
+import { AuthenticatedRequest } from "./auth.guard";
 import { ApiErrorDto, ApiProblem } from "./errors";
 import { CreateSaleDto, SaleResponseDto } from "./sales.dto";
 import { SalesService } from "./sales.service";
@@ -60,12 +62,10 @@ const SALE_RESPONSE_EXAMPLE: SaleResponse = {
 @ApiInternalServerErrorResponse({ type: ApiErrorDto, description: "Internal server error" })
 @Controller()
 export class SalesController {
-  constructor(
-    private readonly auth: AuthService,
-    private readonly sales: SalesService,
-  ) {}
+  constructor(private readonly sales: SalesService) {}
 
   @Post("sales")
+  @RequireAuth("either")
   @HttpCode(201)
   @ApiOperation({
     summary: "Commit one cash sale",
@@ -84,11 +84,10 @@ export class SalesController {
   @ApiConflictResponse({ type: ApiErrorDto, description: "Same request key with altered payload or already-paid checkout" })
   @ApiUnprocessableEntityResponse({ type: ApiErrorDto, description: "Unavailable menu item, modifier, shift or insufficient cash" })
   async createSale(
-    @Headers("authorization") authorization: string | undefined,
+    @Req() request: AuthenticatedRequest,
     @Headers("idempotency-key") idempotencyKey: string | undefined,
     @Body() body: CreateSaleDto,
   ): Promise<SaleResponse> {
-    const staff = await this.auth.authorize(authorization);
     if (!idempotencyKey || idempotencyKey.length < 16 || idempotencyKey.length > 200) {
       throw new ApiProblem(
         "INVALID_IDEMPOTENCY_KEY",
@@ -96,19 +95,19 @@ export class SalesController {
         400,
       );
     }
-    return this.sales.createSale(staff, body, idempotencyKey);
+    return this.sales.createSale(request.staff!, body, idempotencyKey);
   }
 
   @Get("checkouts/:checkoutId")
+  @RequireAuth("either")
   @ApiOperation({ summary: "Resolve a committed or uncertain checkout" })
   @ApiParam({ name: "checkoutId", schema: { type: "string", example: "checkout-synthetic-001" } })
   @ApiOkResponse({ description: "Original sale result", type: SaleResponseDto })
   @ApiNotFoundResponse({ type: ApiErrorDto, description: "Checkout does not exist or the caller is not authorized to read it" })
   async getCheckout(
-    @Headers("authorization") authorization: string | undefined,
+    @Req() request: AuthenticatedRequest,
     @Param("checkoutId") checkoutId: string,
   ): Promise<SaleResponse> {
-    const staff = await this.auth.authorize(authorization);
-    return this.sales.getCheckout(staff, checkoutId);
+    return this.sales.getCheckout(request.staff!, checkoutId);
   }
 }

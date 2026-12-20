@@ -9,8 +9,8 @@ import {
 import viteConfig from "../vite.config"
 
 type ResolvedConfig={
-  server?:{proxy?:Record<string,{target?:string}>}
-  preview?:{proxy?:Record<string,{target?:string}>}
+  server?:{proxy?:Record<string,{target?:string;changeOrigin?:boolean}>}
+  preview?:{proxy?:Record<string,{target?:string;changeOrigin?:boolean}>}
 }
 
 function resolveConfig(env:{command:"build"|"serve";mode:string}):ResolvedConfig {
@@ -97,7 +97,9 @@ describe("synthetic API target policy",()=>{
       process.env.VITE_TAUKEI_INSTALLATION_ID="b"
       const served=resolveConfig({command:"serve",mode:"test"})
       expect(served.server?.proxy?.["/api"]?.target).toBe("http://127.0.0.1:3102")
+      expect(served.server?.proxy?.["/api"]?.changeOrigin).toBe(true)
       expect(served.preview?.proxy?.["/api"]?.target).toBe("http://127.0.0.1:3102")
+      expect(served.preview?.proxy?.["/api"]?.changeOrigin).toBe(true)
 
       delete process.env.TAUKEI_API_TARGET
       delete process.env.VITE_TAUKEI_INSTALLATION_ID
