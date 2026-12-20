@@ -24,6 +24,7 @@ const IDENTITY_MISMATCH_MESSAGE="The API's payment reply did not match its authe
 const SAVED_REPLY_NOT_FOUND_MESSAGE="A payment reply was saved, but the authenticated original-checkout lookup found no record. The saved reply is preserved, but it cannot be applied automatically. Do not collect cash again; a manager must reconcile this payment."
 const UNSAVED_RECEIPT_NOT_FOUND_MESSAGE="A receipt is visible on this till, but the authenticated original-checkout lookup found no payment record. Keep the receipt visible; do not collect cash again until a manager reconciles it."
 const RECONCILIATION_FOUND_MESSAGE="A payment record was found for this checkout, but this saved sale previously conflicted or was rejected. Its receipt cannot be applied automatically. Do not collect cash again; a manager must reconcile the original sale."
+const COLD_LOOKUP_MESSAGE="This saved checkout was loaded from browser storage. Its authenticated lookup found no payment record, so it cannot be retried from this reloaded till. Do not collect cash again until a manager reconciles the saved checkout."
 const STORAGE_TRANSITION_MESSAGE="The till could not save a safe payment state. Keep this screen open, do not collect cash again, and ask a manager to reconcile the saved checkout."
 const PROBE_PREFIX="auth-probe-"
 
@@ -46,6 +47,15 @@ interface UnwrittenReconciliation {
   installationId:string
   pending:PendingSale
   failure:CashierFailure|null
+}
+
+type PendingKey=Pick<PendingSale,"installationId"|"checkoutId"|"idempotencyKey">
+
+function samePendingKey(left:PendingKey|null,right:PendingKey|null):boolean {
+  return Boolean(left&&right
+    &&left.installationId===right.installationId
+    &&left.checkoutId===right.checkoutId
+    &&left.idempotencyKey===right.idempotencyKey)
 }
 
 function failureFromError(error:unknown):CashierFailure {
@@ -78,6 +88,8 @@ export class CashierController {
   private tokenStatus:TokenStatus="none"
   private blocked=false
   private unwrittenReconciliation:UnwrittenReconciliation|null=null
+  private sessionPending:PendingKey|null=null
+  private lookupOnlyPending:PendingKey|null=null
   private busy=false
   private health:HealthInfo|null=null
   private healthError:string|null=null
@@ -217,12 +229,21 @@ export class CashierController {
       pending
       &&pending.phase==="checking"
       &&pending.originalReply===null
+      &&!this.isLookupOnly(pending)
       &&failure?.kind==="http"
       &&failure.status===404
       &&failure.code==="CHECKOUT_NOT_FOUND"
       &&!this.state.receipt
       &&!this.blocked,
     )
+  }
+
+  private pendingKey(pending:PendingSale):PendingKey {
+    return {installationId:pending.installationId,checkoutId:pending.checkoutId,idempotencyKey:pending.idempotencyKey}
+  }
+
+  private isLookupOnly(pending:PendingSale):boolean {
+    return samePendingKey(this.lookupOnlyPending,this.pendingKey(pending))
   }
 
   private pendingStateForDisk(pending:PendingSale,failure:CashierFailure|null):CashierState {
@@ -318,6 +339,13 @@ export class CashierController {
     }else{
       this.blocked=false
       this.state=inspected.state
+      const loadedPending=this.state.pending
+      if(loadedPending){
+        const key=this.pendingKey(loadedPending)
+        this.lookupOnlyPending=samePendingKey(this.sessionPending,key)?null:key
+      }else{
+        this.lookupOnlyPending=null
+      }
       if(unsavedReceipt&&unsavedPending&&unsavedBrand&&!this.state.receipt&&this.state.pending
         &&samePendingIdentity(unsavedPending,this.state.pending)){
         const held=this.state.pending.phase==="reconciliation"
@@ -379,6 +407,8 @@ export class CashierController {
     this.lockError=null
     this.blocked=false
     this.unwrittenReconciliation=null
+    this.sessionPending=null
+    this.lookupOnlyPending=null
     this.health=null
     this.state=emptyCashierState(this.target,installationId)
     this.loadScopedState(installationId,false)
@@ -879,6 +909,8 @@ export class CashierController {
           return
         }
         this.state=next
+        this.sessionPending=this.pendingKey(pending)
+        this.lookupOnlyPending=null
         this.emit()
         if(!this.verifiedSessionMatches(op,installationId,token))return
         await this.sendPendingLocked(op,pending)
@@ -956,6 +988,8 @@ export class CashierController {
     if(this.persist(receiptState)){
       this.state=receiptState
       this.unwrittenReconciliation=null
+      this.sessionPending=null
+      this.lookupOnlyPending=null
     }else{
       this.state={
         ...receiptState,pending,
@@ -1121,6 +1155,12 @@ export class CashierController {
         }))
         return
       }
+      if(this.isLookupOnly(working)){
+        this.failRecoveryLocked(working,new CashierApiError({
+          kind:"invalid-response",code:"RECONCILIATION_REQUIRED",message:COLD_LOOKUP_MESSAGE,
+        }))
+        return
+      }
       const notFound:CashierFailure={
         kind:"http",status:404,code:"CHECKOUT_NOT_FOUND",
         message:"No committed payment was found yet. Retry this saved sale with its original key; do not start a new sale.",
@@ -1201,6 +1241,8 @@ export class CashierController {
           this.emit()
           return
         }
+        this.sessionPending=this.pendingKey(sending)
+        this.lookupOnlyPending=null
         this.emit()
         if(!this.verifiedSessionMatches(op,installationId,token))return
         await this.sendPendingLocked(op,sending)
@@ -1303,6 +1345,8 @@ export class CashierController {
           return
         }
         this.state=next
+        this.sessionPending=null
+        this.lookupOnlyPending=null
         this.emit()
       })
     }finally{
