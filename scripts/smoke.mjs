@@ -11,9 +11,9 @@ import { parseEnv } from "node:util";
 const run = (site,...args) => execFileSync(process.execPath, ["scripts/site.mjs",site,...args], {encoding:"utf8"}).trim();
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   const sql = (site,query) => run(site,"exec","-T","db","psql","-XqAt","-v","ON_ERROR_STOP=1","-U","postgres","-d","taukei","-c",query);
-  await smoke(sql,{a:run("a","token"),b:run("b","token")},{
-    readWorkerLogs:site=>run(site,"logs","--no-color","--tail","1000","worker")
-  });
+  const tokens = {a:run("a","token"),b:run("b","token")};
+  const readWorkerLogs = site=>run(site,"logs","--no-color","--tail","1000","worker");
+  await smoke(sql,tokens,{readWorkerLogs});
 }
 
 async function droppedResponse(url, options) {
