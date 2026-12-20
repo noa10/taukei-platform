@@ -81,7 +81,7 @@ export class SalesController {
   @ApiBody({ type: CreateSaleDto })
   @ApiCreatedResponse({ description: "Sale committed or original result replayed", type: SaleResponseDto })
   @ApiBadRequestResponse({ type: ApiErrorDto, description: "Invalid idempotency key or request" })
-  @ApiConflictResponse({ type: ApiErrorDto, description: "Retired request key, same request key with altered payload, or already-paid checkout" })
+  @ApiConflictResponse({ type: ApiErrorDto, description: "Same request key with altered payload or already-paid checkout" })
   @ApiUnprocessableEntityResponse({ type: ApiErrorDto, description: "Unavailable menu item, modifier, shift or insufficient cash" })
   async createSale(
     @Headers("authorization") authorization: string | undefined,

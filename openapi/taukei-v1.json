@@ -133,7 +133,7 @@
             }
           },
           "409": {
-            "description": "Retired request key, same request key with altered payload, or already-paid checkout",
+            "description": "Same request key with altered payload or already-paid checkout",
             "content": {
               "application/json": {
                 "schema": {
