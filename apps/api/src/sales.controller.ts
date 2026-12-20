@@ -103,7 +103,7 @@ export class SalesController {
   @ApiOperation({ summary: "Resolve a committed or uncertain checkout" })
   @ApiParam({ name: "checkoutId", schema: { type: "string", example: "checkout-synthetic-001" } })
   @ApiOkResponse({ description: "Original sale result", type: SaleResponseDto })
-  @ApiNotFoundResponse({ type: ApiErrorDto, description: "Checkout does not exist or belongs to another cashier" })
+  @ApiNotFoundResponse({ type: ApiErrorDto, description: "Checkout does not exist or the caller is not authorized to read it" })
   async getCheckout(
     @Headers("authorization") authorization: string | undefined,
     @Param("checkoutId") checkoutId: string,

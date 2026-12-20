@@ -64,6 +64,8 @@ importers:
         specifier: 4.23.16
         version: 4.23.16
 
+  packages/api-client-ts: {}
+
   packages/contracts: {}
 
 packages:

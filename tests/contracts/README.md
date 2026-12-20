@@ -47,7 +47,7 @@ dart build-check.dill
 git diff --exit-code -- lib pubspec.yaml ../api-client-ts/src
 ```
 
-The current digest targets MAC-003 at `2594eb7ed9f2374a21fb202b82d30452b38c0f30`.
+The current digest targets MAC-003 at `8f3f38284acab579bc6638ed89b4954490e5517b`.
 Recheck the workspace lock with the root manifest owner before integration.
 The HTTP suites verify concurrent replay, lookup, isolated credentials and typed
 conflicts. Physical device restarts and browser recovery require separate tests.
