@@ -638,7 +638,7 @@ function startSite(site,port,apiPort) {
   const owner = secret();
   const app = secret();
   const jwt = secret();
-  const state = sites[site] = {site,parent,root,data,port,postgresExe,heartbeat,events:"",token:token(jwt),apiPort,started:false,pid:null,launchAttempted:false,launchChildCreated:null,launchOutcome:null,postmaster:null,parentIdentity:null,rootIdentity:null,dataIdentity:null};
+  const state = sites[site] = {site,parent,root,data,port,postgresExe,heartbeat,events:"",token:token(jwt),jwt,apiPort,started:false,pid:null,launchAttempted:false,launchChildCreated:null,launchOutcome:null,postmaster:null,parentIdentity:null,rootIdentity:null,dataIdentity:null};
   if (process.platform === "win32") {
     state.parentIdentity = pathIdentity(parent);
     state.rootIdentity = pathIdentity(root);
@@ -710,7 +710,7 @@ try {
   startSite("a",55431,3101);
   startSite("b",55432,3102);
   await Promise.all(["a","b"].map(ready));
-  const results = await smoke((site,input)=>sites[site].query(input),{a:sites.a.token,b:sites.b.token});
+  const results = await smoke((site,input)=>sites[site].query(input),{a:sites.a.token,b:sites.b.token},{jwtKeys:{a:sites.a.jwt,b:sites.b.jwt}});
   for (const [index,site] of ["a","b"].entries()) {
     const job = sites[site].query(`SELECT job_id FROM outbox_events WHERE order_id='${results[index].orderId}'`);
     assert.ok(job && sites[site].events.includes(JSON.stringify(job)));

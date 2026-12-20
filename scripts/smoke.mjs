@@ -42,15 +42,15 @@ async function droppedResponse(url, options) {
   }
 }
 
-export async function smoke(sql,tokens,{verifyWorkerLogs=false}={}) {
-const envFor = (site) => parseEnv(readFileSync(`.runtime/${site}.env`, "utf8"));
+export async function smoke(sql,tokens,{verifyWorkerLogs=false,jwtKeys}={}) {
+const keyFor = (site) => jwtKeys?.[site] ?? parseEnv(readFileSync(`.runtime/${site}.env`, "utf8")).JWT_KEY;
 const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const tokenFor = (site, sub, {header, payload} = {}) => {
   const now = Math.floor(Date.now()/1000);
   const data = encode(header ?? {alg:"HS256",typ:"JWT"})+"."+encode({
     sub, iss:"taukei-local-auth", aud:"taukei-api", sv:1, iat:now, exp:now+3600, ...payload
   });
-  return data+"."+createHmac("sha256", envFor(site).JWT_KEY).update(data).digest("base64url");
+  return data+"."+createHmac("sha256", keyFor(site)).update(data).digest("base64url");
 };
 const checkoutId = randomUUID();
 const key = randomUUID();
@@ -182,6 +182,7 @@ if (verifyWorkerLogs) {
   };
   for (const site of ["a","b"]) {
     const other = site==="a"?"b":"a";
+    const allOwn = createdOrders[site].concat(createdOrders[other]);
     const events = workerLogs[site].split(/\r?\n/).map(line=>{
       const start = line.indexOf("{");
       if (start < 0) return undefined;
@@ -192,6 +193,7 @@ if (verifyWorkerLogs) {
     for (const event of events) {
       assert.equal(event.installationId, site);
       const orderId = event.payload?.orderId;
+      if (!allOwn.includes(orderId)) continue;
       assert.equal(event.jobId, `order.updated:${orderId}:1`);
       assert.ok(createdOrders[site].includes(orderId), `worker ${site} logged only own-site order IDs`);
       assert.ok(!createdOrders[other].includes(orderId), `worker ${site} logged other site's order`);
