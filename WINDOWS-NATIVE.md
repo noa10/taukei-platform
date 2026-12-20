@@ -7,14 +7,15 @@ Use the exact native draft commit from private coordination issue 2. This Window
 Run as a normal user in a clean checkout. Use Node 24 (Linux reference 24.24.0), pnpm 10.33.2 and the full EnvKit PostgreSQL 19 server distribution. Set the bin path explicitly. The doctor checks for matching PostgreSQL tools (major 17–19), prints the exact versions and checks the four loopback ports. Record the Windows build including any beta suffix. Windows compatibility still requires a successful run.
 
 ```powershell
-$sha = '<full native draft SHA from issue 2>'
+$sha = '8f3f38284acab579bc6638ed89b4954490e5517b'
 git fetch origin feat/tk-001-native-windows
-if ($LASTEXITCODE -ne 0 -or (git rev-parse FETCH_HEAD) -ne $sha) { throw 'Check handoff SHA' }
+if ($LASTEXITCODE -ne 0) { throw 'Fetch failed' }
 git worktree add --detach ..\taukei-win-001 $sha
-if ($LASTEXITCODE -ne 0) { throw 'Use a fresh worktree path' }
+if ($LASTEXITCODE -ne 0) { throw 'Use a fresh worktree path or check handoff SHA' }
 Set-Location ..\taukei-win-001
-git rev-parse HEAD
-$bytes = [System.IO.File]::ReadAllBytes('openapi\taukei-v1.json')
+if ((git rev-parse HEAD) -ne $sha) { throw 'Check handoff SHA' }
+$specPath = (Resolve-Path -LiteralPath 'openapi\taukei-v1.json' -ErrorAction Stop).Path
+$bytes = [System.IO.File]::ReadAllBytes($specPath)
 $normalized = [System.Collections.Generic.List[byte]]::new()
 for ($i = 0; $i -lt $bytes.Length; $i++) {
   if ($bytes[$i] -eq 13 -and $i + 1 -lt $bytes.Length -and $bytes[$i + 1] -eq 10) { continue }
