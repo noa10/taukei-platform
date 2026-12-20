@@ -62,6 +62,7 @@ const receiptId=byId<HTMLElement>("receipt-id")
 const receiptSaleId=byId<HTMLElement>("receipt-sale-id")
 const receiptHeading=byId<HTMLHeadingElement>("receipt-heading")
 const receiptRecoveryActions=byId<HTMLDivElement>("receipt-recovery-actions")
+const receiptRecoveryCopy=byId<HTMLParagraphElement>("receipt-recovery-copy")
 const retrySaveReceiptBtn=byId<HTMLButtonElement>("retry-save-receipt-btn")
 const checkOriginalBtn=byId<HTMLButtonElement>("check-original-btn")
 const newSaleBtn=byId<HTMLButtonElement>("new-sale-btn")
@@ -192,7 +193,7 @@ function renderPending(snapshot:CashierSnapshot):void {
       :snapshot.healthError??"Verify a staff session and API readiness")
   pendingHeading.textContent=reconciliation?"Payment needs review":"Checking payment"
   if(reconciliation){
-    pendingCopy.textContent=`Do not collect cash again. The last attempt conflicted or was rejected. Check the saved payment; a receipt only appears if the original sale is found.${canCheck?"":" A verified staff session and ready API are required first."}`
+    pendingCopy.textContent=`Do not collect cash again. This saved payment is on reconciliation hold. A manager must resolve the original sale; a receipt cannot be applied automatically.${canCheck?"":" A verified staff session and ready API are required first."}`
   }else if(!canCheck){
     pendingCopy.textContent=`Do not collect cash again. ${blocker} before checking this saved payment.`
   }else if(snapshot.canRetryCreation){
@@ -264,7 +265,12 @@ function renderReceipt(snapshot:CashierSnapshot):void {
   newSaleBtn.disabled=snapshot.busy||unsaved
   newSaleBtn.title=unsaved?"This receipt could not be stored yet. Recover it before starting another sale.":""
   receiptRecoveryActions.hidden=!unsaved
-  retrySaveReceiptBtn.disabled=snapshot.busy
+  const held=snapshot.state.pending?.phase==="reconciliation"
+  receiptRecoveryCopy.textContent=held
+    ?"This receipt is still only on this screen, and the saved checkout is on reconciliation hold. Keep it visible; retrying save cannot clear the hold. A manager must reconcile the original sale."
+    :"Paid, but this receipt is not saved yet. Keep this screen open and retry, or check the original payment."
+  retrySaveReceiptBtn.disabled=snapshot.busy||held
+  retrySaveReceiptBtn.title=held?"Reconciliation hold must be resolved by a manager. Saving the receipt cannot clear it.":""
   const canCheck=snapshot.apiReady&&snapshot.tokenStatus==="verified"&&!snapshot.coordinationError
   checkOriginalBtn.disabled=snapshot.busy||!canCheck
 }
@@ -428,3 +434,7 @@ newSaleBtn.addEventListener("click",async()=>{
   if(!latestSnapshot.state.receipt&&!latestSnapshot.state.pending&&!latestSnapshot.blocked&&!latestSnapshot.busy)
     cashInput.focus()
 })
+
+sessionForm.removeAttribute("hidden")
+sessionForm.removeAttribute("inert")
+sessionForm.removeAttribute("aria-hidden")

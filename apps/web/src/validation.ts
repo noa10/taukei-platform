@@ -1,5 +1,6 @@
-import type {
-  CashierFailure,CreateSaleRequest,PendingSale,SaleReceiptLine,SaleResponse,
+import {
+  SLICE_TOTAL_SEN,
+  type CashierFailure,type CreateSaleRequest,type PendingSale,type SaleReceiptLine,type SaleResponse,
 } from "./types"
 
 export function isRecord(value:unknown):value is Record<string,unknown> {
@@ -76,6 +77,7 @@ export function isCashierFailure(value:unknown):value is CashierFailure {
 
 export function matchesPendingSale(pending:PendingSale,sale:SaleResponse):boolean {
   if(!isSaleResponse(sale))return false
+  if(sale.totalSen!==SLICE_TOTAL_SEN)return false
   if(sale.tenderedSen!==pending.request.payment.tenderedSen)return false
   if(sale.lines.length!==pending.request.items.length)return false
   return pending.request.items.every((item,index)=>{

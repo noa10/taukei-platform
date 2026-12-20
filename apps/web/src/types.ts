@@ -6,6 +6,7 @@ export const ENDPOINT_PIN_KEY_PREFIX="taukei.cashier.pin.v3:"
 export const LEGACY_STORAGE_KEY="taukei.cashier.v1"
 export const LEGACY_V2_STATE_KEY_PREFIX="taukei.cashier.v2:"
 export const SHIFT_ID="shift-synthetic-001"
+export const SLICE_TOTAL_SEN=1_500
 
 export interface CashierScope {
   target:string

@@ -89,7 +89,7 @@
               <h3 id="session-title" class="section-label">Staff session</h3>
               <span class="lock-note">Kept on this till</span>
             </div>
-            <form id="session-form" class="session-form" novalidate>
+            <form id="session-form" class="session-form" novalidate hidden inert aria-hidden="true">
               <label class="visually-hidden" for="token-input">Staff token</label>
               <div class="token-row">
                 <input id="token-input" type="password" name="staff-token" placeholder="Paste one-hour staff token" autocomplete="off" spellcheck="false">
@@ -188,7 +188,7 @@
               <p class="receipt-thanks">Terima kasih. Come back hungry.</p>
             </div>
             <div id="receipt-recovery-actions" class="receipt-recovery-actions" hidden>
-              <p class="receipt-recovery-copy">Paid, but this receipt is not saved yet. Keep this screen open and retry, or check the original payment.</p>
+              <p id="receipt-recovery-copy" class="receipt-recovery-copy">Paid, but this receipt is not saved yet. Keep this screen open and retry, or check the original payment.</p>
               <button id="retry-save-receipt-btn" class="button button-primary" type="button">Retry saving receipt</button>
               <button id="check-original-btn" class="button button-secondary" type="button">Check original payment</button>
             </div>

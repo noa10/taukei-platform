@@ -7,19 +7,19 @@ This is the browser slice for TK-003: one synthetic RM15 cash sale, saved before
 Start the Windows A/B fixture from the patched native worktree in a separate terminal. Keep it open and note the printed disposable directory paths.
 
 ```powershell
-$env:TAUKEI_PG_BIN = 'C:\Users\i772\AppData\Local\envkit\services\postgres\19.0\bin'
-Set-Location C:\dev\taukei-win-001
+$env:TAUKEI_PG_BIN = '<path to the PostgreSQL 19 bin directory>'
+Set-Location '<path to the patched native worktree>'
 node scripts/native.mjs up
 ```
 
 In this worktree, install with the pinned package manager. Use Corepack because the globally installed pnpm major does not accept this lockfile.
 
 ```powershell
-corepack pnpm install
+corepack pnpm install --frozen-lockfile
 corepack pnpm --filter @taukei/contracts build
 ```
 
-Start Site A in one terminal and Site B in another. Both variables are required: the API target is the origin the till calls, and `VITE_TAUKEI_INSTALLATION_ID` is the installation this origin is allowed to serve.
+Start Site A in one terminal and Site B in another. Both variables are required for dev and preview: the API target is the origin the till calls, and `VITE_TAUKEI_INSTALLATION_ID` is the installation this origin is allowed to serve. Only the two approved synthetic target/installation pairs below are accepted. A missing value, an arbitrary upstream, a path or credentials in the target, or a target/installation mismatch fails startup instead of silently proxying.
 
 ```powershell
 # Terminal A — open http://127.0.0.1:5173
@@ -39,13 +39,13 @@ Open the matching origin, paste that site's disposable one-hour `cashier.token` 
 
 - **Backend identity.** Every till origin must have `VITE_TAUKEI_INSTALLATION_ID`. Before loading state, `GET /api/v1/health/ready` must report that installation and brand. The first accepted health response pins that origin to the installation; later responses naming another installation are rejected, as is a missing or corrupt pin. A missing pin configuration disables the till.
 - **Scoped persistence.** Checkout, receipt, token and pin records use `taukei.cashier.v3:` keys. State and token keys include both the normalized origin and installation ID. Receipts remember the brand captured at payment time, not the brand currently returned by health. Any unresolved or corrupt v1/v2 till state blocks the till; older builds' records are never guessed into a site.
-- **Verified staff session.** A pasted token is held only in memory while a read-only authenticated `GET /api/v1/checkouts/auth-probe-*` checks it. Only a typed `CHECKOUT_NOT_FOUND` confirms acceptance, and only then is the token persisted. Rejected or storage-failed credentials cannot authorize a sale.
+- **Verified staff session.** A pasted token is held only in memory while a read-only authenticated `GET /api/v1/checkouts/auth-probe-*` checks it. Only a typed `CHECKOUT_NOT_FOUND` confirms acceptance, and only then is the token persisted. Rejected or storage-failed credentials cannot authorize a sale. A superseded or cancelled verification never writes a pending-payment failure. The token form is hidden and inert in the HTML until its JavaScript submit handler is attached, so a non-JavaScript submit cannot put the token in the URL.
 - **Durable intent.** Before `POST /api/v1/sales`, the till saves the origin, installation, brand, checkout ID, idempotency key, normalized request and tendered amount. Two requests to the same form are guarded in memory; tabs sharing the origin and installation use the Web Locks API. If Web Locks is unavailable, the till reports the lock failure and disables payment and recovery. There is no storage-lease fallback.
 - **No reply is not permission to apply a receipt.** A lost, timed-out or malformed response leaves the saved payment in `Checking payment`, blocks another collection and offers an authenticated original-checkout check.
-- **Identity before receipt.** The POST reply is held as the pending intent's `originalReply`, never displayed. The till then performs `GET /api/v1/checkouts/{checkoutId}` with the same staff session. Basket, line quantities, modifiers, tendered amount and integer totals must match, and the POST reply and lookup must be the same receipt, sale and order before the receipt replaces the pending record.
-- **Conflicts stay reconciled.** HTTP 400/409/422, an identity mismatch, or a lookup with no original record does not produce a receipt. `Payment needs review` never clears merely because a later lookup finds something. A same-key retry is offered only after the authenticated lookup returns typed `CHECKOUT_NOT_FOUND` for an otherwise valid saved payment.
+- **Identity before receipt.** The POST reply is held as the pending intent's `originalReply`, never displayed. The till then performs `GET /api/v1/checkouts/{checkoutId}` with the same staff session. Basket, line quantities, modifiers, tendered amount, the quoted RM15 total (`totalSen === 1500`) and integer totals must match, and the POST reply and lookup must be the same receipt, sale and order before the receipt replaces the pending record. A different total or basket is a reconciliation discrepancy, not a receipt.
+- **Conflicts stay reconciled.** HTTP 400/409/422, a malformed or mismatched reply, or a saved 201 whose authenticated lookup has no original record does not produce a receipt. A saved reply is never discarded: that lookup case moves to a durable `reconciliation` hold while preserving `originalReply`, and no retry POST is offered. `Payment needs review` never clears merely because a later lookup finds something, and `Retry saving receipt` goes through the same guarded finalizer so it cannot bypass the hold. A same-key retry is offered only for a saved payment with no saved reply whose authenticated lookup returns typed `CHECKOUT_NOT_FOUND`.
 - **Crash boundary.** If a tab dies while the POST result is unknown, the persisted `sending` record cannot prove whether it was safe to apply. On reload it moves to manager reconciliation without displaying a receipt. If the original 201 reply itself was safely persisted before the crash, reload can finish the authenticated identity check and show that receipt.
-- **Unsaved receipts are recoverable.** If the final receipt write fails, the receipt stays on screen as unsaved, another sale is blocked, and the till can retry saving the receipt or check the original checkout. A failed safety transition locks the current tab in memory. A persisted `sending` checkpoint with no saved reply is never automatically promoted to a receipt, including after reload.
+- **Unsaved receipts are recoverable.** If the final receipt write fails, the receipt stays on screen as unsaved, another sale is blocked, and the till can retry saving the receipt or check the original checkout. A storage refresh, recovery, or reconciliation transition preserves that unsaved receipt in memory and keeps New Sale blocked. Retrying the save rechecks the saved intent under the lock; a queued New Sale reset only clears the exact receipt it displayed. A failed safety transition locks the current tab in memory. A persisted `sending` checkpoint with no saved reply is never automatically promoted to a receipt, including after reload.
 
 Legacy records and unknown storage keys are not silently cleared by this slice. A manager reconciliation workflow and real authentication remain outside the browser slice.
 
@@ -57,7 +57,7 @@ corepack pnpm --filter @taukei/web test
 corepack pnpm --filter @taukei/web build
 ```
 
-The 51 unit tests cover cash parsing and formatting, scoped storage and endpoint pins, legacy blocking, token acceptance timing and storage failure, save-before-send, API timeout/stalled-body/network handling, POST/lookup identity comparison, receipt and checkout shape checks, same-key retry and conflict behavior, crash recovery boundaries, cross-tab serialization, editable receipt recovery, persistence failures and fail-closed missing Web Locks.
+The unit tests cover cash parsing and formatting, scoped storage and endpoint pins, legacy blocking, token acceptance timing and storage failure, cancelled token checks, save-before-send, API timeout/stalled-body/network handling, POST/lookup identity comparison including the quoted RM15 total, receipt and checkout shape checks, same-key retry and conflict behavior, crash recovery boundaries, cross-tab serialization, guarded unsaved-receipt recovery, stale-reset protection, persistence failures, fail-closed missing Web Locks, explicit Vite target/installation validation and the inert pre-JavaScript token form.
 
 The browser checks need both real sites running with the matching installation IDs above. Tokens are passed only through process environment variables.
 
