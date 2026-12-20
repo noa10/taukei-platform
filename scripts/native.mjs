@@ -14,7 +14,7 @@ import { token } from "./token.mjs";
 const host = "127.0.0.1";
 const secret = () => randomBytes(32).toString("hex");
 const command = process.argv[2];
-assert.ok(["doctor","smoke","up"].includes(command),"Use doctor, smoke or up");
+assert.ok(["doctor","smoke","up","restore"].includes(command),"Use doctor, smoke, restore or up");
 assert.ok(Number(process.versions.node.split(".")[0]) >= 24);
 assert.ok(process.env.TAUKEI_PG_BIN,"Set TAUKEI_PG_BIN to the PostgreSQL bin directory");
 const bin = realpathSync(process.env.TAUKEI_PG_BIN);
@@ -22,7 +22,7 @@ const tool = name => join(bin,name+(process.platform==="win32"?".exe":""));
 const env = Object.fromEntries(Object.entries(process.env).filter(([name])=>!/^PG|^TAUKEI_|^AUTH_/i.test(name)));
 const versions = new Set();
 console.log("Node",process.version,"PostgreSQL tools",bin);
-for (const name of ["postgres","initdb","pg_ctl","psql"]) {
+for (const name of ["postgres","initdb","pg_ctl","psql",...(command === "restore" ? ["pg_dump"] : [])]) {
   const version = execFileSync(tool(name),["--version"],{env,encoding:"utf8"}).trim();
   console.log(version);
   versions.add(version.match(/PostgreSQL\) (\S+)/)?.[1]);
@@ -680,6 +680,16 @@ function startSite(site,port,apiPort) {
   query(`\\i db/migrations/0003_auth_boundaries.sql
     SELECT admin_bind_installation('${site}', 'merchant-synthetic', 'outlet-synthetic', '${host}:${apiPort}');`);
   state.query = query;
+  if (command === "restore" && site === "a") {
+    const args = ["-h",host,"-p",String(port),"-U","postgres","-w"];
+    const options = {env:{...env,PGPASSWORD:owner}};
+    state.dump = () => execFileSync(tool("pg_dump"),[...args,"-d","taukei"],{
+      ...options, timeout:60000, maxBuffer:16*1024*1024
+    });
+    state.restore = () => spawn(tool("psql"),[...args,"-XqAt","-v","ON_ERROR_STOP=1","-d","restore_a"],{
+      ...options, stdio:["pipe","pipe","inherit"], timeout:60000
+    });
+  }
   for (const entry of ["main","worker"]) {
     const child = spawn(process.execPath,[`apps/api/dist/${entry}.js`],{
       stdio:["ignore","pipe","inherit"],env:{...env,NODE_ENV:"development",
@@ -722,11 +732,14 @@ try {
       return log.slice(0,log.lastIndexOf("\n")+1);
     }
   });
-  await authChecks((site,input)=>sites[site].query(input),{a:sites.a.token,b:sites.b.token},{
+  if (command === "restore") {
+    const { restoreDrill } = await import("./restore-drill.mjs");
+    await restoreDrill(sites.a, sites.b);
+  } else await authChecks((site,input)=>sites[site].query(input),{a:sites.a.token,b:sites.b.token},{
     jwtKeys:{a:sites.a.jwt,b:sites.b.jwt},
   });
   await Promise.all(["a","b"].map(ready));
-  console.log("Native A/B passed including job isolation, post-commit loss, SQL reconciliation and auth/role boundaries");
+  if (command !== "restore") console.log("Native A/B passed including job isolation, post-commit loss, SQL reconciliation and auth/role boundaries");
   if (command==="up") {
     for (const state of Object.values(sites)) {
       writeFileSync(join(state.root,"cashier.token"),state.token,{flag:"wx",mode:0o600});
