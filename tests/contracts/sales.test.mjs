@@ -31,6 +31,14 @@ async function expectStatus(request, status, code) {
   assert.fail(`Expected HTTP ${status}`);
 }
 
+function retireKey(site, idempotencyKey) {
+  execFileSync(process.execPath, [
+    'scripts/site.mjs', site, 'exec', '-T', 'db', 'psql', '-XqAt',
+    '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'taukei',
+    '-c', `SELECT api_retire_idempotency_key('${idempotencyKey}')`,
+  ], { encoding: 'utf8' });
+}
+
 test('recover one RM15 receipt per installation after retry', async () => {
   const checkoutId = randomUUID();
   const createSaleDto = {
@@ -67,6 +75,19 @@ test('recover one RM15 receipt per installation after retry', async () => {
     }), 409, 'IDEMPOTENCY_CONFLICT');
     await expectStatus(api.salesControllerCreateSale({ ...attempt, idempotencyKey: randomUUID() }), 409, 'CHECKOUT_ALREADY_PAID');
     assert.deepEqual(await client(site, site).salesControllerGetCheckout({ checkoutId }), sale);
+    retireKey(site, attempt.idempotencyKey);
+    retireKey(site, attempt.idempotencyKey);
+    await expectStatus(api.salesControllerCreateSale(attempt), 409, 'IDEMPOTENCY_KEY_RETIRED');
+    await expectStatus(api.salesControllerCreateSale({
+      ...attempt,
+      createSaleDto: { ...createSaleDto, payment: { method: 'cash', tenderedSen: 3000 } },
+    }), 409, 'IDEMPOTENCY_KEY_RETIRED');
+    assert.deepEqual(await client(site, site).salesControllerGetCheckout({ checkoutId }), sale);
+    const unused = { idempotencyKey: randomUUID(), createSaleDto: { ...createSaleDto, checkoutId: randomUUID() } };
+    retireKey(site, unused.idempotencyKey);
+    retireKey(site, unused.idempotencyKey);
+    await expectStatus(api.salesControllerCreateSale(unused), 409, 'IDEMPOTENCY_KEY_RETIRED');
+    await expectStatus(api.salesControllerGetCheckout({ checkoutId: unused.createSaleDto.checkoutId }), 404);
   }
   assert.equal(receipts.size, 2);
 });

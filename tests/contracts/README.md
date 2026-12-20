@@ -9,7 +9,9 @@ accepting cash again.
 Run from the repository root with Node 24, pnpm 10.33.2, TypeScript 5.9.3,
 Java 21 and Dart 3.9.4 on PATH. Install locked workspace dependencies first.
 Start the paired disposable installations and run the root README smoke test
-first. The contract test adds one sale per installation on each run.
+first. The contract test adds one sale per installation on each run and retires
+its settled and one unused key through the owner-only database function; no
+extra sale is created.
 
 ```sh
 npm --prefix packages/api-client-ts run build
