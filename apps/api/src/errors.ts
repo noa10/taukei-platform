@@ -25,6 +25,7 @@ export class ApiProblem extends HttpException {
 
 const DATABASE_ERROR_STATUS: Record<string, HttpStatus> = {
   IDEMPOTENCY_CONFLICT: HttpStatus.CONFLICT,
+  IDEMPOTENCY_KEY_RETIRED: HttpStatus.CONFLICT,
   CHECKOUT_ALREADY_PAID: HttpStatus.CONFLICT,
   CHECKOUT_OWNERSHIP_CONFLICT: HttpStatus.CONFLICT,
   REQUEST_INCOMPLETE: HttpStatus.CONFLICT,

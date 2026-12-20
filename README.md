@@ -15,7 +15,9 @@ node scripts/site.mjs b ps
 node scripts/smoke.mjs
 ```
 
-`site.mjs` creates `.runtime/a.env` and `.runtime/b.env` with per-site owner/app passwords and JWT keys. The Docker Compose path has not been run in this environment; the native path below is the verified one. Each fresh database starts at order 1.
+`site.mjs` creates `.runtime/a.env` and `.runtime/b.env` with per-site owner/app passwords and JWT keys. The Docker Compose path has not been run in this environment; the native path below is the verified one.
+
+Expect three healthy services per site and two pass lines. Each fresh database starts at order 1. The test uses one checkout ID and key across both sites, checks distinct order IDs, rejects cross-site tokens, races duplicate POSTs, reads back the receipt, checks two conflicts, retires settled and unused keys to verify durable 409 IDEMPOTENCY_KEY_RETIRED behavior and runtime-role denial, waits for worker publication and checks payment grants and rollback across eight tables. Rollbacks consume sequence values. Run on paired fresh volumes before manual sales.
 
 ### Native (PostgreSQL 19)
 
@@ -61,7 +63,7 @@ POST `/api/v1/sales` with a valid bearer token or web session cookie, `Idempoten
 {"checkoutId":"replace-me","shiftId":"shift-synthetic-001","items":[{"productId":"nasi-lemak-ayam","quantity":1,"modifierIds":["extra-ayam"]}],"payment":{"method":"cash","tenderedSen":2000}}
 ```
 
-Expect `201`, total 1500 sen and change 500. Persist the checkout ID, body and key before sending. After a lost response GET `/api/v1/checkouts/{checkoutId}` with the same identity. If unresolved, retry the identical request with the original key; stop on `409` and reconcile. A changed payload or replay under a different staff, checkout or outlet binding returns `409 IDEMPOTENCY_CONFLICT`; a different key against the same staff member's paid checkout returns `409 CHECKOUT_ALREADY_PAID`. Unauthorized reads or writes of another outlet's, merchant's or cashier's stored checkout are hidden as `404 CHECKOUT_NOT_FOUND` or `403 STAFF_FORBIDDEN` as appropriate.
+Expect `201`, total 1500 sen and change 500. Persist the checkout ID, body and key before sending. After a lost response GET `/api/v1/checkouts/{checkoutId}` with the same identity. If unresolved, retry the identical request with the original key; stop on `409` and reconcile. For a retired key, a valid POST returns `409 IDEMPOTENCY_KEY_RETIRED` even when GET still recovers the original receipt. For active keys, a changed payload or replay under a different staff, checkout or outlet binding returns `409 IDEMPOTENCY_CONFLICT`; a different key against the same staff member's paid checkout returns `409 CHECKOUT_ALREADY_PAID`. Unauthorized reads or writes of another outlet's, merchant's or cashier's stored checkout are hidden as `404 CHECKOUT_NOT_FOUND` or `403 STAFF_FORBIDDEN` as appropriate.
 
 `GET /api/v1/reports/sales.csv` is manager/owner only; a cashier gets `403 ROLE_FORBIDDEN` and a guest or other-outlet/merchant caller is rejected. Rows are limited to the authenticated installation's merchant/outlet sale-time scope and returned as `text/csv; charset=utf-8` with `Content-Disposition: attachment`, `Cache-Control: no-store` and formula-neutralized cells. The auth/session and reports routes are internal implementation routes, not part of the frozen outside contract.
 

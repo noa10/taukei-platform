@@ -76,7 +76,7 @@ corepack pnpm --filter @taukei/web e2e
 
 ## Contract readback
 
-- `POST /api/v1/sales` returns `201` for a commit or same-key/fingerprint replay; `apps/api/src/sales.controller.ts` documents this as "Sale committed or original result replayed". The API stores and replays the response from `checkout_requests.response` in `db/migrations/0001_sales_authority.sql`.
+- `POST /api/v1/sales` returns `201` for a commit or same-key/fingerprint replay; `apps/api/src/sales.controller.ts` documents this as "Sale committed or original result replayed". The API stores and replays the response from `checkout_requests.response` in `db/migrations/0001_sales_authority.sql`. Migration `0002_idempotency_retirement.sql` keeps durable retired keys that take precedence on POST (`409 IDEMPOTENCY_KEY_RETIRED`) while GET still resolves a settled checkout's original receipt.
 - `GET /api/v1/checkouts/{checkoutId}` maps to `api_get_checkout` and returns the stored checkout response only for the owning active staff member (or a manager), or typed `CHECKOUT_NOT_FOUND`. It is an authenticated read of the authority record, not a browser cache.
 - `SaleReceiptLineResponseDto.unitPriceSen` includes selected modifiers; `lineTotalSen` is what the receipt displays. The till validates these integer-sen fields without changing the shared contracts or API.
 
