@@ -33,7 +33,7 @@ export class OutboxService {
           "SELECT * FROM worker_claim_events($1::text, $2::integer)",
           [this.config.workerId, 20],
         );
-        writeFileSync("/tmp/poll", "");
+        writeFileSync(process.env.WORKER_HEARTBEAT ?? "/tmp/poll", "");
         for (const notification of claimed) {
           try {
             if (
