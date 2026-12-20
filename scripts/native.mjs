@@ -7,6 +7,7 @@ import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { authChecks } from "./auth-checks.mjs";
 import { smoke } from "./smoke.mjs";
 import { token } from "./token.mjs";
 
@@ -638,7 +639,7 @@ function startSite(site,port,apiPort) {
   const owner = secret();
   const app = secret();
   const jwt = secret();
-  const state = sites[site] = {site,parent,root,data,port,postgresExe,heartbeat,events:"",token:token(jwt),jwt,apiPort,started:false,pid:null,launchAttempted:false,launchChildCreated:null,launchOutcome:null,postmaster:null,parentIdentity:null,rootIdentity:null,dataIdentity:null};
+  const state = sites[site] = {site,parent,root,data,port,postgresExe,heartbeat,events:"",token:token(jwt,site),jwt,apiPort,started:false,pid:null,launchAttempted:false,launchChildCreated:null,launchOutcome:null,postmaster:null,parentIdentity:null,rootIdentity:null,dataIdentity:null};
   if (process.platform === "win32") {
     state.parentIdentity = pathIdentity(parent);
     state.rootIdentity = pathIdentity(root);
@@ -675,13 +676,19 @@ function startSite(site,port,apiPort) {
   if (process.platform === "win32") console.log(site,"phase pre-seed database/role verification",target,`${Date.now() - verified}ms`);
   else console.log(site,"pre-seed target",target);
   query("\\i db/seeds/0001_synthetic.sql");
+  if (existsSync(join("db","migrations","0002_idempotency_retirement.sql"))) {
+    query("\\i db/migrations/0002_idempotency_retirement.sql");
+  }
+  query(`\\i db/migrations/0003_auth_boundaries.sql
+    SELECT admin_bind_installation('${site}', 'merchant-synthetic', 'outlet-synthetic', '${host}:${apiPort}');`);
   state.query = query;
   for (const entry of ["main","worker"]) {
     const child = spawn(process.execPath,[`apps/api/dist/${entry}.js`],{
       stdio:["ignore","pipe","inherit"],env:{...env,NODE_ENV:"development",
         PORT:String(apiPort),API_HOST:host,INSTALLATION_ID:site,BRAND_NAME:`Synthetic ${site}`,
         DATABASE_URL:`postgres://taukei_app:${app}@${host}:${port}/taukei`,
-        WORKER_ID:`worker-${site}`,WORKER_HEARTBEAT:heartbeat,AUTH_JWT_SECRET:entry==="main"?jwt:""}
+        WORKER_ID:`worker-${site}`,WORKER_HEARTBEAT:heartbeat,AUTH_JWT_SECRET:entry==="main"?jwt:"",
+        API_ALLOWED_HOSTS:entry==="main"?`${host}:${apiPort}`:""}
     });
     children.push(child);
     child.stdout.on("data",chunk=>{
@@ -717,8 +724,11 @@ try {
       return log.slice(0,log.lastIndexOf("\n")+1);
     }
   });
+  await authChecks((site,input)=>sites[site].query(input),{a:sites.a.token,b:sites.b.token},{
+    jwtKeys:{a:sites.a.jwt,b:sites.b.jwt},
+  });
   await Promise.all(["a","b"].map(ready));
-  console.log("Native A/B passed including job isolation, post-commit loss and SQL reconciliation");
+  console.log("Native A/B passed including job isolation, post-commit loss, SQL reconciliation and auth/role boundaries");
   if (command==="up") {
     for (const state of Object.values(sites)) {
       writeFileSync(join(state.root,"cashier.token"),state.token,{flag:"wx",mode:0o600});

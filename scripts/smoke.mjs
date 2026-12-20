@@ -7,13 +7,16 @@ import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseEnv } from "node:util";
+import { authChecks } from "./auth-checks.mjs";
 
 const run = (site,...args) => execFileSync(process.execPath, ["scripts/site.mjs",site,...args], {encoding:"utf8"}).trim();
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   const sql = (site,query) => run(site,"exec","-T","db","psql","-XqAt","-v","ON_ERROR_STOP=1","-U","postgres","-d","taukei","-c",query);
-  await smoke(sql,{a:run("a","token"),b:run("b","token")},{
+  const tokens={a:run("a","token"),b:run("b","token")};
+  await smoke(sql,tokens,{
     readWorkerLogs:site=>run(site,"logs","--no-color","--tail","1000","worker")
   });
+  await authChecks(sql,tokens);
 }
 
 async function droppedResponse(url, options) {
@@ -80,7 +83,7 @@ const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url
 const tokenFor = (site, sub, {header, payload} = {}) => {
   const now = Math.floor(Date.now()/1000);
   const data = encode(header ?? {alg:"HS256",typ:"JWT"})+"."+encode({
-    sub, iss:"taukei-local-auth", aud:"taukei-api", sv:1, iat:now, exp:now+3600, ...payload
+    sub, iss:"taukei-local-auth", aud:"taukei-api", sv:1, iat:now, exp:now+3600, inst:site, ...payload
   });
   return data+"."+createHmac("sha256", keyFor(site)).update(data).digest("base64url");
 };
@@ -102,6 +105,11 @@ for (const site of ["a","b"]) {
     ('staff-owner-inactive-test','Synthetic Inactive Owner Test','owner',false),
     ('staff-cashier-b-test','Synthetic Cashier B Test','cashier',true)
     ON CONFLICT (id) DO UPDATE SET role=EXCLUDED.role, active=EXCLUDED.active, session_version=1`);
+  sql(site,`INSERT INTO outlet_memberships (staff_id, outlet_id, role, active) VALUES
+    ('staff-owner-test','outlet-synthetic','owner',true),
+    ('staff-owner-inactive-test','outlet-synthetic','owner',true),
+    ('staff-cashier-b-test','outlet-synthetic','cashier',true)
+    ON CONFLICT (staff_id, outlet_id) DO UPDATE SET role=EXCLUDED.role, active=EXCLUDED.active`);
   const headers = {authorization:`Bearer ${tokens[site]}`};
   const lookup = () => fetch(`${url}/checkouts/${checkoutId}`,{headers});
   const fetchCheckout = (auth, id=checkoutId) => fetch(`${url}/checkouts/${id}`,{
@@ -190,12 +198,17 @@ for (const site of ["a","b"]) {
     AND o.total_sen=1500 AND p.total_sen=1500 AND r.total_sen=1500`),"1");
   assert.equal(sql(site,`SELECT count(*) FROM payments WHERE checkout_id='${checkoutId}'`),"1");
   assert.equal(sql(site,`SELECT has_table_privilege('taukei_app','payments','INSERT,UPDATE,DELETE')`),"f");
+  assert.equal(sql(site,`SELECT has_table_privilege('taukei_app','staff','SELECT')`),"f");
+  assert.equal(sql(site,`SELECT has_table_privilege('taukei_app','web_sessions','SELECT')`),"f");
   const counts = ["checkouts","orders","order_items","payments","payment_allocations","receipts","checkout_requests","outbox_events"]
     .map(table=>`(SELECT count(*) FROM ${table})`).join(",");
   const before = sql(site,`SELECT ${counts}`);
+  const apiHost = `127.0.0.1:${site==="a"?3101:3102}`;
   const rollback = sql(site,`BEGIN; SET LOCAL ROLE taukei_app;
-    SELECT api_create_sale('${randomUUID()}','${body.shiftId}','staff-cashier-a','${randomUUID()}',
-      repeat('a',64),'${JSON.stringify(body.items)}','cash',2000,now())->>'totalSen'; ROLLBACK;`);
+    SELECT api_create_sale_scoped(
+      '${site}','${apiHost}','staff-cashier-a',1,NULL,'${randomUUID()}','${body.shiftId}','${randomUUID()}',
+      repeat('a',64),'${JSON.stringify(body.items)}','cash',2000,now()
+    )->>'totalSen'; ROLLBACK;`);
   assert.equal(rollback,"1500");
   assert.equal(sql(site,`SELECT ${counts}`),before);
   createdOrders[site].push(sale.orderId);

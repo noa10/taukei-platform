@@ -8,7 +8,10 @@ import { APP_CONFIG, AppConfig } from "./config";
 import { ProblemFilter } from "./errors";
 
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create(AppModule, { logger: ["log", "warn", "error"] });
+  const app = await NestFactory.create(AppModule, {
+    logger: ["log", "warn", "error"],
+    rawBody: true,
+  });
   const config = app.get<AppConfig>(APP_CONFIG);
   app.setGlobalPrefix(API_PREFIX);
   app.useGlobalPipes(

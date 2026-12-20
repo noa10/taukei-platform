@@ -3,6 +3,7 @@ import { ApiOkResponse, ApiOperation, ApiServiceUnavailableResponse, ApiTags } f
 import { APP_CONFIG, AppConfig } from "./config";
 import { DatabaseService } from "./database.service";
 import { ApiErrorDto } from "./errors";
+import { Public } from "./auth.decorators";
 
 export interface InstallationHealth {
   service: "api";
@@ -12,6 +13,7 @@ export interface InstallationHealth {
 }
 
 @ApiTags("health")
+@Public()
 @Controller("health")
 export class HealthController {
   constructor(

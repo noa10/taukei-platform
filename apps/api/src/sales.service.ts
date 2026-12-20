@@ -44,14 +44,19 @@ export class SalesService {
     idempotencyKey: string,
   ): Promise<SaleResponse> {
     const rows = await this.database.query<{ sale: SaleResponse }>(
-      `SELECT api_create_sale(
-        $1::text, $2::text, $3::text, $4::text, $5::text,
-        $6::jsonb, $7::text, $8::integer, $9::timestamptz
+      `SELECT api_create_sale_scoped(
+        $1::text, $2::text, $3::text, $4::integer, $5::text,
+        $6::text, $7::text, $8::text, $9::text, $10::jsonb,
+        $11::text, $12::integer, $13::timestamptz
       ) AS sale`,
       [
+        staff.installationId,
+        staff.host,
+        staff.id,
+        staff.sessionVersion,
+        staff.sessionHash,
         request.checkoutId,
         request.shiftId,
-        staff.id,
         idempotencyKey,
         saleFingerprint(staff.id, request),
         JSON.stringify(request.items),
@@ -68,8 +73,18 @@ export class SalesService {
 
   async getCheckout(staff: AuthedStaff, checkoutId: string): Promise<SaleResponse> {
     const rows = await this.database.query<{ sale: SaleResponse }>(
-      "SELECT api_get_checkout($1::text, $2::text) AS sale",
-      [checkoutId, staff.id],
+      `SELECT api_get_checkout_scoped(
+        $1::text, $2::text, $3::text, $4::text, $5::integer, $6::text, $7::timestamptz
+      ) AS sale`,
+      [
+        staff.installationId,
+        staff.host,
+        checkoutId,
+        staff.id,
+        staff.sessionVersion,
+        staff.sessionHash,
+        this.now().toISOString(),
+      ],
     );
     if (!rows[0]?.sale) {
       throw new ApiProblem("CHECKOUT_NOT_FOUND", "No committed checkout exists for this caller", 404);

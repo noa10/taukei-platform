@@ -42,7 +42,7 @@ export default defineConfig(({command})=>{
   const build={build:{target:"es2022"}}
   if(command==="build")return build
   const target=validateProxyEnvironment(process.env.TAUKEI_API_TARGET,process.env.VITE_TAUKEI_INSTALLATION_ID).target
-  const proxy={"/api":{target,changeOrigin:false}}
+  const proxy={"/api":{target,changeOrigin:true}}
   return {
     server:{host:"127.0.0.1",port:5173,proxy},
     preview:{host:"127.0.0.1",port:4173,proxy},

@@ -43,7 +43,7 @@ export class DatabaseService implements OnModuleDestroy {
   }
 
   async ready(): Promise<boolean> {
-    return this.query("SELECT id FROM staff LIMIT 0").then(() => true, () => false);
+    return this.query("SELECT id FROM menu_items LIMIT 0").then(() => true, () => false);
   }
 
   async onModuleDestroy(): Promise<void> {
