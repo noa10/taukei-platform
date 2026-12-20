@@ -7,7 +7,7 @@ Use the exact native draft commit from private coordination issue 2. This Window
 Run as a normal user in a clean checkout. Use Node 24 (Linux reference 24.24.0), pnpm 10.33.2 and the full EnvKit PostgreSQL 19 server distribution. Set the bin path explicitly. The doctor checks for matching PostgreSQL tools (major 17–19), prints the exact versions and checks the four loopback ports. Record the Windows build including any beta suffix. Windows compatibility still requires a successful run.
 
 ```powershell
-$sha = '8f3f38284acab579bc6638ed89b4954490e5517b'
+$sha = '9b7de7c25de9fadbdd6203f1a3b73a1808a41071'
 git fetch origin feat/tk-001-native-windows
 if ($LASTEXITCODE -ne 0) { throw 'Fetch failed' }
 git worktree add --detach ..\taukei-win-001 $sha
