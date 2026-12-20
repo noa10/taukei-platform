@@ -27,6 +27,9 @@ Run `node tests/contracts/check-drift.mjs /path/to/openapi-generator-cli-7.15.0.
 to compare a fresh NestJS export, SDKs and Dart serializers with the working tree.
 This includes untracked files under both generated source directories. It builds
 the API and contracts, then uses temporary storage for the new spec and clients.
+This drift check is POSIX-only (Linux or macOS with `pnpm` and `dart` on `PATH`):
+on Windows it exits with an error instead of resolving the `pnpm` and `dart`
+shell shims. Windows native verification is covered by `WINDOWS-NATIVE.md`.
 
 ## Regeneration
 

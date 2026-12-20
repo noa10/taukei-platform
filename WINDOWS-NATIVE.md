@@ -14,7 +14,20 @@ git worktree add --detach ..\taukei-win-001 $sha
 if ($LASTEXITCODE -ne 0) { throw 'Use a fresh worktree path' }
 Set-Location ..\taukei-win-001
 git rev-parse HEAD
-(Get-FileHash openapi\taukei-v1.json -Algorithm SHA256).Hash
+$bytes = [System.IO.File]::ReadAllBytes('openapi\taukei-v1.json')
+$normalized = [System.Collections.Generic.List[byte]]::new()
+for ($i = 0; $i -lt $bytes.Length; $i++) {
+  if ($bytes[$i] -eq 13 -and $i + 1 -lt $bytes.Length -and $bytes[$i + 1] -eq 10) { continue }
+  $normalized.Add($bytes[$i])
+}
+$sha256 = [System.Security.Cryptography.SHA256]::Create()
+try {
+  $actual = ([System.BitConverter]::ToString($sha256.ComputeHash($normalized.ToArray())) -replace '-', '').ToLowerInvariant()
+} finally {
+  $sha256.Dispose()
+}
+if ($actual -ne 'b60b7995871bc5b77ca58d0da1854155075debbec795c79b9ff8e89b64bd9cb6') { throw 'OpenAPI SHA-256 mismatch' }
+$actual
 $env:TAUKEI_PG_BIN = '<absolute EnvKit PostgreSQL bin directory>'
 node --version
 pnpm --version
@@ -28,7 +41,7 @@ node scripts/native.mjs smoke
 if ($LASTEXITCODE -ne 0) { throw 'Smoke failed' }
 ```
 
-Expected OpenAPI SHA-256 is `b60b7995871bc5b77ca58d0da1854155075debbec795c79b9ff8e89b64bd9cb6`. Stop on a mismatch. If a port is occupied or server binaries are missing, report the conflict. Leave existing EnvKit services alone.
+Expected normalized OpenAPI SHA-256 is `b60b7995871bc5b77ca58d0da1854155075debbec795c79b9ff8e89b64bd9cb6`: the script hashes the original bytes after removing only the CR byte from each CRLF pair, so it matches both LF and `core.autocrlf=true` checkouts while still rejecting BOM, missing-final-newline or other content changes. Stop on a mismatch. If a port is occupied or server binaries are missing, report the conflict. Leave existing EnvKit services alone.
 
 ## What to verify
 
