@@ -843,6 +843,143 @@ describe("durable failure handling and payment form",()=>{
     expect(snapshot.state.pending?.phase).toBe("reconciliation")
     expect(savedState(storage)?.receipt).toBeNull()
     expect(api.createCalls).toHaveLength(1)
+
+    const reloadApi=new FakeApi()
+    reloadApi.checkoutResult=async()=>null
+    const reloaded=controllerFor(reloadApi,storage)
+    await reloaded.init()
+    expect(reloaded.snapshot().state.pending?.phase).toBe("reconciliation")
+    expect(reloaded.snapshot().state.pending?.originalReply).toEqual(sale)
+    expect(reloaded.snapshot().state.receipt).toBeNull()
+    expect(reloaded.snapshot().canRetryCreation).toBe(false)
+    expect(reloadApi.createCalls).toHaveLength(0)
+
+    const unrelated={...sale,receiptId:"receipt-other",saleId:"sale-other",orderId:"order-other",orderNumber:"42"}
+    saveCashierState(storage,{
+      version:3,target:TARGET,installationId:SCOPE,pending:null,
+      receipt:unrelated,receiptBrandName:"Warung Alpha",failure:null,
+    })
+    coordinator.notify()
+    snapshot=controller.snapshot()
+    expect(snapshot.blocked).toBe(true)
+    expect(snapshot.state.receipt).toEqual(sale)
+    expect(snapshot.state.pending?.phase).toBe("reconciliation")
+    expect(snapshot.canRetryCreation).toBe(false)
+    await controller.resetForNewSale()
+    await controller.retrySaveReceipt()
+    expect(controller.snapshot().blocked).toBe(true)
+    expect(controller.snapshot().state.receipt).toEqual(sale)
+    expect(savedState(storage)?.receipt).toEqual(unrelated)
+    expect(api.createCalls).toHaveLength(1)
+
+    saveCashierState(storage,{
+      version:3,target:TARGET,installationId:SCOPE,pending:null,
+      receipt:sale,receiptBrandName:"Warung Alpha",failure:null,
+    })
+    coordinator.notify()
+    snapshot=controller.snapshot()
+    expect(snapshot.blocked).toBe(false)
+    expect(snapshot.state.receipt).toEqual(sale)
+    expect(snapshot.state.pending).toBeNull()
+    await controller.resetForNewSale()
+    expect(controller.snapshot().state.receipt).toBeNull()
+  })
+
+  it("keeps a hold without saved reply evidence across an unrelated receipt",async()=>{
+    const api=new FakeApi()
+    const storage=memoryStorage()
+    const coordinator=new MemoryCoordinator()
+    let failReceiptWrite=true
+    let failReconciliationWrite=true
+    const selectiveStorage:KeyValueStore={
+      getItem:key=>storage.getItem(key),
+      setItem:(key,value)=>{
+        if(key.startsWith(STATE_KEY_PREFIX)){
+          const parsed=JSON.parse(value) as CashierState
+          if(failReceiptWrite&&parsed.receipt!==null&&parsed.pending===null)throw new Error("quota")
+          if(failReconciliationWrite&&parsed.pending?.phase==="reconciliation")throw new Error("quota")
+        }
+        storage.setItem(key,value)
+      },
+      removeItem:key=>storage.removeItem(key),
+      get length(){return storage.length},
+      key:index=>storage.key?.(index)??null,
+    }
+    saveStaffToken(storage,TARGET,SCOPE,"staff-token")
+    saveCashierState(storage,{
+      version:3,target:TARGET,installationId:SCOPE,pending:pendingA(),
+      receipt:null,receiptBrandName:null,failure:null,
+    })
+    const controller=controllerFor(api,selectiveStorage,coordinator)
+    await controller.init()
+    expect(controller.snapshot().receiptUnsaved).toBe(true)
+    expect(controller.snapshot().state.pending?.originalReply).toBeNull()
+
+    api.checkoutResult=async()=>null
+    await controller.recoverPending()
+    let snapshot=controller.snapshot()
+    expect(snapshot.blocked).toBe(true)
+    expect(snapshot.state.receipt).toEqual(sale)
+    expect(snapshot.state.pending?.phase).toBe("reconciliation")
+    expect(snapshot.state.pending?.originalReply).toBeNull()
+    expect(snapshot.receiptUnsaved).toBe(true)
+
+    const unrelated={...sale,receiptId:"receipt-other",saleId:"sale-other",orderId:"order-other",orderNumber:"42"}
+    saveCashierState(storage,{
+      version:3,target:TARGET,installationId:SCOPE,pending:null,
+      receipt:unrelated,receiptBrandName:"Warung Alpha",failure:null,
+    })
+    coordinator.notify()
+    snapshot=controller.snapshot()
+    expect(snapshot.blocked).toBe(true)
+    expect(snapshot.state.receipt).toEqual(sale)
+    expect(snapshot.state.pending?.phase).toBe("reconciliation")
+    expect(snapshot.canRetryCreation).toBe(false)
+    await controller.resetForNewSale()
+    expect(controller.snapshot().blocked).toBe(true)
+    expect(savedState(storage)?.receipt).toEqual(unrelated)
+    expect(api.createCalls).toHaveLength(0)
+  })
+
+  it("never displays a saved reply when persisting its reconciliation hold fails",async()=>{
+    const api=new FakeApi()
+    api.checkoutResult=async()=>null
+    const storage=memoryStorage()
+    const coordinator=new MemoryCoordinator()
+    const selectiveStorage:KeyValueStore={
+      getItem:key=>storage.getItem(key),
+      setItem:(key,value)=>{
+        if(key.startsWith(STATE_KEY_PREFIX)){
+          const parsed=JSON.parse(value) as CashierState
+          if(parsed.pending?.phase==="reconciliation")throw new Error("quota")
+        }
+        storage.setItem(key,value)
+      },
+      removeItem:key=>storage.removeItem(key),
+      get length(){return storage.length},
+      key:index=>storage.key?.(index)??null,
+    }
+    const controller=controllerFor(api,selectiveStorage,coordinator)
+    await controller.connect("staff-token")
+    await controller.submitCash("20.00")
+    let snapshot=controller.snapshot()
+    expect(snapshot.blocked).toBe(true)
+    expect(snapshot.state.receipt).toBeNull()
+    expect(snapshot.state.pending?.phase).toBe("reconciliation")
+    expect(snapshot.state.pending?.originalReply).toEqual(sale)
+    expect(snapshot.receiptUnsaved).toBe(false)
+
+    coordinator.notify()
+    snapshot=controller.snapshot()
+    expect(snapshot.blocked).toBe(true)
+    expect(snapshot.state.receipt).toBeNull()
+    expect(snapshot.state.pending?.phase).toBe("reconciliation")
+    expect(snapshot.state.pending?.originalReply).toEqual(sale)
+    await controller.resetForNewSale()
+    await controller.retrySaveReceipt()
+    expect(controller.snapshot().state.receipt).toBeNull()
+    expect(savedState(storage)?.receipt).toBeNull()
+    expect(api.createCalls).toHaveLength(1)
   })
 
   it("preserves an unsaved visible receipt across recovery and keeps its reconciliation hold",async()=>{
@@ -892,6 +1029,47 @@ describe("durable failure handling and payment form",()=>{
     expect(snapshot.receiptUnsaved).toBe(true)
     expect(savedState(storage)?.receipt).toBeNull()
     expect(savedState(storage)?.pending?.phase).toBe("reconciliation")
+    expect(api.createCalls).toHaveLength(1)
+  })
+
+  it("keeps a visible unsaved receipt locked when storage becomes unreadable",async()=>{
+    const api=new FakeApi()
+    const storage=memoryStorage()
+    const coordinator=new MemoryCoordinator()
+    let failReceiptWrite=true
+    const selectiveStorage:KeyValueStore={
+      getItem:key=>storage.getItem(key),
+      setItem:(key,value)=>{
+        if(failReceiptWrite&&key.startsWith(STATE_KEY_PREFIX)){
+          const parsed=JSON.parse(value) as CashierState
+          if(parsed.receipt!==null&&parsed.pending===null)throw new Error("quota")
+        }
+        storage.setItem(key,value)
+      },
+      removeItem:key=>storage.removeItem(key),
+      get length(){return storage.length},
+      key:index=>storage.key?.(index)??null,
+    }
+    const controller=controllerFor(api,selectiveStorage,coordinator)
+    await controller.connect("staff-token")
+    await controller.submitCash("20.00")
+    expect(controller.snapshot().receiptUnsaved).toBe(true)
+
+    storage.setItem(stateStorageKey(TARGET,SCOPE),"{bad-json")
+    coordinator.notify()
+    let snapshot=controller.snapshot()
+    expect(snapshot.blocked).toBe(true)
+    expect(snapshot.state.receipt).toEqual(sale)
+    expect(snapshot.state.receiptBrandName).toBe("Warung Alpha")
+    expect(snapshot.state.pending?.checkoutId).toBe("checkout-00000001")
+    expect(snapshot.receiptUnsaved).toBe(true)
+    expect(snapshot.state.failure?.message).toContain("could not be read")
+    await controller.retrySaveReceipt()
+    await controller.resetForNewSale()
+    snapshot=controller.snapshot()
+    expect(snapshot.blocked).toBe(true)
+    expect(snapshot.state.receipt).toEqual(sale)
+    expect(storage.getItem(stateStorageKey(TARGET,SCOPE))).toBe("{bad-json")
     expect(api.createCalls).toHaveLength(1)
   })
 
@@ -1228,6 +1406,112 @@ describe("durable failure handling and payment form",()=>{
     expect(snapshot.state.pending?.originalReply).toBeNull()
     expect(savedState(storage)?.pending?.phase).toBe("reconciliation")
     expect(savedState(storage)?.failure?.message).toBe("External hold")
+  })
+
+  it("does not write startup recovery transitions after the operation is superseded",async()=>{
+    const api=new FakeApi()
+    const storage=memoryStorage()
+    const coordinator=new MemoryCoordinator()
+    saveStaffToken(storage,TARGET,SCOPE,"staff-token")
+    saveCashierState(storage,{
+      version:3,target:TARGET,installationId:SCOPE,
+      pending:{...pendingA(),phase:"sending",originalReply:null},
+      receipt:null,receiptBrandName:null,failure:null,
+    })
+    const controller=controllerFor(api,storage,coordinator)
+    let fired=false
+    const unsubscribe=controller.subscribe(snapshot=>{
+      if(fired||!snapshot.busy||!snapshot.apiReady)return
+      fired=true
+      saveStaffToken(storage,TARGET,SCOPE,"replacement-token")
+      coordinator.notify()
+    })
+    await controller.init()
+    unsubscribe()
+    expect(fired).toBe(true)
+    expect(savedState(storage)?.pending?.phase).toBe("sending")
+    expect(savedState(storage)?.pending?.originalReply).toBeNull()
+    expect(savedState(storage)?.failure).toBeNull()
+    expect(controller.snapshot().tokenStatus).toBe("unverified")
+    expect(api.lookupCalls).toHaveLength(0)
+    expect(api.createCalls).toHaveLength(0)
+  })
+
+  it("does not overwrite a concurrent refresh with a second startup transition",async()=>{
+    const api=new FakeApi()
+    const storage=memoryStorage()
+    const coordinator=new MemoryCoordinator()
+    const original={...pendingA(),phase:"sending" as const,originalReply:sale}
+    saveCashierState(storage,{
+      version:3,target:TARGET,installationId:SCOPE,pending:original,
+      receipt:null,receiptBrandName:null,failure:null,
+    })
+    const controller=controllerFor(api,storage,coordinator)
+    let fired=false
+    const unsubscribe=controller.subscribe(snapshot=>{
+      if(fired||!snapshot.busy||snapshot.state.pending?.phase!=="checking")return
+      fired=true
+      saveCashierState(storage,{
+        version:3,target:TARGET,installationId:SCOPE,
+        pending:{...original,phase:"checking"},receipt:null,receiptBrandName:null,
+        failure:{kind:"network",message:"Concurrent refresh"},
+      })
+      coordinator.notify()
+    })
+    await controller.init()
+    unsubscribe()
+    expect(fired).toBe(true)
+    expect(savedState(storage)?.failure?.message).toBe("Concurrent refresh")
+    expect(controller.snapshot().tokenStatus).toBe("none")
+    expect(api.lookupCalls).toHaveLength(0)
+    expect(api.createCalls).toHaveLength(0)
+  })
+
+  it("does not save a receipt from a Retry Save operation superseded during its health check",async()=>{
+    const api=new FakeApi()
+    const storage=memoryStorage()
+    const coordinator=new MemoryCoordinator()
+    let failReceiptWrite=true
+    const selectiveStorage:KeyValueStore={
+      getItem:key=>storage.getItem(key),
+      setItem:(key,value)=>{
+        if(failReceiptWrite&&key.startsWith(STATE_KEY_PREFIX)){
+          const parsed=JSON.parse(value) as CashierState
+          if(parsed.receipt!==null&&parsed.pending===null)throw new Error("quota")
+        }
+        storage.setItem(key,value)
+      },
+      removeItem:key=>storage.removeItem(key),
+      get length(){return storage.length},
+      key:index=>storage.key?.(index)??null,
+    }
+    const controller=controllerFor(api,selectiveStorage,coordinator)
+    await controller.connect("staff-token")
+    await controller.submitCash("20.00")
+    expect(controller.snapshot().receiptUnsaved).toBe(true)
+
+    failReceiptWrite=false
+    const healthCallsBefore=api.healthCalls
+    let fired=false
+    const unsubscribe=controller.subscribe(snapshot=>{
+      if(fired||!snapshot.busy||api.healthCalls<=healthCallsBefore||snapshot.health?.installationId!==SCOPE)return
+      fired=true
+      saveStaffToken(storage,TARGET,SCOPE,"replacement-token")
+      coordinator.notify()
+    })
+    await controller.retrySaveReceipt()
+    unsubscribe()
+    expect(fired).toBe(true)
+    const snapshot=controller.snapshot()
+    expect(snapshot.blocked).toBe(false)
+    expect(snapshot.state.receipt).toEqual(sale)
+    expect(snapshot.state.pending?.checkoutId).toBe("checkout-00000001")
+    expect(snapshot.receiptUnsaved).toBe(true)
+    expect(snapshot.tokenStatus).toBe("unverified")
+    expect(savedState(storage)?.receipt).toBeNull()
+    expect(savedState(storage)?.pending?.phase).toBe("sending")
+    expect(savedState(storage)?.pending?.originalReply).toEqual(sale)
+    expect(api.createCalls).toHaveLength(1)
   })
 
   it("validates the amount before sending",async()=>{

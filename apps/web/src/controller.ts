@@ -162,6 +162,10 @@ export class CashierController {
       &&Boolean(this.health&&this.health.installationId===installationId)
   }
 
+  private operationOwnsInstallation(op:Operation,installationId:string):boolean {
+    return this.isCurrent(op.id)&&this.installationId===installationId
+  }
+
   private invalidateOperation():void {
     this.opSeq+=1
     this.activeController?.abort()
@@ -228,6 +232,28 @@ export class CashierController {
     }
   }
 
+  private receiptResolvesHeldCheckout(receipt:SaleResponse,brandName:string|null,held:UnwrittenReconciliation):boolean {
+    const reply=held.pending.originalReply
+    return Boolean(
+      reply
+      &&brandName===held.pending.brandName
+      &&matchesPendingSale(held.pending,receipt)
+      &&receiptsEqual(reply,receipt),
+    )
+  }
+
+  private heldVisibleReceipt(
+    held:UnwrittenReconciliation,
+    receipt:SaleResponse|null,
+    brandName:string|null,
+    pending:PendingSale|null,
+  ):{receipt:SaleResponse;brandName:string}|null {
+    if(receipt&&brandName&&pending&&samePendingIdentity(pending,held.pending)){
+      return {receipt,brandName}
+    }
+    return null
+  }
+
   private commitPendingState(next:CashierState):boolean {
     const unsavedReceipt=this.state.receipt
     const unsavedBrand=this.state.receiptBrandName
@@ -257,14 +283,36 @@ export class CashierController {
     const unsavedBrand=this.state.receiptBrandName
     const unsavedFailure=this.state.failure
     const heldReconciliation=this.unwrittenReconciliation
+    const heldHere=heldReconciliation&&heldReconciliation.installationId===installationId
+      ?heldReconciliation
+      :null
     const beforeState=JSON.stringify(this.state)
     const beforeToken=this.token
     const inspected=inspectCashierState(this.storage,this.target,installationId)
     const legacyUnresolved=hasUnresolvedLegacyState(this.storage)
     if(inspected.corrupt||legacyUnresolved){
       this.blocked=true
+      const pendingToKeep=heldHere?.pending??unsavedPending
+      const keepUnsaved=Boolean(
+        unsavedReceipt&&unsavedBrand
+        &&(!pendingToKeep||!unsavedPending||samePendingIdentity(unsavedPending,pendingToKeep)),
+      )
+      let keepReceipt=keepUnsaved?unsavedReceipt:null
+      let keepBrand=keepUnsaved?unsavedBrand:null
+      if(!keepReceipt&&heldHere){
+        const visible=this.heldVisibleReceipt(heldHere,unsavedReceipt,unsavedBrand,unsavedPending)
+        if(visible){
+          keepReceipt=visible.receipt
+          keepBrand=visible.brandName
+        }
+      }
+      const base=pendingToKeep
+        ?this.pendingStateForDisk(pendingToKeep,heldHere?.failure??unsavedFailure)
+        :emptyCashierState(this.target,installationId)
       this.state={
-        ...emptyCashierState(this.target,installationId),
+        ...base,
+        receipt:keepReceipt,
+        receiptBrandName:keepBrand,
         failure:{kind:"storage",message:legacyUnresolved?LOCKED_LEGACY_MESSAGE:LOCKED_MESSAGE},
       }
     }else{
@@ -280,24 +328,33 @@ export class CashierController {
             :(unsavedFailure??this.state.failure),
         }
       }
-      if(heldReconciliation&&heldReconciliation.installationId===installationId){
-        if(this.state.receipt&&!this.state.pending){
+      if(heldHere){
+        const diskPending=this.state.pending
+        const diskReceipt=this.state.receipt
+        const durableHold=Boolean(
+          diskPending
+          &&diskPending.phase==="reconciliation"
+          &&samePendingIdentity(diskPending,heldHere.pending),
+        )
+        const verifiedReceipt=Boolean(
+          !diskPending
+          &&diskReceipt
+          &&this.receiptResolvesHeldCheckout(diskReceipt,this.state.receiptBrandName,heldHere),
+        )
+        if(durableHold||verifiedReceipt){
           this.unwrittenReconciliation=null
         }else{
-          const diskPending=this.state.pending
-          if(!diskPending||samePendingIdentity(diskPending,heldReconciliation.pending)){
-            this.state={
-              ...this.state,
-              pending:heldReconciliation.pending,
-              failure:heldReconciliation.failure??this.state.failure
-                ??{kind:"storage",message:STORAGE_TRANSITION_MESSAGE},
-            }
+          const visible=this.heldVisibleReceipt(heldHere,unsavedReceipt,unsavedBrand,unsavedPending)
+          const base=this.pendingStateForDisk(
+            heldHere.pending,
+            heldHere.failure??this.state.failure??{kind:"storage",message:STORAGE_TRANSITION_MESSAGE},
+          )
+          this.state={
+            ...base,
+            receipt:visible?.receipt??null,
+            receiptBrandName:visible?.brandName??null,
           }
           this.blocked=true
-          if(unsavedReceipt&&unsavedBrand&&!this.state.receipt
-            &&samePendingIdentity(unsavedPending??heldReconciliation.pending,heldReconciliation.pending)){
-            this.state={...this.state,receipt:unsavedReceipt,receiptBrandName:unsavedBrand}
-          }
         }
       }
     }
@@ -526,7 +583,7 @@ export class CashierController {
   private async prepareLocked(op:Operation,options:{verifyToken:boolean;recoverPending:boolean}):Promise<void> {
     if(this.blocked)return
     const installationId=this.installationId
-    if(!installationId)return
+    if(!installationId||!this.operationOwnsInstallation(op,installationId))return
     if(this.state.pending?.phase==="sending"){
       const ambiguous=this.state.pending.originalReply===null
       const phase:PendingPhase=ambiguous?"reconciliation":"checking"
@@ -536,18 +593,24 @@ export class CashierController {
           ?{kind:"http",code:"RECONCILIATION_REQUIRED",message:"The till closed before it could record the payment outcome. The saved payment cannot be applied automatically; do not collect cash again until a manager reconciles it."}
           :this.state.failure,
       )
+      if(!this.operationOwnsInstallation(op,installationId))return
       if(!this.commitPendingState(next)){
         this.blockInMemory("The till could not save the saved-checkout recovery state. Do not collect cash until a manager reconciles it.")
         return
       }
       this.emit()
     }
+    if(!this.operationOwnsInstallation(op,installationId))return
     if(this.state.pending&&!this.tokenSet){
       const next=this.pendingStateForDisk(
         this.state.pending,
         {kind:"auth",message:"Connect a staff session for this installation to check the saved payment."},
       )
-      this.commitPendingState(next)
+      if(!this.operationOwnsInstallation(op,installationId))return
+      if(!this.commitPendingState(next)){
+        this.blockInMemory(STORAGE_TRANSITION_MESSAGE)
+        return
+      }
       this.emit()
       return
     }
@@ -585,8 +648,10 @@ export class CashierController {
       const installationId=this.expectedInstallationId
       await this.runLocked(op,installationId,async()=>{
         if(!await this.activatePinnedBackendLocked(op,installationId))return
+        if(!this.operationOwnsInstallation(op,installationId))return
         this.loadScopedState(installationId,true)
         this.emit()
+        if(!this.operationOwnsInstallation(op,installationId))return
         await this.prepareLocked(op,{verifyToken:true,recoverPending:true})
       })
     }finally{
@@ -1159,9 +1224,11 @@ export class CashierController {
     this.emit()
     try {
       await this.runLocked(op,installationId,async()=>{
+        const stillOwns=()=>this.operationOwnsInstallation(op,installationId)
         const health=await this.fetchHealth(op.id,op.signal)
+        if(!stillOwns())return
         if(!health.ok){
-          if(this.isCurrent(op.id)&&this.state.receipt===receipt){
+          if(this.state.receipt===receipt){
             this.state={
               ...this.state,
               failure:{kind:"storage",code:"RECEIPT_STILL_UNSAVED",message:"The saved receipt is still only on this screen. Verify the API identity, then retry saving it or check the original payment."},
@@ -1170,15 +1237,15 @@ export class CashierController {
           }
           return
         }
-        if(this.installationId!==installationId)return
         this.loadScopedState(installationId,true)
-        if(this.blocked)return
+        if(!stillOwns()||this.blocked)return
         if(this.state.receipt&&!this.state.pending){
           if(receiptsEqual(this.state.receipt,receipt))this.emit()
           return
         }
         const diskPending=this.state.pending
         if(!diskPending||!samePendingIdentity(diskPending,intent)){
+          if(!stillOwns())return
           this.state={
             ...this.state,
             failure:{kind:"storage",code:"INTENT_CHANGED",message:"The saved checkout on this till changed before the receipt could be stored. This screen's receipt was not saved; check the saved payment instead."},
@@ -1187,10 +1254,12 @@ export class CashierController {
           return
         }
         if(diskPending.phase==="reconciliation"){
+          if(!stillOwns())return
           this.finishWithReceiptLocked(diskPending,receipt)
           return
         }
         if(diskPending.phase==="sending"&&diskPending.originalReply===null){
+          if(!stillOwns())return
           this.failRecoveryLocked(diskPending,new CashierApiError({
             kind:"invalid-response",code:"RECONCILIATION_REQUIRED",message:SAVED_REPLY_NOT_FOUND_MESSAGE,
           }))
@@ -1198,11 +1267,13 @@ export class CashierController {
         }
         if(!matchesPendingSale(diskPending,receipt)
           ||(diskPending.originalReply&&!receiptsEqual(diskPending.originalReply,receipt))){
+          if(!stillOwns())return
           this.failRecoveryLocked(diskPending,new CashierApiError({
             kind:"invalid-response",code:"RECEIPT_IDENTITY_MISMATCH",message:IDENTITY_MISMATCH_MESSAGE,
           }))
           return
         }
+        if(!stillOwns())return
         this.finishWithReceiptLocked(diskPending,receipt)
       })
     }finally{
