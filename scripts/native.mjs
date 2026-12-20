@@ -669,16 +669,14 @@ function startSite(site,port,apiPort) {
     ALTER ROLE taukei_app PASSWORD '${app}';
     REVOKE TEMP ON DATABASE taukei FROM PUBLIC;
     REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-    \\i db/migrations/0001_sales_authority.sql`);
+    \\i db/migrations/0001_sales_authority.sql
+    \\i db/migrations/0002_idempotency_retirement.sql`);
   const target = query(`SELECT current_database(),current_user,inet_server_port(),rolsuper,rolcreatedb,rolcreaterole,
     has_table_privilege('payments','INSERT,UPDATE,DELETE') FROM pg_roles WHERE rolname=current_user`,"taukei_app");
   assert.equal(target,`taukei|taukei_app|${port}|f|f|f|f`);
   if (process.platform === "win32") console.log(site,"phase pre-seed database/role verification",target,`${Date.now() - verified}ms`);
   else console.log(site,"pre-seed target",target);
   query("\\i db/seeds/0001_synthetic.sql");
-  if (existsSync(join("db","migrations","0002_idempotency_retirement.sql"))) {
-    query("\\i db/migrations/0002_idempotency_retirement.sql");
-  }
   query(`\\i db/migrations/0003_auth_boundaries.sql
     SELECT admin_bind_installation('${site}', 'merchant-synthetic', 'outlet-synthetic', '${host}:${apiPort}');`);
   state.query = query;
