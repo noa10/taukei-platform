@@ -1,5 +1,6 @@
 packages:
   - "apps/api"
+  - "apps/web"
   - "packages/contracts"
   - "packages/api-client-ts"
   - "packages/api-client-dart"

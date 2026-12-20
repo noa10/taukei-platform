@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#153c2d">
+    <meta name="description" content="Taukei single-plate cash till with saved-checkout recovery.">
+    <title>Taukei Till · Cashier</title>
+  </head>
+  <body>
+    <a class="skip-link" href="#checkout-card">Skip to checkout</a>
+    <div class="till-shell">
+      <header class="topbar">
+        <div class="brand-lockup" aria-label="Taukei warung till">
+          <span class="brand-seal" aria-hidden="true">T</span>
+          <div>
+            <p class="brand-name">taukei<span aria-hidden="true">.</span></p>
+            <p class="brand-sub">Warung till</p>
+          </div>
+        </div>
+        <div class="topbar-meta">
+          <span class="shift-chip"><span class="shift-dot" aria-hidden="true"></span> Open shift · <code>shift-synthetic-001</code></span>
+          <div id="connection" class="connection" data-status="loading" role="status" aria-live="polite">
+            <span class="connection-dot" aria-hidden="true"></span>
+            <span id="connection-label">Checking API…</span>
+            <button id="health-refresh" class="icon-btn" type="button" aria-label="Refresh API status" title="Refresh API status">↻</button>
+          </div>
+        </div>
+      </header>
+
+      <main class="till-layout">
+        <section class="bill-panel" aria-labelledby="order-title">
+          <p class="eyebrow">Single-plate counter</p>
+          <h1 id="order-title">Nasi lemak,<br><em>settled simply.</em></h1>
+          <p class="lede">A focused RM15 cash slice. One plate, one payment, and a receipt that comes back even when the reply goes missing.</p>
+
+          <article class="order-ticket" aria-label="Order summary">
+            <div class="order-ticket-head">
+              <span>Order</span>
+              <span class="service-chip">Counter · 01</span>
+            </div>
+            <div class="order-item">
+              <div class="item-badge" aria-hidden="true">NL</div>
+              <div class="item-copy">
+                <h2>Nasi Lemak Ayam</h2>
+                <p>Extra Ayam · served hot</p>
+              </div>
+              <span class="qty-badge" aria-label="Quantity 1">×1</span>
+            </div>
+            <dl class="price-lines">
+              <div><dt>Nasi Lemak Ayam</dt><dd>RM12.00</dd></div>
+              <div class="modifier-line"><dt>+ Extra Ayam</dt><dd>RM3.00</dd></div>
+            </dl>
+            <div class="ticket-rule" aria-hidden="true"></div>
+            <div class="order-total">
+              <div>
+                <span class="total-label">Total due</span>
+                <span class="total-caption">Priced by the API at checkout</span>
+              </div>
+              <output id="order-total-value" class="total-value" aria-label="Total due RM15.00">RM15.00</output>
+            </div>
+          </article>
+
+          <div class="shift-strip">
+            <span><strong>Open shift</strong><code>shift-synthetic-001</code></span>
+            <span class="fixture-note">Synthetic menu fixture</span>
+          </div>
+
+          <aside class="scope-note">
+            <h3>What this till covers</h3>
+            <p>Cash sale and recovery for one RM15 plate. Menu management, shift opening, the reporting API and Docker Compose remain separate checks.</p>
+          </aside>
+        </section>
+
+        <section id="checkout-card" class="checkout-panel" aria-labelledby="checkout-title">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">Checkout</p>
+              <h2 id="checkout-title">Cash desk</h2>
+            </div>
+            <div id="state-stamp" class="state-stamp" data-tone="ready" role="status" aria-live="polite">
+              <span class="stamp-dot" aria-hidden="true"></span>
+              <span id="state-stamp-label">Ready to charge</span>
+            </div>
+          </div>
+
+          <section class="session-block" aria-labelledby="session-title">
+            <div class="section-label-row">
+              <h3 id="session-title" class="section-label">Staff session</h3>
+              <span class="lock-note">Kept on this till</span>
+            </div>
+            <form id="session-form" class="session-form" novalidate>
+              <label class="visually-hidden" for="token-input">Staff token</label>
+              <div class="token-row">
+                <input id="token-input" type="password" name="staff-token" placeholder="Paste one-hour staff token" autocomplete="off" spellcheck="false">
+                <button id="connect-btn" class="button button-quiet" type="submit">Connect</button>
+              </div>
+              <div class="session-meta">
+                <p id="session-status" class="session-status" role="status">No staff session yet.</p>
+                <div class="session-actions">
+                  <button id="verify-session-btn" class="text-btn" type="button" hidden>Verify session</button>
+                  <button id="disconnect-btn" class="text-btn" type="button" hidden>Sign out</button>
+                </div>
+              </div>
+            </form>
+          </section>
+
+          <div id="failure-callout" class="failure-callout" role="alert" hidden>
+            <span class="failure-icon" aria-hidden="true">!</span>
+            <div>
+              <p id="failure-title" class="failure-title"></p>
+              <p id="failure-message" class="failure-message"></p>
+            </div>
+          </div>
+
+          <section id="cash-stage" class="stage" aria-labelledby="cash-heading">
+            <div class="stage-copy">
+              <h3 id="cash-heading" class="stage-heading" tabindex="-1">Take cash</h3>
+              <p id="pay-hint" class="stage-copy-text">Enter the cash received. Change is worked out before the sale is committed.</p>
+            </div>
+            <form id="cash-form" class="cash-form" novalidate>
+              <label for="cash-input" class="cash-label">Cash received</label>
+              <div class="cash-entry">
+                <span class="cash-currency" aria-hidden="true">RM</span>
+                <input id="cash-input" name="cash-received" type="text" inputmode="decimal" value="20.00" autocomplete="off" aria-describedby="cash-preview validation-error" spellcheck="false">
+              </div>
+              <div class="cash-preview-row">
+                <span id="cash-preview" class="cash-preview" data-tone="ok">Change due RM5.00</span>
+                <button id="use-twenty-btn" class="chip-btn" type="button">RM20 note</button>
+              </div>
+              <p id="validation-error" class="input-error" role="alert" hidden></p>
+              <button id="pay-btn" class="button button-primary" type="submit">
+                <span id="pay-btn-label">Charge RM15.00</span>
+                <span class="button-arrow" aria-hidden="true">→</span>
+              </button>
+              <p class="secure-note"><span aria-hidden="true">◆</span> Saved before sending. If the reply disappears, this till checks before asking for cash.</p>
+            </form>
+          </section>
+
+          <section id="pending-stage" class="pending-stage" aria-live="polite" hidden>
+            <div class="pending-orbit" aria-hidden="true"><span></span><span></span><span></span></div>
+            <p class="eyebrow">Saved checkout</p>
+            <h3 id="pending-heading" class="pending-heading" tabindex="-1">Checking payment</h3>
+            <p id="pending-copy" class="pending-copy"></p>
+            <p id="pending-meta" class="pending-meta"></p>
+            <div class="pending-actions">
+              <button id="check-payment-btn" class="button button-primary" type="button">
+                <span id="check-payment-label">Check payment</span>
+                <span class="button-arrow" aria-hidden="true">→</span>
+              </button>
+              <button id="retry-saved-btn" class="button button-secondary" type="button" hidden>Retry saved sale</button>
+            </div>
+            <p class="secure-note">Same checkout, same key. Never a fresh charge.</p>
+          </section>
+
+          <section id="receipt-stage" class="receipt-stage" aria-live="polite" hidden>
+            <div id="receipt-paper" class="receipt-paper" aria-labelledby="receipt-heading">
+              <div class="receipt-top">
+                <div>
+                  <p id="receipt-brand" class="receipt-brand">Taukei</p>
+                  <p class="receipt-sub">Cash receipt · original copy</p>
+                </div>
+                <span class="receipt-paid">PAID</span>
+              </div>
+              <div class="receipt-order-row">
+                <div>
+                  <p class="receipt-label">Order</p>
+                  <p id="receipt-order" class="receipt-order">#1</p>
+                </div>
+                <div class="receipt-date-block">
+                  <p class="receipt-label">Business date</p>
+                  <p id="receipt-date" class="receipt-date"></p>
+                </div>
+              </div>
+              <div class="receipt-dash" aria-hidden="true"></div>
+              <h3 id="receipt-heading" class="receipt-heading" tabindex="-1">Original receipt</h3>
+              <ul id="receipt-lines" class="receipt-lines"></ul>
+              <div class="receipt-dash" aria-hidden="true"></div>
+              <dl class="receipt-totals">
+                <div><dt>Total</dt><dd id="receipt-total"></dd></div>
+                <div><dt>Cash received</dt><dd id="receipt-tendered"></dd></div>
+                <div class="change-row"><dt>Change due</dt><dd id="receipt-change"></dd></div>
+              </dl>
+              <div class="receipt-id-block">
+                <div><span>Receipt ID</span><code id="receipt-id"></code></div>
+                <div><span>Sale ID</span><code id="receipt-sale-id"></code></div>
+              </div>
+              <p class="receipt-thanks">Terima kasih. Come back hungry.</p>
+            </div>
+            <div id="receipt-recovery-actions" class="receipt-recovery-actions" hidden>
+              <p class="receipt-recovery-copy">Paid, but this receipt is not saved yet. Keep this screen open and retry, or check the original payment.</p>
+              <button id="retry-save-receipt-btn" class="button button-primary" type="button">Retry saving receipt</button>
+              <button id="check-original-btn" class="button button-secondary" type="button">Check original payment</button>
+            </div>
+            <button id="new-sale-btn" class="button button-secondary" type="button">Start another sale <span aria-hidden="true">↺</span></button>
+          </section>
+
+          <section id="blocked-stage" class="locked-stage" role="alert" hidden>
+            <span class="lock-icon" aria-hidden="true">⊘</span>
+            <h3 id="blocked-heading" class="stage-heading" tabindex="-1">Till locked</h3>
+            <p class="stage-copy-text">The saved payment data on this till could not be read. Do not collect cash until a manager reconciles it.</p>
+          </section>
+
+          <footer class="panel-foot">
+            <p><strong>One RM15 slice.</strong> Server prices are authoritative. The original receipt returns from the saved checkout, never a second sale.</p>
+          </footer>
+        </section>
+      </main>
+
+      <footer class="page-footer">
+        <span>Taukei · synthetic local till</span>
+        <span>No real payments · no customer data</span>
+      </footer>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,1109 @@
+import {CashierApiError,CashierRequestCancelled,createCashierApi,type CashierApi} from "./api"
+import {createDefaultCoordinator,type CashierCoordinator} from "./coordination"
+import {formatSen,parseCashToSen} from "./money"
+import {
+  clearStaffToken,emptyCashierState,hasUnresolvedLegacyState,inspectCashierState,
+  inspectEndpointPin,loadStaffToken,saveCashierState,saveEndpointPin,saveStaffToken,
+} from "./store"
+import {
+  SHIFT_ID,
+  type CashierFailure,CashierSnapshot,CashierState,CreateSaleRequest,HealthInfo,KeyValueStore,
+  type PendingPhase,PendingSale,SaleResponse,TokenStatus,
+} from "./types"
+import {matchesPendingSale,receiptsEqual} from "./validation"
+
+export const SLICE_TOTAL_SEN=1_500
+const STORAGE_FAILURE_MESSAGE="The till could not save this checkout. No payment request was sent."
+const STORAGE_RECEIPT_MESSAGE="The receipt arrived, but this browser could not store it. Keep this screen open and retry saving it, or check the original payment. Do not start a new sale."
+const STORAGE_REPLY_MESSAGE="The payment reply arrived but could not be saved. Keep this screen open; the till will only apply a receipt if the authenticated original-checkout lookup matches it."
+const LOCKED_MESSAGE="The saved payment data on this till could not be read. Do not collect cash until a manager reconciles it."
+const LOCKED_LEGACY_MESSAGE="An earlier till build saved an unscoped or unscoped-version payment. Do not collect cash until a manager reconciles it and clears this browser's till data."
+const LOCK_FAILURE_MESSAGE="The till could not open its shared browser lock. Payment and recovery are paused."
+const CHECKOUT_MISMATCH_MESSAGE="The API returned a receipt that does not match this saved checkout. It was not applied; check the saved payment before collecting cash."
+const IDENTITY_MISMATCH_MESSAGE="The API's payment reply did not match its authenticated original-checkout lookup. Neither receipt was applied; do not collect cash again until this is reconciled."
+const RECEIPT_NOT_FOUND_MESSAGE="A payment reply arrived, but the authenticated original-checkout lookup found no record. The receipt was not shown. Check the saved payment before collecting cash again."
+const RECONCILIATION_FOUND_MESSAGE="A payment record was found for this checkout, but this saved sale previously conflicted or was rejected. Its receipt cannot be applied automatically. Do not collect cash again; a manager must reconcile the original sale."
+const STORAGE_TRANSITION_MESSAGE="The till could not save a safe payment state. Keep this screen open, do not collect cash again, and ask a manager to reconcile the saved checkout."
+const PROBE_PREFIX="auth-probe-"
+
+export interface CashierControllerOptions {
+  storage:KeyValueStore
+  api?:CashierApi
+  coordinator?:CashierCoordinator
+  expectedInstallationId?:string|null
+  now?:()=>Date
+  nextId?:()=>string
+}
+
+interface Operation {
+  id:number
+  controller:AbortController
+  signal:AbortSignal
+}
+
+function failureFromError(error:unknown):CashierFailure {
+  if(error instanceof CashierApiError)return error.failure
+  return {kind:"network",message:"The till could not reach the API. Check the saved payment before collecting again."}
+}
+
+function samePendingIdentity(left:PendingSale,right:PendingSale):boolean {
+  return left.target===right.target
+    &&left.installationId===right.installationId
+    &&left.checkoutId===right.checkoutId
+    &&left.idempotencyKey===right.idempotencyKey
+    &&left.brandName===right.brandName
+    &&left.startedAt===right.startedAt
+    &&JSON.stringify(left.request)===JSON.stringify(right.request)
+}
+
+export class CashierController {
+  private readonly storage:KeyValueStore
+  private readonly api:CashierApi
+  private readonly coordinator:CashierCoordinator
+  private readonly now:()=>Date
+  private readonly nextId:()=>string
+  private readonly unsubscribe:()=>void
+  private readonly target:string
+  private readonly expectedInstallationId:string|null
+  private state:CashierState
+  private installationId:string|null=null
+  private token=""
+  private tokenStatus:TokenStatus="none"
+  private blocked=false
+  private busy=false
+  private health:HealthInfo|null=null
+  private healthError:string|null=null
+  private sessionError:string|null=null
+  private lockError:string|null=null
+  private opSeq=0
+  private activeController:AbortController|null=null
+  private readonly listeners=new Set<(snapshot:CashierSnapshot)=>void>()
+
+  private get tokenSet():boolean {
+    return this.token.length>0
+  }
+
+  constructor(options:CashierControllerOptions) {
+    this.storage=options.storage
+    this.api=options.api??createCashierApi()
+    this.target=this.api.target
+    this.expectedInstallationId=options.expectedInstallationId?.trim()||null
+    this.coordinator=options.coordinator??createDefaultCoordinator()
+    this.now=options.now??(()=>new Date())
+    this.nextId=options.nextId??(()=>globalThis.crypto.randomUUID())
+    this.state=emptyCashierState(this.target,"")
+    this.unsubscribe=this.coordinator.subscribe((target,installationId)=>{
+      this.handleExternalChange(target,installationId)
+    })
+  }
+
+  dispose():void {
+    this.unsubscribe()
+    this.invalidateOperation()
+    this.listeners.clear()
+  }
+
+  snapshot():CashierSnapshot {
+    const pending=this.state.pending
+    const installed=this.installationId
+    return {
+      state:{...this.state},
+      target:this.target,
+      expectedInstallationId:this.expectedInstallationId,
+      installationId:installed,
+      tokenSet:this.tokenSet,
+      tokenStatus:this.tokenStatus,
+      apiReady:Boolean(this.health&&installed&&this.health.installationId===installed),
+      busy:this.busy,
+      health:this.health,
+      healthError:this.healthError,
+      blocked:this.blocked,
+      canRetryCreation:Boolean(
+        pending
+        &&pending.phase==="checking"
+        &&this.state.failure?.code==="CHECKOUT_NOT_FOUND"
+        &&!this.blocked,
+      ),
+      receiptUnsaved:Boolean(this.state.receipt&&pending),
+      sessionError:this.sessionError,
+      coordinationError:this.lockError,
+    }
+  }
+
+  subscribe(listener:(snapshot:CashierSnapshot)=>void):()=>void {
+    this.listeners.add(listener)
+    return()=>{this.listeners.delete(listener)}
+  }
+
+  private emit():void {
+    const snapshot=this.snapshot()
+    for(const listener of [...this.listeners])listener(snapshot)
+  }
+
+  private beginOperation():Operation {
+    this.activeController?.abort()
+    const controller=new AbortController()
+    this.activeController=controller
+    return {id:++this.opSeq,controller,signal:controller.signal}
+  }
+
+  private isCurrent(opId:number):boolean {
+    return opId===this.opSeq
+  }
+
+  private invalidateOperation():void {
+    this.opSeq+=1
+    this.activeController?.abort()
+    this.activeController=null
+  }
+
+  private finishOperation(op:Operation):void {
+    if(this.activeController===op.controller)this.activeController=null
+  }
+
+  private persist(next:CashierState):boolean {
+    try {
+      saveCashierState(this.storage,next)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private blockInMemory(message:string):void {
+    this.blocked=true
+    this.state={
+      ...emptyCashierState(this.target,this.installationId??""),
+      failure:{kind:"storage",message},
+    }
+    this.emit()
+  }
+
+  private loadScopedState(installationId:string,preserveTokenStatus:boolean):{stateChanged:boolean;tokenChanged:boolean} {
+    const beforeState=JSON.stringify(this.state)
+    const beforeToken=this.token
+    const inspected=inspectCashierState(this.storage,this.target,installationId)
+    const legacyUnresolved=hasUnresolvedLegacyState(this.storage)
+    if(inspected.corrupt||legacyUnresolved){
+      this.blocked=true
+      this.state={
+        ...emptyCashierState(this.target,installationId),
+        failure:{kind:"storage",message:legacyUnresolved?LOCKED_LEGACY_MESSAGE:LOCKED_MESSAGE},
+      }
+    }else{
+      this.blocked=false
+      this.state=inspected.state
+    }
+    const storedToken=loadStaffToken(this.storage,this.target,installationId)
+    if(!preserveTokenStatus||storedToken!==this.token){
+      this.token=storedToken
+      this.tokenStatus=storedToken?"unverified":"none"
+      if(!preserveTokenStatus||storedToken==="")this.sessionError=null
+    }
+    return {
+      stateChanged:beforeState!==JSON.stringify(this.state),
+      tokenChanged:beforeToken!==this.token,
+    }
+  }
+
+  private adoptInstallation(installationId:string):void {
+    if(installationId!==this.expectedInstallationId||this.installationId===installationId)return
+    this.installationId=installationId
+    this.token=""
+    this.tokenStatus="none"
+    this.sessionError=null
+    this.lockError=null
+    this.blocked=false
+    this.health=null
+    this.state=emptyCashierState(this.target,installationId)
+    this.loadScopedState(installationId,false)
+  }
+
+  private handleExternalChange(target:string,installationId:string):void {
+    const current=this.installationId
+    if(!current||target!==this.target||installationId!==current)return
+    const unsavedReceipt=this.state.receipt
+    const unsavedPending=this.state.pending
+    const unsavedBrand=this.state.receiptBrandName
+    const unsavedFailure=this.state.failure
+    const changed=this.loadScopedState(current,true)
+    if(unsavedReceipt&&unsavedPending&&!this.blocked&&!this.state.receipt
+      &&this.state.pending&&samePendingIdentity(this.state.pending,unsavedPending)){
+      this.state={
+        ...this.state,pending:this.state.pending,receipt:unsavedReceipt,
+        receiptBrandName:unsavedBrand,failure:unsavedFailure,
+      }
+    }
+    if(changed.stateChanged||changed.tokenChanged){
+      if(this.busy)this.invalidateOperation()
+      this.emit()
+    }
+  }
+
+  private configurationFailure():CashierFailure|null {
+    if(!this.target||!this.expectedInstallationId)
+      return {
+        kind:"invalid-response",
+        code:"BACKEND_PIN_MISSING",
+        message:"This till has no pinned backend installation. Set VITE_TAUKEI_INSTALLATION_ID to the installation shown by the API before taking payment.",
+      }
+    return null
+  }
+
+  private validateHealth(health:HealthInfo):CashierFailure|null {
+    const configured=this.configurationFailure()
+    if(configured)return configured
+    if(health.installationId!==this.expectedInstallationId)
+      return {
+        kind:"invalid-response",
+        code:"BACKEND_PIN_MISMATCH",
+        message:`The API at ${this.target} is installation ${health.installationId}, but this till is pinned to ${this.expectedInstallationId}. No payment can be taken.`,
+      }
+    const pin=inspectEndpointPin(this.storage,this.target)
+    if(pin.corrupt)
+      return {
+        kind:"storage",
+        code:"BACKEND_PIN_CORRUPT",
+        message:"The pinned backend identity on this till could not be read. Do not collect cash until a manager reconciles it.",
+      }
+    if(pin.installationId!==null&&pin.installationId!==health.installationId)
+      return {
+        kind:"invalid-response",
+        code:"BACKEND_PIN_MISMATCH",
+        message:`The API at ${this.target} returned installation ${health.installationId}, but this browser is pinned to ${pin.installationId}. No payment can be taken.`,
+      }
+    if(this.installationId!==null&&pin.installationId===null)
+      return {
+        kind:"storage",
+        code:"BACKEND_PIN_MISSING_STORED",
+        message:"The pinned backend identity on this till is missing. Do not collect cash until a manager reconciles it.",
+      }
+    return null
+  }
+
+  private async fetchHealth(opId:number,signal:AbortSignal):Promise<{ok:boolean;health:HealthInfo|null;failure:CashierFailure|null}> {
+    const configured=this.configurationFailure()
+    if(configured){
+      if(this.isCurrent(opId)){
+        this.health=null
+        this.healthError=configured.message
+        this.emit()
+      }
+      return {ok:false,health:null,failure:configured}
+    }
+    try {
+      const health=await this.api.health(signal)
+      if(!this.isCurrent(opId))return {ok:false,health:null,failure:null}
+      const invalid=this.validateHealth(health)
+      if(invalid){
+        this.health=null
+        this.healthError=invalid.message
+        this.emit()
+        return {ok:false,health:null,failure:invalid}
+      }
+      this.health=this.installationId===health.installationId?health:null
+      this.healthError=null
+      this.emit()
+      return {ok:true,health,failure:null}
+    }catch(error){
+      if(!this.isCurrent(opId)||error instanceof CashierRequestCancelled)return {ok:false,health:null,failure:null}
+      const failure=failureFromError(error)
+      this.health=null
+      this.healthError=failure.message
+      this.emit()
+      return {ok:false,health:null,failure}
+    }
+  }
+
+  private async activatePinnedBackendLocked(op:Operation,installationId:string):Promise<boolean> {
+    if(!this.expectedInstallationId||installationId!==this.expectedInstallationId)return false
+    const result=await this.fetchHealth(op.id,op.signal)
+    if(!result.ok||!result.health||!this.isCurrent(op.id))return false
+    const pin=inspectEndpointPin(this.storage,this.target)
+    if(pin.corrupt||(pin.installationId!==null&&pin.installationId!==installationId)){
+      this.health=null
+      this.healthError=LOCKED_MESSAGE
+      this.emit()
+      return false
+    }
+    if(pin.installationId===null){
+      try {
+        saveEndpointPin(this.storage,this.target,installationId)
+      }catch{
+        this.health=null
+        this.healthError="The till could not store this backend's installation pin. No payment can be taken."
+        this.emit()
+        return false
+      }
+    }
+    if(this.installationId===null)this.adoptInstallation(installationId)
+    if(this.installationId!==installationId)return false
+    this.health=result.health
+    this.healthError=null
+    this.emit()
+    return true
+  }
+
+  private scopeIsPinned(installationId:string):boolean {
+    return installationId===this.expectedInstallationId
+      &&(this.installationId===null||this.installationId===installationId)
+  }
+
+  private async runLocked<T>(op:Operation,installationId:string,task:()=>Promise<T>):Promise<T|undefined> {
+    let entered=false
+    try {
+      return await this.coordinator.runExclusive(this.target,installationId,async()=>{
+        if(!this.isCurrent(op.id)||!this.scopeIsPinned(installationId))return undefined
+        this.lockError=null
+        entered=true
+        return task()
+      })
+    }catch(error){
+      if(entered)throw error
+      if(!this.isCurrent(op.id))return undefined
+      this.lockError=LOCK_FAILURE_MESSAGE
+      this.emit()
+      return undefined
+    }
+  }
+
+  private rejectToken():void {
+    const installationId=this.installationId
+    if(!installationId)return
+    this.token=""
+    this.tokenStatus="invalid"
+    this.sessionError=`Installation ${installationId} rejected this staff token. Paste a current one-hour token.`
+    try {
+      clearStaffToken(this.storage,this.target,installationId)
+    }catch{
+      this.sessionError+=" The rejected token could not be removed from this browser."
+    }
+  }
+
+  private async verifyTokenLocked(op:Operation):Promise<boolean> {
+    const installationId=this.installationId
+    const token=this.token
+    if(!installationId||!token||installationId!==this.expectedInstallationId
+      ||!this.health||this.health.installationId!==installationId)return false
+    this.tokenStatus="verifying"
+    this.sessionError=null
+    this.emit()
+    const probeId=`${PROBE_PREFIX}${globalThis.crypto?.randomUUID?.()??Date.now()}`
+    try {
+      const probe=await this.api.getCheckout(token,probeId,op.signal)
+      if(!this.isCurrent(op.id)||this.installationId!==installationId||this.token!==token)return false
+      if(probe!==null){
+        this.tokenStatus="unavailable"
+        this.sessionError=`The staff session probe for installation ${installationId} returned unexpected data. No payment can be taken.`
+        this.emit()
+        return false
+      }
+      this.tokenStatus="verified"
+      this.sessionError=null
+      this.emit()
+      return true
+    }catch(error){
+      if(!this.isCurrent(op.id)||this.installationId!==installationId||this.token!==token)return false
+      const failure=failureFromError(error)
+      if(failure.kind==="auth"){
+        this.rejectToken()
+      }else{
+        this.tokenStatus="unavailable"
+        this.sessionError=`Could not verify the staff session with installation ${installationId}. No payment can be taken yet.`
+      }
+      this.emit()
+      return false
+    }
+  }
+
+  private recordTokenVerificationFailureOnPending():void {
+    const pending=this.state.pending
+    if(!pending)return
+    const failure:CashierFailure=this.tokenStatus==="invalid"
+      ?{kind:"auth",message:"The API rejected this staff token. Connect a current token, then check the saved payment."}
+      :{kind:"network",message:"The staff session could not be verified. The saved payment remains unresolved."}
+    this.failRecoveryLocked(pending,new CashierApiError(failure))
+  }
+
+  private async prepareLocked(op:Operation,options:{verifyToken:boolean;recoverPending:boolean}):Promise<void> {
+    if(this.blocked)return
+    if(this.state.pending?.phase==="sending"){
+      const ambiguous=this.state.pending.originalReply===null
+      const phase:PendingPhase=ambiguous?"reconciliation":"checking"
+      const next:CashierState={
+        ...this.state,pending:{...this.state.pending,phase},
+        failure:ambiguous
+          ?{kind:"http",code:"RECONCILIATION_REQUIRED",message:"The till closed before it could record the payment outcome. The saved payment cannot be applied automatically; do not collect cash again until a manager reconciles it."}
+          :this.state.failure,
+      }
+      if(!this.persist(next)){
+        this.blockInMemory("The till could not save the saved-checkout recovery state. Do not collect cash until a manager reconciles it.")
+        return
+      }
+      this.state=next
+      this.emit()
+    }
+    if(this.state.pending&&!this.tokenSet){
+      const next:CashierState={
+        ...this.state,
+        failure:{kind:"auth",message:"Connect a staff session for this installation to check the saved payment."},
+      }
+      this.persist(next)
+      this.state=next
+      this.emit()
+      return
+    }
+    if(!this.tokenSet)return
+    if(options.verifyToken&&this.tokenStatus!=="verified"){
+      const verified=await this.verifyTokenLocked(op)
+      if(!verified){
+        if(this.state.pending)this.recordTokenVerificationFailureOnPending()
+        return
+      }
+    }
+    if(options.recoverPending&&this.state.pending&&this.tokenStatus==="verified")
+      await this.recoverPendingLocked(op)
+  }
+
+  async init():Promise<void> {
+    await this.refreshAndPrepare()
+  }
+
+  async checkHealth():Promise<void> {
+    await this.refreshAndPrepare()
+  }
+
+  private async refreshAndPrepare():Promise<void> {
+    if(this.busy)return
+    const unsavedOnly=Boolean(this.state.receipt&&this.state.pending)
+    const op=this.beginOperation()
+    this.busy=true
+    this.emit()
+    try {
+      const health=await this.fetchHealth(op.id,op.signal)
+      if(unsavedOnly||!health.ok||!this.expectedInstallationId)return
+      const installationId=this.expectedInstallationId
+      await this.runLocked(op,installationId,async()=>{
+        if(!await this.activatePinnedBackendLocked(op,installationId))return
+        this.loadScopedState(installationId,true)
+        this.emit()
+        await this.prepareLocked(op,{verifyToken:true,recoverPending:true})
+      })
+    }finally{
+      this.finishOperation(op)
+      this.busy=false
+      this.emit()
+    }
+  }
+
+  async connect(rawToken:string):Promise<boolean> {
+    const token=rawToken.trim()
+    if(!token){
+      this.sessionError="Enter the short-lived staff token from the backend terminal."
+      this.emit()
+      return false
+    }
+    if(this.busy)return false
+    const op=this.beginOperation()
+    this.busy=true
+    this.emit()
+    let connected=false
+    try {
+      const installationId=this.installationId??this.expectedInstallationId
+      if(!installationId){
+        await this.fetchHealth(op.id,op.signal)
+        return false
+      }
+      const result=await this.runLocked(op,installationId,async()=>{
+        if(!await this.activatePinnedBackendLocked(op,installationId))return false
+        this.loadScopedState(installationId,true)
+        this.emit()
+        if(this.blocked)return false
+        this.token=token
+        this.tokenStatus="verifying"
+        this.sessionError=null
+        this.emit()
+        const verified=await this.verifyTokenLocked(op)
+        if(!verified){
+          if(this.state.pending)this.recordTokenVerificationFailureOnPending()
+          return false
+        }
+        try {
+          saveStaffToken(this.storage,this.target,installationId,token)
+        }catch{
+          this.token=""
+          this.tokenStatus="none"
+          this.sessionError=`The token was accepted, but this browser could not store it for installation ${installationId}. No payment can be taken.`
+          this.emit()
+          return false
+        }
+        if(this.state.pending)await this.recoverPendingLocked(op)
+        return true
+      })
+      connected=result===true
+      return connected
+    }finally{
+      this.finishOperation(op)
+      this.busy=false
+      this.emit()
+    }
+  }
+
+  async verifySavedSession():Promise<void> {
+    if(this.busy||this.blocked)return
+    const installationId=this.installationId
+    if(!installationId||!this.tokenSet)return
+    const op=this.beginOperation()
+    this.busy=true
+    this.emit()
+    try {
+      await this.runLocked(op,installationId,async()=>{
+        if(!await this.activatePinnedBackendLocked(op,installationId))return
+        this.loadScopedState(installationId,true)
+        if(!this.tokenSet){
+          this.sessionError=`No saved staff token remains for installation ${installationId}. Paste a token to continue.`
+          this.emit()
+          return
+        }
+        const verified=await this.verifyTokenLocked(op)
+        if(!verified){
+          if(this.state.pending)this.recordTokenVerificationFailureOnPending()
+          return
+        }
+        if(this.state.pending)await this.recoverPendingLocked(op)
+      })
+    }finally{
+      this.finishOperation(op)
+      this.busy=false
+      this.emit()
+    }
+  }
+
+  async disconnect():Promise<void> {
+    if(this.busy)return
+    const installationId=this.installationId
+    if(!installationId){
+      this.token=""
+      this.tokenStatus="none"
+      this.sessionError=null
+      this.emit()
+      return
+    }
+    const op=this.beginOperation()
+    this.busy=true
+    this.emit()
+    try {
+      await this.runLocked(op,installationId,async()=>{
+        this.loadScopedState(installationId,true)
+        try {
+          clearStaffToken(this.storage,this.target,installationId)
+          this.token=""
+          this.tokenStatus="none"
+          this.sessionError=null
+        }catch{
+          this.sessionError="The saved staff token could not be removed from this browser."
+        }
+        this.emit()
+      })
+    }finally{
+      this.finishOperation(op)
+      this.busy=false
+      this.emit()
+    }
+  }
+
+  clearValidationFailure():void {
+    if(this.state.pending||this.state.receipt||this.state.failure?.kind!=="validation")return
+    this.state={...this.state,failure:null}
+    this.emit()
+  }
+
+  private setReadyFailure(failure:CashierFailure):void {
+    this.state={...this.state,failure}
+    this.emit()
+  }
+
+  async submitCash(input:string):Promise<void> {
+    if(this.blocked||this.busy||this.state.pending||this.state.receipt)return
+    const tenderedSen=parseCashToSen(input)
+    if(tenderedSen===null){
+      this.setReadyFailure({kind:"validation",message:"Enter cash received as ringgit and sen, for example 20.00."})
+      return
+    }
+    if(tenderedSen<SLICE_TOTAL_SEN){
+      this.setReadyFailure({kind:"validation",message:`Cash received must cover ${formatSen(SLICE_TOTAL_SEN)}.`})
+      return
+    }
+    if(!this.installationId){
+      this.sessionError="API identity is not verified yet. No payment request was sent."
+      this.emit()
+      return
+    }
+    if(!this.tokenSet){
+      this.setReadyFailure({kind:"auth",message:"Connect and verify a staff session before taking payment."})
+      return
+    }
+    const op=this.beginOperation()
+    this.busy=true
+    this.emit()
+    try {
+      const installationId=this.installationId
+      await this.runLocked(op,installationId,async()=>{
+        const health=await this.fetchHealth(op.id,op.signal)
+        if(!health.ok){
+          if(this.installationId===installationId&&this.isCurrent(op.id)){
+            const failure=health.failure??{kind:"network",message:"The API is unavailable."}
+            this.setReadyFailure({...failure,message:"The API is unavailable. No payment request was sent."})
+          }
+          return
+        }
+        if(this.installationId!==installationId)return
+        this.loadScopedState(installationId,true)
+        if(this.blocked||this.state.pending||this.state.receipt)return
+        if(!this.tokenSet){
+          this.setReadyFailure({kind:"auth",message:"Connect and verify a staff session before taking payment."})
+          return
+        }
+        if(this.tokenStatus!=="verified"){
+          const verified=await this.verifyTokenLocked(op)
+          if(!verified){
+            const failure:CashierFailure=this.tokenStatus==="invalid"
+              ?{kind:"auth",message:"The API rejected this staff token. No payment request was sent."}
+              :{kind:"network",message:"The staff session could not be verified. No payment request was sent."}
+            this.setReadyFailure(failure)
+            return
+          }
+        }
+        this.loadScopedState(installationId,true)
+        if(this.blocked||this.state.pending||this.state.receipt)return
+        if(!this.tokenSet||this.tokenStatus!=="verified"||!this.health||this.health.installationId!==installationId)return
+        const checkoutId=this.nextId()
+        const idempotencyKey=this.nextId()
+        const request:CreateSaleRequest={
+          checkoutId,
+          shiftId:SHIFT_ID,
+          items:[{productId:"nasi-lemak-ayam",quantity:1,modifierIds:["extra-ayam"]}],
+          payment:{method:"cash",tenderedSen},
+        }
+        const pending:PendingSale={
+          target:this.target,
+          installationId,
+          brandName:this.health.brandName,
+          checkoutId,
+          idempotencyKey,
+          request,
+          phase:"sending",
+          startedAt:this.now().toISOString(),
+          originalReply:null,
+        }
+        const next:CashierState={
+          version:3,target:this.target,installationId,pending,receipt:null,receiptBrandName:null,failure:null,
+        }
+        if(!this.persist(next)){
+          this.setReadyFailure({kind:"storage",message:STORAGE_FAILURE_MESSAGE})
+          return
+        }
+        this.state=next
+        this.emit()
+        await this.sendPendingLocked(op,pending)
+      })
+    }finally{
+      this.finishOperation(op)
+      this.busy=false
+      this.emit()
+    }
+  }
+
+  private async sendPendingLocked(op:Operation,pending:PendingSale):Promise<void> {
+    const installationId=this.installationId
+    const token=this.token
+    if(!installationId||installationId!==pending.installationId||pending.target!==this.target
+      ||pending.phase==="reconciliation")return
+    let currentPending=pending
+    try {
+      const posted=await this.api.createSale(token,pending.request,pending.idempotencyKey,op.signal)
+      if(!this.isCurrent(op.id)||this.installationId!==installationId||this.token!==token)return
+      if(!matchesPendingSale(pending,posted)){
+        this.failPendingLocked(pending,new CashierApiError({kind:"invalid-response",message:CHECKOUT_MISMATCH_MESSAGE}),null)
+        return
+      }
+      currentPending={...pending,originalReply:posted}
+      const withReply:CashierState={
+        version:3,target:this.target,installationId,pending:currentPending,receipt:null,receiptBrandName:null,failure:null,
+      }
+      if(this.persist(withReply)){
+        this.state=withReply
+      }else{
+        this.state={...withReply,failure:{kind:"storage",message:STORAGE_REPLY_MESSAGE}}
+      }
+      this.emit()
+      const lookup=await this.api.getCheckout(token,pending.checkoutId,op.signal)
+      if(!this.isCurrent(op.id)||this.installationId!==installationId||this.token!==token)return
+      if(lookup===null){
+        this.failPendingLocked(currentPending,new CashierApiError({
+          kind:"invalid-response",code:"RECEIPT_NOT_FOUND",message:RECEIPT_NOT_FOUND_MESSAGE,
+        }),posted)
+        return
+      }
+      if(!matchesPendingSale(currentPending,lookup)||!receiptsEqual(posted,lookup)){
+        this.failPendingLocked(currentPending,new CashierApiError({
+          kind:"invalid-response",code:"RECEIPT_IDENTITY_MISMATCH",message:IDENTITY_MISMATCH_MESSAGE,
+        }),posted)
+        return
+      }
+      this.finishWithReceiptLocked(currentPending,lookup)
+    }catch(error){
+      if(!this.isCurrent(op.id)||this.installationId!==installationId||this.token!==token)return
+      this.failPendingLocked(currentPending,error,currentPending.originalReply)
+    }
+  }
+
+  private finishWithReceiptLocked(pending:PendingSale,sale:SaleResponse):void {
+    if(pending.phase==="reconciliation"){
+      this.emit()
+      return
+    }
+    const installationId=pending.installationId
+    const receiptState:CashierState={
+      version:3,target:this.target,installationId,pending:null,receipt:sale,
+      receiptBrandName:pending.brandName,failure:null,
+    }
+    if(this.persist(receiptState)){
+      this.state=receiptState
+    }else{
+      this.state={
+        ...receiptState,pending,
+        failure:{kind:"storage",message:STORAGE_RECEIPT_MESSAGE},
+      }
+    }
+    this.emit()
+  }
+
+  private failPendingLocked(pending:PendingSale,error:unknown,originalReply:SaleResponse|null):void {
+    const base=failureFromError(error)
+    if(base.kind==="auth")this.rejectToken()
+    const reconciliation=base.status===409||base.status===400||base.status===422
+      ||base.code==="RECEIPT_IDENTITY_MISMATCH"
+    const phase:PendingPhase=pending.phase==="reconciliation"||reconciliation?"reconciliation":"checking"
+    let failure:CashierFailure=base
+    if(base.status===409){
+      failure={...base,message:"This checkout conflicts with a payment already on record. Do not collect cash again; a manager must reconcile this saved sale."}
+    }else if(base.status===400||base.status===422){
+      failure={...base,message:`The API rejected this checkout. Do not collect cash again until it is reconciled. ${base.message}`}
+    }else if(base.kind==="auth"){
+      failure={...base,message:`${base.message} Connect a current staff token, then check the saved payment.`}
+    }
+    const next:CashierState={
+      version:3,target:this.target,installationId:pending.installationId,
+      pending:{...pending,phase,originalReply},
+      receipt:null,receiptBrandName:null,failure,
+    }
+    if(!this.persist(next)){
+      this.blockInMemory(STORAGE_TRANSITION_MESSAGE)
+      return
+    }
+    this.state=next
+    this.emit()
+  }
+
+  async recoverPending():Promise<void> {
+    if(this.blocked||this.busy||!this.state.pending)return
+    const installationId=this.installationId
+    if(!installationId)return
+    const op=this.beginOperation()
+    this.busy=true
+    this.emit()
+    try {
+      await this.runLocked(op,installationId,async()=>{
+        const health=await this.fetchHealth(op.id,op.signal)
+        if(!health.ok){
+          if(this.installationId===installationId&&this.isCurrent(op.id)&&this.state.pending){
+            const failure=health.failure??{kind:"network",message:"The API is unavailable."}
+            this.failRecoveryLocked(this.state.pending,new CashierApiError({
+              ...failure,
+              message:"The API is unavailable. The saved payment remains unresolved; do not collect cash again.",
+            }))
+          }
+          return
+        }
+        if(this.installationId!==installationId)return
+        this.loadScopedState(installationId,true)
+        let pending=this.state.pending
+        if(this.blocked||!pending)return
+        if(!this.tokenSet){
+          this.failRecoveryLocked(pending,new CashierApiError({
+            kind:"auth",
+            message:"Connect a staff session for this installation to check the saved payment.",
+          }))
+          return
+        }
+        if(this.tokenStatus!=="verified"){
+          const verified=await this.verifyTokenLocked(op)
+          if(!verified){
+            this.recordTokenVerificationFailureOnPending()
+            return
+          }
+        }
+        this.loadScopedState(installationId,true)
+        pending=this.state.pending
+        if(pending&&this.tokenStatus==="verified")await this.recoverPendingLocked(op)
+      })
+    }finally{
+      this.finishOperation(op)
+      this.busy=false
+      this.emit()
+    }
+  }
+
+  private async recoverPendingLocked(op:Operation):Promise<void> {
+    const pending=this.state.pending
+    const installationId=this.installationId
+    const token=this.token
+    if(!pending||!installationId||pending.installationId!==installationId||pending.target!==this.target)return
+    if(!this.health||this.health.installationId!==installationId)return
+    const originalPhase=pending.phase
+    const outcomeUnknown=originalPhase==="sending"&&pending.originalReply===null
+    const phase:PendingPhase=originalPhase==="reconciliation"||outcomeUnknown?"reconciliation":"checking"
+    const working:PendingSale={...pending,phase}
+    const prepared:CashierState={...this.state,pending:working}
+    if(!this.persist(prepared)){
+      this.blockInMemory(STORAGE_TRANSITION_MESSAGE)
+      return
+    }
+    this.state=prepared
+    this.emit()
+    try {
+      const sale=await this.api.getCheckout(token,working.checkoutId,op.signal)
+      if(!this.isCurrent(op.id)||this.installationId!==installationId||this.token!==token)return
+      if(sale){
+        if(!matchesPendingSale(working,sale)){
+          this.failRecoveryLocked(working,new CashierApiError({kind:"invalid-response",message:CHECKOUT_MISMATCH_MESSAGE}))
+          return
+        }
+        if(working.originalReply&&!receiptsEqual(working.originalReply,sale)){
+          this.failRecoveryLocked(working,new CashierApiError({
+            kind:"invalid-response",code:"RECEIPT_IDENTITY_MISMATCH",message:IDENTITY_MISMATCH_MESSAGE,
+          }))
+          return
+        }
+        if(phase==="reconciliation"){
+          const next:CashierState={
+            ...this.state,pending:{...working,phase:"reconciliation"},receipt:null,receiptBrandName:null,
+            failure:{kind:"http",code:"RECONCILIATION_REQUIRED",message:RECONCILIATION_FOUND_MESSAGE},
+          }
+          if(!this.persist(next)){
+            this.blockInMemory(STORAGE_TRANSITION_MESSAGE)
+            return
+          }
+          this.state=next
+          this.emit()
+          return
+        }
+        this.finishWithReceiptLocked(working,sale)
+        return
+      }
+      if(phase==="reconciliation"){
+        const prior=this.state.failure
+        const failure:CashierFailure=prior&&prior.code!=="CHECKOUT_NOT_FOUND"&&prior.code!=="RECEIPT_NOT_FOUND"
+          ?prior
+          :{kind:"http",status:404,code:"RECONCILIATION_REQUIRED",message:"No committed payment was found for this rejected or conflicted checkout. Do not collect cash again until a manager reconciles it."}
+        const next:CashierState={
+          ...this.state,pending:{...working,phase:"reconciliation"},receipt:null,receiptBrandName:null,failure,
+        }
+        if(!this.persist(next)){
+          this.blockInMemory(STORAGE_TRANSITION_MESSAGE)
+          return
+        }
+        this.state=next
+        this.emit()
+        return
+      }
+      const notFound:CashierFailure={
+        kind:"http",status:404,code:"CHECKOUT_NOT_FOUND",
+        message:"No committed payment was found yet. Retry this saved sale with its original key; do not start a new sale.",
+      }
+      const unresolved:CashierState={
+        ...this.state,pending:{...working,phase:"checking"},receipt:null,receiptBrandName:null,failure:notFound,
+      }
+      if(!this.persist(unresolved)){
+        this.blockInMemory(STORAGE_TRANSITION_MESSAGE)
+        return
+      }
+      this.state=unresolved
+      this.emit()
+    }catch(error){
+      if(!this.isCurrent(op.id)||this.installationId!==installationId||this.token!==token)return
+      this.failRecoveryLocked(working,error)
+    }
+  }
+
+  private failRecoveryLocked(pending:PendingSale,error:unknown):void {
+    const base=failureFromError(error)
+    if(base.kind==="auth")this.rejectToken()
+    const reconciliation=pending.phase==="reconciliation"||base.status===409
+      ||base.status===400||base.status===422||base.code==="RECEIPT_IDENTITY_MISMATCH"
+    const phase:PendingPhase=reconciliation?"reconciliation":"checking"
+    const failure:CashierFailure=base.kind==="auth"
+      ?{...base,message:`${base.message} Connect a current staff token, then check the saved payment.`}
+      :base
+    const next:CashierState={
+      version:3,target:this.target,installationId:pending.installationId,
+      pending:{...pending,phase},receipt:null,receiptBrandName:null,failure,
+    }
+    if(!this.persist(next)){
+      this.blockInMemory(STORAGE_TRANSITION_MESSAGE)
+      return
+    }
+    this.state=next
+    this.emit()
+  }
+
+  async retrySavedSale():Promise<void> {
+    if(this.blocked||this.busy||!this.tokenSet)return
+    const installationId=this.installationId
+    if(!installationId||!this.snapshot().canRetryCreation)return
+    const op=this.beginOperation()
+    this.busy=true
+    this.emit()
+    try {
+      await this.runLocked(op,installationId,async()=>{
+        const health=await this.fetchHealth(op.id,op.signal)
+        if(!health.ok){
+          if(this.installationId===installationId&&this.isCurrent(op.id)&&this.state.pending){
+            const failure=health.failure??{kind:"network",message:"The API is unavailable."}
+            this.failRecoveryLocked(this.state.pending,new CashierApiError({
+              ...failure,
+              message:"The API is unavailable. The saved payment remains unresolved; do not collect cash again.",
+            }))
+          }
+          return
+        }
+        this.loadScopedState(installationId,true)
+        if(!this.snapshot().canRetryCreation)return
+        const pending=this.state.pending
+        if(!pending)return
+        if(this.tokenStatus!=="verified"){
+          const verified=await this.verifyTokenLocked(op)
+          if(!verified){
+            this.recordTokenVerificationFailureOnPending()
+            return
+          }
+        }
+        this.loadScopedState(installationId,true)
+        const ready=this.state.pending
+        if(!ready||!this.snapshot().canRetryCreation||this.tokenStatus!=="verified"
+          ||!this.health||this.health.installationId!==installationId)return
+        const sending:PendingSale={...ready,phase:"sending",originalReply:null}
+        const next:CashierState={
+          version:3,target:this.target,installationId,pending:sending,receipt:null,receiptBrandName:null,failure:null,
+        }
+        if(!this.persist(next)){
+          this.state={...this.state,failure:{kind:"storage",message:"The till could not save the retry. It did not send another request."}}
+          this.emit()
+          return
+        }
+        this.state=next
+        this.emit()
+        await this.sendPendingLocked(op,sending)
+      })
+    }finally{
+      this.finishOperation(op)
+      this.busy=false
+      this.emit()
+    }
+  }
+
+  async retrySaveReceipt():Promise<void> {
+    if(this.blocked||this.busy)return
+    const installationId=this.installationId
+    const receipt=this.state.receipt
+    const intent=this.state.pending
+    const brand=this.state.receiptBrandName
+    if(!installationId||!receipt||!intent||!brand)return
+    const op=this.beginOperation()
+    this.busy=true
+    this.emit()
+    try {
+      await this.runLocked(op,installationId,async()=>{
+        const health=await this.fetchHealth(op.id,op.signal)
+        if(!health.ok){
+          if(this.isCurrent(op.id)&&this.state.receipt===receipt){
+            this.state={
+              ...this.state,
+              failure:{kind:"storage",code:"RECEIPT_STILL_UNSAVED",message:"The saved receipt is still only on this screen. Verify the API identity, then retry saving it or check the original payment."},
+            }
+            this.emit()
+          }
+          return
+        }
+        if(this.installationId!==installationId)return
+        this.loadScopedState(installationId,true)
+        if(this.blocked)return
+        if(this.state.receipt){
+          if(receiptsEqual(this.state.receipt,receipt))this.emit()
+          return
+        }
+        const diskPending=this.state.pending
+        if(!diskPending||!samePendingIdentity(diskPending,intent)){
+          this.state={
+            ...this.state,
+            failure:{kind:"storage",code:"INTENT_CHANGED",message:"The saved checkout on this till changed before the receipt could be stored. This screen's receipt was not saved; check the saved payment instead."},
+          }
+          this.emit()
+          return
+        }
+        if(!matchesPendingSale(diskPending,receipt)
+          ||(diskPending.originalReply&&!receiptsEqual(diskPending.originalReply,receipt))){
+          this.failRecoveryLocked(diskPending,new CashierApiError({
+            kind:"invalid-response",code:"RECEIPT_IDENTITY_MISMATCH",message:IDENTITY_MISMATCH_MESSAGE,
+          }))
+          return
+        }
+        const next:CashierState={
+          version:3,target:this.target,installationId,pending:null,receipt,
+          receiptBrandName:brand,failure:null,
+        }
+        if(this.persist(next)){
+          this.state=next
+        }else{
+          this.state={
+            ...next,pending:diskPending,
+            failure:{kind:"storage",message:STORAGE_RECEIPT_MESSAGE},
+          }
+        }
+        this.emit()
+      })
+    }finally{
+      this.finishOperation(op)
+      this.busy=false
+      this.emit()
+    }
+  }
+
+  async resetForNewSale():Promise<void> {
+    if(this.blocked||this.busy||this.state.pending)return
+    const installationId=this.installationId
+    if(!installationId)return
+    const op=this.beginOperation()
+    this.busy=true
+    this.emit()
+    try {
+      await this.runLocked(op,installationId,async()=>{
+        this.loadScopedState(installationId,true)
+        if(this.blocked||this.state.pending)return
+        const next=emptyCashierState(this.target,installationId)
+        if(!this.persist(next)){
+          this.state={...this.state,failure:{kind:"storage",message:"The till could not clear the receipt. No new sale was started."}}
+          this.emit()
+          return
+        }
+        this.state=next
+        this.emit()
+      })
+    }finally{
+      this.finishOperation(op)
+      this.busy=false
+      this.emit()
+    }
+  }
+}
