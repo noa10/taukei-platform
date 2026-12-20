@@ -8,6 +8,7 @@ ALTER ROLE taukei_app PASSWORD :'password';
 REVOKE TEMP ON DATABASE taukei FROM PUBLIC;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 \i /fixtures/migrations/0001_sales_authority.sql
+\i /fixtures/migrations/0002_idempotency_retirement.sql
 \i /fixtures/seeds/0001_synthetic.sql
 \i /fixtures/migrations/0003_auth_boundaries.sql
 SELECT admin_bind_installation(:'site', 'merchant-synthetic', 'outlet-synthetic', '127.0.0.1:' || :'api_port');

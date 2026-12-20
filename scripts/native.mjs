@@ -9,6 +9,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { authChecks } from "./auth-checks.mjs";
 import { smoke } from "./smoke.mjs";
+import { retryChecks } from "./retry-checks.mjs";
 import { token } from "./token.mjs";
 
 const host = "127.0.0.1";
@@ -579,35 +580,172 @@ function verifyWindowsTempTree(state) {
   scanWindowsTempTree(state);
 }
 
+async function stopVerifiedWindowsCluster(state,pgCtl,childEnv,{requireRunning=false}={}) {
+  verifyWindowsTempTree(state);
+  const pidFile = join(state.data,"postmaster.pid");
+  if (!existsSync(pidFile)) {
+    if (requireRunning) throw Error(`Missing verified postmaster.pid for restart: ${pidFile}`);
+    const matches = matchingPostmasters(state,childEnv);
+    if (matches.length) throw Error(`postmaster pid ${matches.map(match => match.pid).join(",")} has no verified postmaster.pid`);
+    assertRecordedPidNotRunning(state,childEnv,15_000," without verified postmaster.pid");
+    if (!(await listenerGone(state.port))) throw Error(`port ${state.port} still busy`);
+    return null;
+  }
+  if (!state.postmaster) throw Error(`postmaster.pid exists without recorded ownership: ${pidFile}`);
+  const identity = verifyRecordedPostmaster(state,childEnv);
+  console.log("verified live postmaster",`pid=${identity.pid}`,`creation=${identity.creationMs}`,`data=${identity.data}`,`port=${identity.port}`);
+  verifyWindowsTempTree(state);
+  verifyPidFileMatches(state,identity);
+  let stopError = null;
+  try {
+    stopWindowsCluster(state,pgCtl,childEnv);
+  } catch (error) {
+    stopError = error;
+  }
+  let shutdownError = null;
+  try {
+    await waitForClusterGone(state,identity,childEnv);
+  } catch (error) {
+    shutdownError = error;
+  }
+  if (stopError || shutdownError) {
+    throw Error([stopError?.message,shutdownError?.message].filter(Boolean).join("; "));
+  }
+  return identity;
+}
+
+function appChildExited(child) {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+function waitForAppChildExit(child,timeoutMs) {
+  return new Promise(resolve=>{
+    if (appChildExited(child)) return resolve(true);
+    let done = false;
+    let timer;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      child.off("exit",finish);
+      resolve(appChildExited(child));
+    };
+    child.once("exit",finish);
+    timer = setTimeout(finish,Math.max(1,timeoutMs));
+  });
+}
+
+async function stopOneAppChild(child,timeoutMs) {
+  const base = {child,pid:child.pid??null,site:child.tkSite??null,role:child.tkEntry??null};
+  const result = extra => ({...base,exitCode:child.exitCode,signalCode:child.signalCode,...extra});
+  if (!child.pid) return result({confirmed:true,reason:"never-spawned"});
+  if (appChildExited(child)) return result({confirmed:true,reason:"already-exited"});
+  child.tkExpectedExit = true;
+  const killErrors = [];
+  const sendKill = signal => {
+    try {
+      child.kill(signal);
+    } catch (error) {
+      killErrors.push(`${signal??"SIGTERM"}: ${error.message}`);
+    }
+  };
+  sendKill();
+  const graceMs = Math.max(1,Math.floor(timeoutMs*0.6));
+  if (await waitForAppChildExit(child,graceMs)) return result({confirmed:true});
+  if (!appChildExited(child)) {
+    sendKill("SIGKILL");
+    if (await waitForAppChildExit(child,Math.max(1,timeoutMs-graceMs))) return result({confirmed:true});
+  }
+  return result({confirmed:false,reason:"unconfirmed-exit",...(killErrors.length ? {killErrors} : {})});
+}
+
+async function stopAppChildren(processes,timeoutMs=5_000) {
+  const results = await Promise.all(processes.map(child=>stopOneAppChild(child,timeoutMs)));
+  return {
+    results,
+    confirmed: results.filter(item=>item.confirmed),
+    unresolved: results.filter(item=>!item.confirmed)
+  };
+}
+
+function releaseUnresolvedAppChild(child) {
+  let pipesClosed = 0;
+  for (const name of ["stdout","stderr"]) {
+    const stream = child[name];
+    if (!stream || stream.destroyed) continue;
+    try {
+      stream.destroy();
+      pipesClosed++;
+    } catch {}
+  }
+  let unrefCalled = false;
+  try {
+    if (typeof child.unref === "function") {
+      child.unref();
+      unrefCalled = true;
+    }
+  } catch {}
+  return {pipesClosed,unrefCalled};
+}
+
+async function appShutdownReleaseCheck() {
+  const child = spawn(process.execPath,["-e","process.stdout.write('ready\\n'); setInterval(()=>{},1000)"],{
+    stdio:["ignore","pipe","pipe"],
+    windowsHide:true
+  });
+  const realKill = child.kill.bind(child);
+  const realUnref = child.unref.bind(child);
+  let unrefCalls = 0;
+  child.tkEntry = "main";
+  child.tkSite = "selftest";
+  child.tkExpectedExit = false;
+  child.kill = () => true;
+  child.unref = () => {
+    unrefCalls++;
+    realUnref();
+  };
+  try {
+    const stopped = await stopOneAppChild(child,100);
+    assert.equal(stopped.confirmed,false);
+    assert.equal(stopped.exitCode,null);
+    assert.equal(stopped.signalCode,null);
+    assert.equal(appChildExited(child),false);
+    const released = releaseUnresolvedAppChild(child);
+    assert.equal(released.pipesClosed,2);
+    assert.equal(released.unrefCalled,true);
+    assert.equal(unrefCalls,1);
+    assert.equal(child.stdout.destroyed,true);
+    assert.equal(child.stderr.destroyed,true);
+    const result = {
+      confirmed:stopped.confirmed,
+      exitCode:stopped.exitCode,
+      signalCode:stopped.signalCode,
+      pipesClosed:released.pipesClosed,
+      unrefCalls
+    };
+    realKill("SIGKILL");
+    assert.equal(await waitForAppChildExit(child,3_000),true,"selftest child exit after cleanup");
+    return result;
+  } finally {
+    if (!appChildExited(child)) {
+      try {
+        realKill("SIGKILL");
+      } catch {}
+      await waitForAppChildExit(child,3_000).catch(()=>false);
+    }
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+  }
+}
+
 async function cleanupWindowsState(state,pgCtl,childEnv) {
   try {
     verifyWindowsTempTree(state);
     const pidFile = join(state.data,"postmaster.pid");
     if (existsSync(pidFile)) {
-      if (!state.postmaster) throw Error(`postmaster.pid exists without recorded ownership: ${pidFile}`);
-      const identity = verifyRecordedPostmaster(state,childEnv);
-      console.log("cleanup verified live postmaster",`pid=${identity.pid}`,`creation=${identity.creationMs}`,`data=${identity.data}`,`port=${identity.port}`);
-      verifyWindowsTempTree(state);
-      verifyPidFileMatches(state,identity);
-      let stopError = null;
-      try {
-        stopWindowsCluster(state,pgCtl,childEnv);
-      } catch (error) {
-        stopError = error;
-      }
-      let shutdownError = null;
-      try {
-        await waitForClusterGone(state,identity,childEnv);
-      } catch (error) {
-        shutdownError = error;
-      }
-      if (stopError || shutdownError) {
-        throw Error([stopError?.message,shutdownError?.message].filter(Boolean).join("; "));
-      }
+      await stopVerifiedWindowsCluster(state,pgCtl,childEnv);
     } else {
-      const matches = matchingPostmasters(state,childEnv);
-      if (matches.length) throw Error(`postmaster pid ${matches.map(match => match.pid).join(",")} has no verified postmaster.pid`);
-      assertRecordedPidNotRunning(state,childEnv,15_000," without verified postmaster.pid");
+      await stopVerifiedWindowsCluster(state,pgCtl,childEnv);
       const launchNeverStarted = state.launchOutcome === "spawn-error" && state.launchChildCreated === false;
       if (state.launchAttempted && state.launchOutcome !== "returned" && !launchNeverStarted) {
         throw Error(`launch outcome ${state.launchOutcome ?? "unknown"} without verified postmaster.pid`);
@@ -615,7 +753,6 @@ async function cleanupWindowsState(state,pgCtl,childEnv) {
       if (state.launchAttempted && state.launchOutcome === "returned" && !state.postmaster) {
         throw Error("launcher returned without verified postmaster");
       }
-      if (!(await listenerGone(state.port))) throw Error(`port ${state.port} still busy`);
     }
     verifyWindowsTempTree(state);
     await verifyClusterBeforeDelete(state,childEnv);
@@ -669,34 +806,95 @@ function startSite(site,port,apiPort) {
     ALTER ROLE taukei_app PASSWORD '${app}';
     REVOKE TEMP ON DATABASE taukei FROM PUBLIC;
     REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-    \\i db/migrations/0001_sales_authority.sql`);
+    \\i db/migrations/0001_sales_authority.sql
+    \\i db/migrations/0002_idempotency_retirement.sql`);
   const target = query(`SELECT current_database(),current_user,inet_server_port(),rolsuper,rolcreatedb,rolcreaterole,
     has_table_privilege('payments','INSERT,UPDATE,DELETE') FROM pg_roles WHERE rolname=current_user`,"taukei_app");
   assert.equal(target,`taukei|taukei_app|${port}|f|f|f|f`);
   if (process.platform === "win32") console.log(site,"phase pre-seed database/role verification",target,`${Date.now() - verified}ms`);
   else console.log(site,"pre-seed target",target);
   query("\\i db/seeds/0001_synthetic.sql");
-  if (existsSync(join("db","migrations","0002_idempotency_retirement.sql"))) {
-    query("\\i db/migrations/0002_idempotency_retirement.sql");
-  }
   query(`\\i db/migrations/0003_auth_boundaries.sql
     SELECT admin_bind_installation('${site}', 'merchant-synthetic', 'outlet-synthetic', '${host}:${apiPort}');`);
   state.query = query;
-  for (const entry of ["main","worker"]) {
-    const child = spawn(process.execPath,[`apps/api/dist/${entry}.js`],{
-      stdio:["ignore","pipe","inherit"],env:{...env,NODE_ENV:"development",
-        PORT:String(apiPort),API_HOST:host,INSTALLATION_ID:site,BRAND_NAME:`Synthetic ${site}`,
-        DATABASE_URL:`postgres://taukei_app:${app}@${host}:${port}/taukei`,
-        WORKER_ID:`worker-${site}`,WORKER_HEARTBEAT:heartbeat,AUTH_JWT_SECRET:entry==="main"?jwt:"",
-        API_ALLOWED_HOSTS:entry==="main"?`${host}:${apiPort}`:""}
-    });
-    children.push(child);
-    child.stdout.on("data",chunk=>{
-      if (entry==="worker") state.events = (state.events+chunk).slice(-65536);
-    });
-    child.once("exit",()=>stop.abort());
-    child.once("error",()=>stop.abort());
-  }
+  state.processes = [];
+  const launch = () => {
+    rmSync(heartbeat,{force:true});
+    state.processes = [];
+    for (const entry of ["main","worker"]) {
+      const child = spawn(process.execPath,[`apps/api/dist/${entry}.js`],{
+        stdio:["ignore","pipe","inherit"],env:{...env,NODE_ENV:"development",
+          PORT:String(apiPort),API_HOST:host,INSTALLATION_ID:site,BRAND_NAME:`Synthetic ${site}`,
+          DATABASE_URL:`postgres://taukei_app:${app}@${host}:${port}/taukei`,
+          WORKER_ID:`worker-${site}`,WORKER_HEARTBEAT:heartbeat,AUTH_JWT_SECRET:entry==="main"?jwt:"",API_ALLOWED_HOSTS:entry==="main"?`${host}:${apiPort}`:""}
+      });
+      child.tkEntry = entry;
+      child.tkSite = site;
+      child.tkExpectedExit = false;
+      state.processes.push(child);
+      children.push(child);
+      child.stdout.on("data",chunk=>{
+        if (entry==="worker") state.events = (state.events+chunk).slice(-65536);
+      });
+      const unexpectedFailure = error => {
+        if (!child.tkExpectedExit && !stop.signal.aborted) {
+          console.error(`Native app ${site}/${entry} stream or process error`,
+            error?.message ?? String(error));
+          stop.abort(error instanceof Error ? error : new Error(String(error)));
+        }
+      };
+      child.once("exit",() => unexpectedFailure(new Error(`Native app ${site}/${entry} exited unexpectedly`)));
+      child.once("error",unexpectedFailure);
+      child.stdout.on("error",unexpectedFailure);
+      child.stderr?.on("error",unexpectedFailure);
+    }
+  };
+  launch();
+  state.restart = async () => {
+    const snapshot = list => list.map(child=>({role:child.tkEntry,pid:child.pid}));
+    const postgresPid = () => Number(readFileSync(join(state.data,"postmaster.pid"),"utf8").split(/\r?\n/,1)[0]);
+    const before = snapshot(state.processes);
+    const windows = process.platform === "win32";
+    const verifiedPostmaster = () => windows ? verifyRecordedPostmaster(state,env) : null;
+    const beforePostgres = verifiedPostmaster();
+    if (windows) assert.ok(beforePostgres,`${site} verified PostgreSQL ownership before restart`);
+    const beforePostgresPid = postgresPid();
+    const appShutdown = await stopAppChildren(state.processes.splice(0));
+    if (appShutdown.unresolved.length) {
+      state.processes.push(...appShutdown.unresolved.map(item=>item.child));
+      const detail = appShutdown.unresolved.map(item=>`${item.role} pid ${item.pid}`).join(",");
+      throw Error(`${site} app shutdown unresolved (${detail}); retaining fixture without PostgreSQL shutdown`);
+    }
+    if (windows) {
+      await stopVerifiedWindowsCluster(state,tool("pg_ctl"),env,{requireRunning:true});
+      verifyWindowsTempTree(state);
+      state.postmaster = null;
+      state.pid = null;
+      state.launchAttempted = false;
+      state.launchChildCreated = null;
+      state.launchOutcome = null;
+    } else {
+      state.ctl("stop");
+    }
+    state.ctl("start");
+    const afterPostgres = verifiedPostmaster();
+    if (windows) assert.ok(afterPostgres,`${site} newly verified PostgreSQL ownership after restart`);
+    const afterPostgresPid = afterPostgres ? afterPostgres.pid : postgresPid();
+    assert.notEqual(afterPostgresPid,beforePostgresPid,`${site} PostgreSQL restarted on the same data directory`);
+    if (windows) assert.notEqual(afterPostgres.creationMs,beforePostgres.creationMs,`${site} PostgreSQL process creation changed on restart`);
+    launch();
+    await ready(site);
+    const info = {
+      before,
+      after: snapshot(state.processes),
+      postgresBeforePid: beforePostgresPid,
+      postgresAfterPid: afterPostgresPid,
+      dataDirectory: realpathSync(state.data),
+      restartedAt: new Date().toISOString()
+    };
+    console.log(site,"restarted API, worker and PostgreSQL on retained data",JSON.stringify(info));
+    return info;
+  };
 }
 
 async function ready(site) {
@@ -714,21 +912,27 @@ async function ready(site) {
 }
 
 try {
+  const appShutdownCheck = await appShutdownReleaseCheck();
+  console.log("Native unresolved-app release check",JSON.stringify(appShutdownCheck));
   startSite("a",55431,3101);
   startSite("b",55432,3102);
   await Promise.all(["a","b"].map(ready));
-  await smoke((site,input)=>sites[site].query(input),{a:sites.a.token,b:sites.b.token},{
-    jwtKeys:{a:sites.a.jwt,b:sites.b.jwt},
-    readWorkerLogs:site=>{
-      const log = sites[site].events;
-      return log.slice(0,log.lastIndexOf("\n")+1);
-    }
-  });
-  await authChecks((site,input)=>sites[site].query(input),{a:sites.a.token,b:sites.b.token},{
-    jwtKeys:{a:sites.a.jwt,b:sites.b.jwt},
-  });
+  const sql = (site,input)=>sites[site].query(input);
+  const tokens = {a:sites.a.token,b:sites.b.token};
+  const readWorkerLogs = site=>{
+    const log = sites[site].events;
+    return log.slice(0,log.lastIndexOf("\n")+1);
+  };
+  await smoke(sql,tokens,{jwtKeys:{a:sites.a.jwt,b:sites.b.jwt},readWorkerLogs});
+  await retryChecks(sql,tokens,{restartSite:site=>sites[site].restart(),readWorkerLogs});
+  await authChecks(sql,tokens,{jwtKeys:{a:sites.a.jwt,b:sites.b.jwt}});
   await Promise.all(["a","b"].map(ready));
-  console.log("Native A/B passed including job isolation, post-commit loss, SQL reconciliation and auth/role boundaries");
+  if (stop.signal.aborted) {
+    throw stop.signal.reason instanceof Error
+      ? stop.signal.reason
+      : new Error("Native child or stream failure aborted the run");
+  }
+  console.log("Native A/B passed including TK-005 retries, restarts, retirement, SQL reconciliation and auth boundaries");
   if (command==="up") {
     for (const state of Object.values(sites)) {
       writeFileSync(join(state.root,"cashier.token"),state.token,{flag:"wx",mode:0o600});
@@ -738,13 +942,36 @@ try {
     if (!interrupted) throw Error("Native child exited");
   }
 } finally {
-  await Promise.all(children.map(async child=>{
-    if (!child.pid || child.exitCode!==null || child.signalCode!==null) return;
-    const closed = once(child,"close");
-    child.kill();
-    await closed;
-  }));
+  let appShutdown;
+  try {
+    appShutdown = await stopAppChildren(children);
+  } catch (error) {
+    appShutdown = {
+      results: [],
+      confirmed: [],
+      unresolved: children.map(child=>({
+        child,pid:child.pid??null,site:child.tkSite??null,role:child.tkEntry??null,
+        confirmed:false,reason:error.message
+      }))
+    };
+  }
+  const unresolvedUnknown = appShutdown.unresolved.some(item=>!item.site);
+  const unresolvedSites = new Set(appShutdown.unresolved.map(item=>item.site).filter(Boolean));
+  if (appShutdown.unresolved.length) {
+    process.exitCode = 1;
+    const unresolvedReleased = appShutdown.unresolved.map(({child,...item})=>({
+      ...item,
+      release:releaseUnresolvedAppChild(child)
+    }));
+    console.error("Native app shutdown unresolved; retaining affected fixtures",
+      JSON.stringify(unresolvedReleased));
+  }
   for (const state of Object.values(sites)) {
+    if (unresolvedUnknown || unresolvedSites.has(state.site)) {
+      process.exitCode = 1;
+      console.error("Retained fixture after unresolved app shutdown",state.root);
+      continue;
+    }
     try {
       if (process.platform === "win32") {
         await cleanupWindowsState(state,tool("pg_ctl"),env);
