@@ -6,6 +6,16 @@ import {
   approvedProxyTarget,
   validateProxyEnvironment,
 } from "../vite.config"
+import viteConfig from "../vite.config"
+
+type ResolvedConfig={
+  server?:{proxy?:Record<string,{target?:string}>}
+  preview?:{proxy?:Record<string,{target?:string}>}
+}
+
+function resolveConfig(env:{command:"build"|"serve";mode:string}):ResolvedConfig {
+  return (viteConfig as unknown as (input:{command:"build"|"serve";mode:string})=>ResolvedConfig)(env)
+}
 
 describe("synthetic API target policy",()=>{
   it("allows only the explicit site A and site B synthetic targets",()=>{
@@ -47,6 +57,57 @@ describe("synthetic API target policy",()=>{
     expect(()=>validateProxyEnvironment("http://127.0.0.1:3102","a")).toThrow(/only approved for installation "b"/)
     expect(()=>validateProxyEnvironment("http://127.0.0.1:3103","a")).toThrow(/unapproved/)
   })
+
+  it("redacts rejected URLs and credentials from configuration errors",()=>{
+    const cases=[
+      "http://user:topsecret@example.invalid/api?token=also-secret",
+      "https://private-host.invalid:3101/secret-path?key=hidden-value",
+      "not a url secret-token",
+    ]
+    for(const rejected of cases){
+      let message=""
+      try {
+        approvedProxyTarget(rejected)
+      }catch(error){
+        message=error instanceof Error?error.message:String(error)
+      }
+      expect(message.length).toBeGreaterThan(0)
+      for(const secret of ["topsecret","also-secret","private-host.invalid","secret-path","hidden-value","secret-token"]){
+        expect(message).not.toContain(secret)
+      }
+    }
+  })
+
+  it("validates every serving command including test mode and installs no proxy for builds",()=>{
+    const savedTarget=process.env.TAUKEI_API_TARGET
+    const savedInstallation=process.env.VITE_TAUKEI_INSTALLATION_ID
+    const restore=()=>{
+      if(savedTarget===undefined)delete process.env.TAUKEI_API_TARGET
+      else process.env.TAUKEI_API_TARGET=savedTarget
+      if(savedInstallation===undefined)delete process.env.VITE_TAUKEI_INSTALLATION_ID
+      else process.env.VITE_TAUKEI_INSTALLATION_ID=savedInstallation
+    }
+    try {
+      delete process.env.TAUKEI_API_TARGET
+      delete process.env.VITE_TAUKEI_INSTALLATION_ID
+      expect(()=>resolveConfig({command:"serve",mode:"test"})).toThrow(/TAUKEI_API_TARGET is required/)
+      process.env.TAUKEI_API_TARGET="http://127.0.0.1:3102"
+      process.env.VITE_TAUKEI_INSTALLATION_ID="a"
+      expect(()=>resolveConfig({command:"serve",mode:"test"})).toThrow(/only approved for installation "b"/)
+      process.env.VITE_TAUKEI_INSTALLATION_ID="b"
+      const served=resolveConfig({command:"serve",mode:"test"})
+      expect(served.server?.proxy?.["/api"]?.target).toBe("http://127.0.0.1:3102")
+      expect(served.preview?.proxy?.["/api"]?.target).toBe("http://127.0.0.1:3102")
+
+      delete process.env.TAUKEI_API_TARGET
+      delete process.env.VITE_TAUKEI_INSTALLATION_ID
+      const built=resolveConfig({command:"build",mode:"production"})
+      expect(built.server).toBeUndefined()
+      expect(built.preview).toBeUndefined()
+    }finally{
+      restore()
+    }
+  })
 })
 
 describe("cashier HTML before JavaScript binds",()=>{
@@ -57,5 +118,18 @@ describe("cashier HTML before JavaScript binds",()=>{
     expect(form?.[0]).toMatch(/\bhidden\b/)
     expect(form?.[0]).toMatch(/\binert\b/)
     expect(form?.[0]).toContain('aria-hidden="true"')
+  })
+
+  it("disables Pay and makes the cash form inert until JavaScript binds",()=>{
+    const html=readFileSync(new URL("../index.html",import.meta.url),"utf8")
+    const form=html.match(/<form\b[^>]*\bid="cash-form"[^>]*>/)
+    expect(form).not.toBeNull()
+    expect(form?.[0]).toMatch(/\binert\b/)
+    expect(form?.[0]).toContain('aria-hidden="true"')
+    const pay=html.match(/<button\b[^>]*\bid="pay-btn"[^>]*>/)
+    expect(pay).not.toBeNull()
+    expect(pay?.[0]).toMatch(/\bdisabled\b/)
+    const stamp=html.match(/<[a-z]+\b[^>]*\bid="state-stamp"[^>]*>/)
+    expect(stamp?.[0]).toContain('data-tone="pending"')
   })
 })

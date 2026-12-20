@@ -22,6 +22,7 @@ const LOCK_FAILURE_MESSAGE="The till could not open its shared browser lock. Pay
 const CHECKOUT_MISMATCH_MESSAGE="The API returned a receipt that does not match this saved checkout. It was not applied; check the saved payment before collecting cash."
 const IDENTITY_MISMATCH_MESSAGE="The API's payment reply did not match its authenticated original-checkout lookup. Neither receipt was applied; do not collect cash again until this is reconciled."
 const SAVED_REPLY_NOT_FOUND_MESSAGE="A payment reply was saved, but the authenticated original-checkout lookup found no record. The saved reply is preserved, but it cannot be applied automatically. Do not collect cash again; a manager must reconcile this payment."
+const UNSAVED_RECEIPT_NOT_FOUND_MESSAGE="A receipt is visible on this till, but the authenticated original-checkout lookup found no payment record. Keep the receipt visible; do not collect cash again until a manager reconciles it."
 const RECONCILIATION_FOUND_MESSAGE="A payment record was found for this checkout, but this saved sale previously conflicted or was rejected. Its receipt cannot be applied automatically. Do not collect cash again; a manager must reconcile the original sale."
 const STORAGE_TRANSITION_MESSAGE="The till could not save a safe payment state. Keep this screen open, do not collect cash again, and ask a manager to reconcile the saved checkout."
 const PROBE_PREFIX="auth-probe-"
@@ -118,13 +119,7 @@ export class CashierController {
       health:this.health,
       healthError:this.healthError,
       blocked:this.blocked,
-      canRetryCreation:Boolean(
-        pending
-        &&pending.phase==="checking"
-        &&this.state.failure?.code==="CHECKOUT_NOT_FOUND"
-        &&!this.state.receipt
-        &&!this.blocked,
-      ),
+      canRetryCreation:this.retryCreationAllowed(),
       receiptUnsaved:Boolean(this.state.receipt&&pending),
       sessionError:this.sessionError,
       coordinationError:this.lockError,
@@ -173,11 +168,28 @@ export class CashierController {
 
   private blockInMemory(message:string):void {
     this.blocked=true
-    this.state={
-      ...emptyCashierState(this.target,this.installationId??""),
-      failure:{kind:"storage",message},
-    }
+    this.state=this.state.receipt
+      ?{...this.state,failure:{kind:"storage",message}}
+      :{
+        ...emptyCashierState(this.target,this.installationId??""),
+        failure:{kind:"storage",message},
+      }
     this.emit()
+  }
+
+  private retryCreationAllowed():boolean {
+    const pending=this.state.pending
+    const failure=this.state.failure
+    return Boolean(
+      pending
+      &&pending.phase==="checking"
+      &&pending.originalReply===null
+      &&failure?.kind==="http"
+      &&failure.status===404
+      &&failure.code==="CHECKOUT_NOT_FOUND"
+      &&!this.state.receipt
+      &&!this.blocked,
+    )
   }
 
   private pendingStateForDisk(pending:PendingSale,failure:CashierFailure|null):CashierState {
@@ -787,7 +799,7 @@ export class CashierController {
   }
 
   private finishWithReceiptLocked(pending:PendingSale,sale:SaleResponse):void {
-    if(pending.phase==="reconciliation"){
+    if(pending.phase==="reconciliation"||(pending.phase==="sending"&&pending.originalReply===null)){
       this.emit()
       return
     }
@@ -947,6 +959,12 @@ export class CashierController {
         this.emit()
         return
       }
+      if(existingReceipt){
+        this.failRecoveryLocked(working,new CashierApiError({
+          kind:"invalid-response",code:"RECONCILIATION_REQUIRED",message:UNSAVED_RECEIPT_NOT_FOUND_MESSAGE,
+        }))
+        return
+      }
       if(working.originalReply){
         this.failRecoveryLocked(working,new CashierApiError({
           kind:"invalid-response",code:"RECONCILIATION_REQUIRED",message:SAVED_REPLY_NOT_FOUND_MESSAGE,
@@ -990,7 +1008,7 @@ export class CashierController {
   async retrySavedSale():Promise<void> {
     if(this.blocked||this.busy||!this.tokenSet)return
     const installationId=this.installationId
-    if(!installationId||!this.snapshot().canRetryCreation)return
+    if(!installationId||!this.retryCreationAllowed())return
     const op=this.beginOperation()
     this.busy=true
     this.emit()
@@ -1008,7 +1026,7 @@ export class CashierController {
           return
         }
         this.loadScopedState(installationId,true)
-        if(!this.snapshot().canRetryCreation)return
+        if(!this.retryCreationAllowed())return
         const pending=this.state.pending
         if(!pending)return
         if(this.tokenStatus!=="verified"){
@@ -1020,9 +1038,10 @@ export class CashierController {
         }
         this.loadScopedState(installationId,true)
         const ready=this.state.pending
-        if(!ready||!this.snapshot().canRetryCreation||this.tokenStatus!=="verified"
+        if(!ready||!this.retryCreationAllowed()||this.tokenStatus!=="verified"
+          ||ready.originalReply!==null||this.state.receipt
           ||!this.health||this.health.installationId!==installationId)return
-        const sending:PendingSale={...ready,phase:"sending",originalReply:null}
+        const sending:PendingSale={...ready,phase:"sending"}
         const next=this.pendingStateForDisk(sending,null)
         if(!this.commitPendingState(next)){
           this.state={...this.state,failure:{kind:"storage",message:"The till could not save the retry. It did not send another request."}}
@@ -1080,6 +1099,12 @@ export class CashierController {
         }
         if(diskPending.phase==="reconciliation"){
           this.finishWithReceiptLocked(diskPending,receipt)
+          return
+        }
+        if(diskPending.phase==="sending"&&diskPending.originalReply===null){
+          this.failRecoveryLocked(diskPending,new CashierApiError({
+            kind:"invalid-response",code:"RECONCILIATION_REQUIRED",message:SAVED_REPLY_NOT_FOUND_MESSAGE,
+          }))
           return
         }
         if(!matchesPendingSale(diskPending,receipt)

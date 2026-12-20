@@ -262,16 +262,21 @@ function renderReceipt(snapshot:CashierSnapshot):void {
   receiptChange.textContent=formatSen(receipt.changeSen)
   receiptId.textContent=receipt.receiptId
   receiptSaleId.textContent=receipt.saleId
-  newSaleBtn.disabled=snapshot.busy||unsaved
-  newSaleBtn.title=unsaved?"This receipt could not be stored yet. Recover it before starting another sale.":""
+  const locked=snapshot.blocked
+  newSaleBtn.disabled=snapshot.busy||unsaved||locked
+  newSaleBtn.title=locked
+    ?"The till is locked. Do not collect cash until a manager reconciles this payment."
+    :unsaved?"This receipt could not be stored yet. Recover it before starting another sale.":""
   receiptRecoveryActions.hidden=!unsaved
-  const held=snapshot.state.pending?.phase==="reconciliation"
-  receiptRecoveryCopy.textContent=held
-    ?"This receipt is still only on this screen, and the saved checkout is on reconciliation hold. Keep it visible; retrying save cannot clear the hold. A manager must reconcile the original sale."
-    :"Paid, but this receipt is not saved yet. Keep this screen open and retry, or check the original payment."
+  const held=snapshot.state.pending?.phase==="reconciliation"||locked
+  receiptRecoveryCopy.textContent=locked
+    ?"This receipt is visible on this screen, but the till could not save its recovery state and is locked. Keep it visible; do not collect cash again. A manager must reconcile it."
+    :held
+      ?"This receipt is still only on this screen, and the saved checkout is on reconciliation hold. Keep it visible; retrying save cannot clear the hold. A manager must reconcile the original sale."
+      :"Paid, but this receipt is not saved yet. Keep this screen open and retry, or check the original payment."
   retrySaveReceiptBtn.disabled=snapshot.busy||held
   retrySaveReceiptBtn.title=held?"Reconciliation hold must be resolved by a manager. Saving the receipt cannot clear it.":""
-  const canCheck=snapshot.apiReady&&snapshot.tokenStatus==="verified"&&!snapshot.coordinationError
+  const canCheck=!locked&&snapshot.apiReady&&snapshot.tokenStatus==="verified"&&!snapshot.coordinationError
   checkOriginalBtn.disabled=snapshot.busy||!canCheck
 }
 
@@ -293,7 +298,7 @@ function render(snapshot:CashierSnapshot):void {
   const {pending,receipt,failure}=snapshot.state
   const {blocked}=snapshot
   const canOperate=snapshot.apiReady&&snapshot.tokenStatus==="verified"&&!snapshot.coordinationError
-  const view=blocked?"blocked":receipt?"receipt":pending?(pending.phase==="reconciliation"?"review":"pending"):"ready"
+  const view=receipt?"receipt":blocked?"blocked":pending?(pending.phase==="reconciliation"?"review":"pending"):"ready"
   renderConnection(snapshot.health,snapshot.healthError)
   renderSession(snapshot)
 
@@ -308,8 +313,8 @@ function render(snapshot:CashierSnapshot):void {
     stateStamp.dataset.tone="error"
     stateStampLabel.textContent="Till locked"
   }else if(view==="receipt"){
-    stateStamp.dataset.tone="paid"
-    stateStampLabel.textContent="Paid"
+    stateStamp.dataset.tone=blocked?"error":"paid"
+    stateStampLabel.textContent=blocked?"Paid · till locked":"Paid"
     renderReceipt(snapshot)
   }else if(view==="pending"||view==="review"){
     if(view==="review"){
@@ -438,3 +443,5 @@ newSaleBtn.addEventListener("click",async()=>{
 sessionForm.removeAttribute("hidden")
 sessionForm.removeAttribute("inert")
 sessionForm.removeAttribute("aria-hidden")
+cashForm.removeAttribute("inert")
+cashForm.removeAttribute("aria-hidden")

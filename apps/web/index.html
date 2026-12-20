@@ -78,9 +78,9 @@
               <p class="eyebrow">Checkout</p>
               <h2 id="checkout-title">Cash desk</h2>
             </div>
-            <div id="state-stamp" class="state-stamp" data-tone="ready" role="status" aria-live="polite">
+            <div id="state-stamp" class="state-stamp" data-tone="pending" role="status" aria-live="polite">
               <span class="stamp-dot" aria-hidden="true"></span>
-              <span id="state-stamp-label">Ready to charge</span>
+              <span id="state-stamp-label">Starting till…</span>
             </div>
           </div>
 
@@ -118,7 +118,7 @@
               <h3 id="cash-heading" class="stage-heading" tabindex="-1">Take cash</h3>
               <p id="pay-hint" class="stage-copy-text">Enter the cash received. Change is worked out before the sale is committed.</p>
             </div>
-            <form id="cash-form" class="cash-form" novalidate>
+            <form id="cash-form" class="cash-form" novalidate inert aria-hidden="true">
               <label for="cash-input" class="cash-label">Cash received</label>
               <div class="cash-entry">
                 <span class="cash-currency" aria-hidden="true">RM</span>
@@ -129,7 +129,7 @@
                 <button id="use-twenty-btn" class="chip-btn" type="button">RM20 note</button>
               </div>
               <p id="validation-error" class="input-error" role="alert" hidden></p>
-              <button id="pay-btn" class="button button-primary" type="submit">
+              <button id="pay-btn" class="button button-primary" type="submit" disabled>
                 <span id="pay-btn-label">Charge RM15.00</span>
                 <span class="button-arrow" aria-hidden="true">→</span>
               </button>

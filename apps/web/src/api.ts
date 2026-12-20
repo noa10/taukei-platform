@@ -143,7 +143,7 @@ export function createCashierApi(options:ApiClientOptions={}):CashierApi {
       return request(`/api/v1/checkouts/${encodeURIComponent(checkoutId)}`,{method:"GET"},staffToken,signal,async response=>{
         if(response.status===200)return readSale(response)
         const failure=await readFailure(response)
-        if(response.status===404&&failure.code==="CHECKOUT_NOT_FOUND")return null
+        if(failure.kind==="http"&&failure.status===404&&failure.code==="CHECKOUT_NOT_FOUND")return null
         throw new CashierApiError(failure)
       })
     },

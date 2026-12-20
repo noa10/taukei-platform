@@ -74,6 +74,30 @@ describe("cashier API",()=>{
     await expect(wrongApi.getCheckout("staff-token","checkout-1")).rejects.toMatchObject({
       failure:{kind:"http",status:404},
     })
+
+    const wrongCode=(async()=>jsonResponse({
+      code:"CHECKOUT_ALREADY_PAID",
+      message:"Not a missing-checkout response",
+      statusCode:404,
+    },404)) as typeof fetch
+    const wrongCodeApi=createCashierApi({baseUrl:"http://till.local",fetchImpl:wrongCode})
+    await expect(wrongCodeApi.getCheckout("staff-token","checkout-1")).rejects.toMatchObject({
+      failure:{kind:"http",status:404,code:"CHECKOUT_ALREADY_PAID"},
+    })
+  })
+
+  it("does not treat a non-404 response with CHECKOUT_NOT_FOUND as a missing checkout",async()=>{
+    for(const status of [401,409,500]){
+      const fetchImpl=(async()=>jsonResponse({
+        code:"CHECKOUT_NOT_FOUND",
+        message:"Wrong status for a missing-checkout result",
+        statusCode:status,
+      },status)) as typeof fetch
+      const api=createCashierApi({baseUrl:"http://till.local",fetchImpl})
+      await expect(api.getCheckout("staff-token","checkout-1")).rejects.toMatchObject({
+        failure:{kind:status===401?"auth":"http",status,code:"CHECKOUT_NOT_FOUND"},
+      })
+    }
   })
 
   it("preserves API conflict details for reconciliation",async()=>{

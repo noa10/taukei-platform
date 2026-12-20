@@ -11,18 +11,18 @@ export function approvedProxyTarget(raw:string|undefined):string {
   try {
     parsed=new URL(raw)
   }catch{
-    throw new Error(`TAUKEI_API_TARGET "${raw}" is not a valid URL. Use an approved synthetic target: http://127.0.0.1:3101 or http://127.0.0.1:3102.`)
+    throw new Error("TAUKEI_API_TARGET is not a valid URL. Use an approved synthetic target: http://127.0.0.1:3101 or http://127.0.0.1:3102.")
   }
   if(parsed.protocol!=="http:"||parsed.username||parsed.password||parsed.pathname!=="/"||parsed.search||parsed.hash)
-    throw new Error(`Refusing API target "${raw}". Use an origin-only approved synthetic target: http://127.0.0.1:3101 or http://127.0.0.1:3102.`)
+    throw new Error("Refusing API target. Use an origin-only approved synthetic target: http://127.0.0.1:3101 or http://127.0.0.1:3102.")
   if(!Object.hasOwn(APPROVED_SYNTHETIC_TARGETS,parsed.origin))
-    throw new Error(`Refusing unapproved API target "${raw}". Use http://127.0.0.1:3101 for site a or http://127.0.0.1:3102 for site b.`)
+    throw new Error("Refusing unapproved API target. Use http://127.0.0.1:3101 for site a or http://127.0.0.1:3102 for site b.")
   return parsed.origin
 }
 
 export function approvedInstallationForTarget(target:string):string {
   const installation=APPROVED_SYNTHETIC_TARGETS[target]
-  if(!installation)throw new Error(`No approved synthetic installation is mapped to API target "${target}".`)
+  if(!installation)throw new Error("No approved synthetic installation is mapped to that API target.")
   return installation
 }
 
@@ -34,19 +34,18 @@ export function validateProxyEnvironment(
   if(!installation)throw new Error("VITE_TAUKEI_INSTALLATION_ID is required. Set it to the installation approved for the chosen synthetic target.")
   const expected=approvedInstallationForTarget(target)
   if(installation!==expected)
-    throw new Error(`Refusing installation "${installation}" for target ${target}. That synthetic target is only approved for installation "${expected}".`)
+    throw new Error(`Refusing installation for target ${target}. That synthetic target is only approved for installation "${expected}".`)
   return {target,installation}
 }
 
-export default defineConfig(({command,mode})=>{
-  const validateProxy=command!=="build"&&mode!=="test"
-  const target=validateProxy
-    ?validateProxyEnvironment(process.env.TAUKEI_API_TARGET,process.env.VITE_TAUKEI_INSTALLATION_ID).target
-    :"http://127.0.0.1:3101"
+export default defineConfig(({command})=>{
+  const build={build:{target:"es2022"}}
+  if(command==="build")return build
+  const target=validateProxyEnvironment(process.env.TAUKEI_API_TARGET,process.env.VITE_TAUKEI_INSTALLATION_ID).target
   const proxy={"/api":{target,changeOrigin:false}}
   return {
     server:{host:"127.0.0.1",port:5173,proxy},
     preview:{host:"127.0.0.1",port:4173,proxy},
-    build:{target:"es2022"},
+    ...build,
   }
 })

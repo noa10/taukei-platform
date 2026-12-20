@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --config vitest.config.ts",
     "e2e": "node tests/browser-recovery.mjs",
     "e2e:concurrency": "node tests/browser-concurrency.mjs",
     "e2e:installation": "node tests/browser-installation-switch.mjs"

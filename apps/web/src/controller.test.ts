@@ -8,7 +8,7 @@ import {
 } from "./store"
 import {
   LEGACY_STORAGE_KEY,STATE_KEY_PREFIX,TOKEN_KEY_PREFIX,endpointPinStorageKey,
-  type CashierState,type CreateSaleRequest,type HealthInfo,type KeyValueStore,
+  type CashierFailure,type CashierState,type CreateSaleRequest,type HealthInfo,type KeyValueStore,
   type PendingSale,type SaleResponse,
 } from "./types"
 
@@ -899,6 +899,152 @@ describe("durable failure handling and payment form",()=>{
     await reset
     expect(controller.snapshot().state.receipt).toEqual(newer)
     expect(savedState(storage)?.receipt).toEqual(newer)
+  })
+
+  it("keeps an unsaved receipt visible and non-actionable when a recovery write fails",async()=>{
+    const api=new FakeApi()
+    const storage=memoryStorage()
+    let failMode:"receipt"|"all"|null="receipt"
+    const failingStorage:KeyValueStore={
+      getItem:key=>storage.getItem(key),
+      setItem:(key,value)=>{
+        if(failMode!==null&&key.startsWith(STATE_KEY_PREFIX)){
+          if(failMode==="all")throw new Error("quota")
+          const parsed=JSON.parse(value) as CashierState
+          if(parsed.receipt!==null&&parsed.pending===null)throw new Error("quota")
+        }
+        storage.setItem(key,value)
+      },
+      removeItem:key=>storage.removeItem(key),
+      get length(){return storage.length},
+      key:index=>storage.key?.(index)??null,
+    }
+    const controller=controllerFor(api,failingStorage)
+    await controller.connect("staff-token")
+    await controller.submitCash("20.00")
+    expect(controller.snapshot().receiptUnsaved).toBe(true)
+
+    failMode="all"
+    await controller.recoverPending()
+    const snapshot=controller.snapshot()
+    expect(snapshot.blocked).toBe(true)
+    expect(snapshot.state.receipt).toEqual(sale)
+    expect(snapshot.state.receiptBrandName).toBe("Warung Alpha")
+    expect(snapshot.state.pending).not.toBeNull()
+    expect(snapshot.receiptUnsaved).toBe(true)
+    expect(snapshot.state.failure?.kind).toBe("storage")
+    expect(snapshot.state.failure?.message).toContain("safe payment state")
+    expect(snapshot.canRetryCreation).toBe(false)
+
+    await controller.retrySaveReceipt()
+    await controller.resetForNewSale()
+    await controller.recoverPending()
+    expect(controller.snapshot().state.receipt).toEqual(sale)
+    expect(controller.snapshot().blocked).toBe(true)
+    expect(api.createCalls).toHaveLength(1)
+    expect(savedState(storage)?.receipt).toBeNull()
+  })
+
+  it("holds a visible unsaved receipt when its lookup is missing, even with no saved reply",async()=>{
+    const api=new FakeApi()
+    const storage=memoryStorage()
+    let failReceiptWrite=true
+    const selectiveStorage:KeyValueStore={
+      getItem:key=>storage.getItem(key),
+      setItem:(key,value)=>{
+        if(failReceiptWrite&&key.startsWith(STATE_KEY_PREFIX)){
+          const parsed=JSON.parse(value) as CashierState
+          if(parsed.receipt!==null&&parsed.pending===null)throw new Error("quota")
+        }
+        storage.setItem(key,value)
+      },
+      removeItem:key=>storage.removeItem(key),
+      get length(){return storage.length},
+      key:index=>storage.key?.(index)??null,
+    }
+    saveStaffToken(storage,TARGET,SCOPE,"staff-token")
+    saveCashierState(storage,{
+      version:3,target:TARGET,installationId:SCOPE,
+      pending:{...pendingA(),phase:"checking",originalReply:null},
+      receipt:null,receiptBrandName:null,failure:null,
+    })
+    const controller=controllerFor(api,selectiveStorage)
+    await controller.init()
+    let snapshot=controller.snapshot()
+    expect(snapshot.state.receipt).toEqual(sale)
+    expect(snapshot.state.pending?.originalReply).toBeNull()
+    expect(snapshot.receiptUnsaved).toBe(true)
+    expect(snapshot.state.failure?.kind).toBe("storage")
+
+    api.checkoutResult=async()=>null
+    await controller.recoverPending()
+    snapshot=controller.snapshot()
+    expect(snapshot.state.receipt).toEqual(sale)
+    expect(snapshot.state.pending?.phase).toBe("reconciliation")
+    expect(snapshot.state.pending?.originalReply).toBeNull()
+    expect(snapshot.state.failure?.code).toBe("RECONCILIATION_REQUIRED")
+    expect(snapshot.receiptUnsaved).toBe(true)
+    expect(snapshot.canRetryCreation).toBe(false)
+    expect(savedState(storage)?.receipt).toBeNull()
+    expect(savedState(storage)?.pending?.phase).toBe("reconciliation")
+
+    failReceiptWrite=false
+    await controller.retrySaveReceipt()
+    snapshot=controller.snapshot()
+    expect(snapshot.state.receipt).toEqual(sale)
+    expect(snapshot.state.pending?.phase).toBe("reconciliation")
+    expect(snapshot.receiptUnsaved).toBe(true)
+    expect(savedState(storage)?.receipt).toBeNull()
+    expect(savedState(storage)?.pending?.phase).toBe("reconciliation")
+    expect(api.createCalls).toHaveLength(0)
+  })
+
+  it("never reposts an older V3 saved reply even when it was marked CHECKOUT_NOT_FOUND",async()=>{
+    const api=new FakeApi()
+    api.checkoutResult=async()=>null
+    const storage=memoryStorage()
+    saveStaffToken(storage,TARGET,SCOPE,"staff-token")
+    saveCashierState(storage,{
+      version:3,target:TARGET,installationId:SCOPE,
+      pending:{...pendingA(),phase:"checking",originalReply:sale},
+      receipt:null,receiptBrandName:null,
+      failure:{kind:"http",status:404,code:"CHECKOUT_NOT_FOUND",message:"No committed payment was found yet."},
+    })
+    const controller=controllerFor(api,storage)
+    await controller.init()
+    const snapshot=controller.snapshot()
+    expect(snapshot.canRetryCreation).toBe(false)
+    expect(snapshot.state.pending?.phase).toBe("reconciliation")
+    expect(snapshot.state.pending?.originalReply).toEqual(sale)
+    expect(snapshot.state.receipt).toBeNull()
+    expect(api.createCalls).toHaveLength(0)
+    await controller.retrySavedSale()
+    expect(api.createCalls).toHaveLength(0)
+    expect(controller.snapshot().state.pending?.originalReply).toEqual(sale)
+  })
+
+  it("offers no creation retry for a matching error code on a non-404 or transport failure",async()=>{
+    const failures:CashierFailure[]=[
+      {kind:"http",status:500,code:"CHECKOUT_NOT_FOUND",message:"The server failed."},
+      {kind:"network",code:"CHECKOUT_NOT_FOUND",message:"The connection was interrupted."},
+    ]
+    for(const failure of failures){
+      const api=new FakeApi()
+      api.createResult=async()=>{throw new CashierApiError({kind:"timeout",message:"No reply"})}
+      const controller=controllerFor(api)
+      await controller.connect("staff-token")
+      await controller.submitCash("20.00")
+      api.checkoutResult=async()=>{throw new CashierApiError(failure)}
+      await controller.recoverPending()
+      const snapshot=controller.snapshot()
+      expect(snapshot.state.pending?.phase).toBe("checking")
+      expect(snapshot.state.pending?.originalReply).toBeNull()
+      expect(snapshot.state.failure?.code).toBe("CHECKOUT_NOT_FOUND")
+      expect(snapshot.state.failure?.kind).toBe(failure.kind)
+      expect(snapshot.canRetryCreation).toBe(false)
+      await controller.retrySavedSale()
+      expect(api.createCalls).toHaveLength(1)
+    }
   })
 
   it("validates the amount before sending",async()=>{
