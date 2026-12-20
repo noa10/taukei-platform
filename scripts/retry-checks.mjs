@@ -320,8 +320,9 @@ export async function retryClientFailureChecks() {
     try {
       await access(path);
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      if (error?.code === "ENOENT") return false;
+      throw error;
     }
   };
   const makeWorkspace = async () => {
