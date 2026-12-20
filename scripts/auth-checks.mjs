@@ -1395,6 +1395,50 @@ SELECT admin_bind_installation('auth-other-merchant', 'merchant-auth-other', 'ou
       `${site} logout stored revocation`,
     );
 
+    // Freeze the database sale clock only. Authentication still uses real sessions.
+    const midnightSale = (checkout, key, instant) => JSON.parse(sql(site,
+      `SELECT api_create_sale_scoped(
+        '${site}','${hostFor(site)}','auth-cashier',1,NULL,
+        ${lit(checkout)},'auth-shift-cashier',${lit(key)},repeat('c',64),
+        ${lit(JSON.stringify(makeSaleBody(checkout, "auth-shift-cashier").items))},
+        'cash',2000,${lit(instant)}::timestamptz)`));
+    const beforeCheckout = randomUUID();
+    const beforeKey = randomUUID();
+    const before = midnightSale(beforeCheckout, beforeKey, "2099-12-31T15:59:59.999Z");
+    const after = midnightSale(randomUUID(), randomUUID(), "2099-12-31T16:00:00Z");
+    assert.deepEqual(midnightSale(beforeCheckout, beforeKey, "2099-12-31T16:00:01Z"), before);
+    assert.notEqual(before.orderId, after.orderId);
+    for (const [day, sale] of [["2099-12-31", before], ["2100-01-01", after]]) {
+      assert.equal(sale.businessDate, day);
+      const ledger = sql(site, `SELECT o.business_date, r.id, r.total_sen, p.total_sen,
+          p.tendered_sen, p.change_sen
+        FROM orders o JOIN payments p ON p.sale_id=o.sale_id
+        JOIN receipts r ON r.order_id=o.id AND r.payment_id=p.id
+        WHERE o.id=${lit(sale.orderId)} AND p.status='settled'`);
+      assert.equal(ledger, [day, sale.receiptId, 1500, 1500, 2000, 500].join("|"));
+      const summary = await api(site, `/reports/sales?businessDate=${day}`, { bearer: managerBearer });
+      expect(summary, 200, undefined, "daily manager report");
+      assert.deepEqual(summary.json, {
+        businessDate: day, saleCount: 1, totalSen: sale.totalSen,
+        tenderedSen: sale.tenderedSen, changeSen: sale.changeSen,
+      });
+      const csv = await api(site, `/reports/sales.csv?businessDate=${day}`, { bearer: managerBearer });
+      expect(csv, 200, undefined, "daily CSV");
+      const lines = csv.text.trimEnd().split(/\r?\n/);
+      assert.equal(lines.length, 2);
+      assert.equal(lines[0], DEFAULT_CSV_HEADER);
+      assert.deepEqual(lines[1].split(",").slice(0, 9), [
+        sale.orderId, sale.receiptId, sale.orderNumber, day, "cash", "1500", "2000", "500", "settled",
+      ]);
+    }
+    expect(await api(site, "/reports/sales?businessDate=2100-01-01", { bearer: cashierBearer }),
+      403, "ROLE_FORBIDDEN", "cashier daily report");
+    for (const path of ["sales", "sales.csv"]) {
+      expect(await api(site, `/reports/${path}?businessDate=2100-02-29`, { bearer: managerBearer }),
+        400, "INVALID_BUSINESS_DATE", "invalid calendar date");
+    }
+    console.log(site, "TK-007 midnight replay, receipt, ledger, daily report and CSV passed");
+
     const managerExport = await api(site, "/reports/sales.csv", { bearer: managerBearer });
     expect(managerExport, 200, undefined, `${site} manager CSV export`);
     assert.equal(managerExport.headers.get("content-type"), "text/csv; charset=utf-8");
