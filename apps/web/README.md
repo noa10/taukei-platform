@@ -1,0 +1,85 @@
+# Taukei cashier till
+
+This is the browser slice for TK-003: one synthetic RM15 cash sale, saved before transmission, with original-receipt recovery after a lost response. It talks only to the existing API and shared contracts.
+
+## Run against the two native installations
+
+The recorded browser evidence for this slice used the Windows launcher and PostgreSQL lifecycle from `feat/tk-001-native-windows` commit `9b7de7c25de9fadbdd6203f1a3b73a1808a41071` (PR #4) overlaid on the PR #5 base `9785fc7864b976a9ff0dedea595d5884ac0eb3d6`. The overlay changes only the API listen host and worker heartbeat path, not the sales API, migrations or contracts. That commit is the evidence fixture pin, not a claim that the latest fixture branch head is identical. For a fresh checkout of the latest fixture, use the current branch and expect launcher-only changes beyond the pin; for exact evidence reproduction, use the pinned overlay. Keep the fixture open and note the printed disposable directory paths.
+
+```powershell
+$env:TAUKEI_PG_BIN = '<path to the PostgreSQL 19 bin directory>'
+Set-Location '<path to the patched native worktree>'
+node scripts/native.mjs up
+```
+
+In this worktree, install with the pinned package manager. Use Corepack because the globally installed pnpm major does not accept this lockfile.
+
+```powershell
+corepack pnpm install --frozen-lockfile
+corepack pnpm --filter @taukei/contracts build
+```
+
+Start Site A in one terminal and Site B in another. Both variables are required for dev and preview: the API target is the origin the till calls, and `VITE_TAUKEI_INSTALLATION_ID` is the installation this origin is allowed to serve. Only the two approved synthetic target/installation pairs below are accepted. A missing value, an arbitrary upstream, a path or credentials in the target, or a target/installation mismatch fails startup instead of silently proxying.
+
+```powershell
+# Terminal A — open http://127.0.0.1:5173
+$env:TAUKEI_API_TARGET = 'http://127.0.0.1:3101'
+$env:VITE_TAUKEI_INSTALLATION_ID = 'a'
+corepack pnpm --filter @taukei/web exec vite --host 127.0.0.1 --port 5173 --strictPort
+
+# Terminal B — open http://127.0.0.1:5174
+$env:TAUKEI_API_TARGET = 'http://127.0.0.1:3102'
+$env:VITE_TAUKEI_INSTALLATION_ID = 'b'
+corepack pnpm --filter @taukei/web exec vite --host 127.0.0.1 --port 5174 --strictPort --bypass-lock
+```
+
+Open the matching origin, paste that site's disposable one-hour `cashier.token` from the native output into the staff-session field, and pay the displayed RM15 fixture with RM20. Tokens and `.runtime` files stay out of the browser bundle, source control and evidence. The Vite `/api` proxy exists only for local development; the production bundle calls its own HTTP(S) origin.
+
+## V3 safety model
+
+- **Backend identity.** Every till origin must have `VITE_TAUKEI_INSTALLATION_ID`. Before loading state, `GET /api/v1/health/ready` must report that installation and brand. The first accepted health response pins that origin to the installation; later responses naming another installation are rejected, as is a missing or corrupt pin. A missing pin configuration disables the till.
+- **Scoped persistence.** Checkout, receipt, token and pin records use `taukei.cashier.v3:` keys. State and token keys include both the normalized origin and installation ID. Receipts remember the brand captured at payment time, not the brand currently returned by health. Any unresolved or corrupt v1/v2 till state blocks the till; older builds' records are never guessed into a site.
+- **Verified staff session.** A pasted token is held only in memory while a read-only authenticated `GET /api/v1/checkouts/auth-probe-*` checks it. Only a typed `CHECKOUT_NOT_FOUND` confirms acceptance, and only then is the token persisted. Rejected or storage-failed credentials cannot authorize a sale. A successful verification is rechecked against the same operation, installation, token and health before the token or checkout is persisted and again before a POST. If invalidation happens before the checkout checkpoint is saved, nothing is written or sent; if it happens after that checkpoint was saved, the intent remains stored for safe recovery but the invalidated operation sends no POST. Startup recovery transitions and Retry Save recheck operation and installation before writing. A superseded or cancelled verification never writes a pending-payment failure. The token form is hidden and inert in the HTML until its JavaScript submit handler is attached, so a non-JavaScript submit cannot put the token in the URL. The cash form is inert and the Pay button is disabled before JavaScript binds its handlers.
+- **Durable intent.** Before `POST /api/v1/sales`, the till saves the origin, installation, brand, checkout ID, idempotency key, normalized request and tendered amount. Two requests to the same form are guarded in memory; tabs sharing the origin and installation use the Web Locks API. If Web Locks is unavailable, the till reports the lock failure and disables payment and recovery. There is no storage-lease fallback.
+- **No reply is not permission to apply a receipt.** A lost, timed-out or malformed response leaves the saved payment in `Checking payment`, blocks another collection and offers an authenticated original-checkout check.
+- **Identity before receipt.** The POST reply is held as the pending intent's `originalReply`, never displayed. The till then performs `GET /api/v1/checkouts/{checkoutId}` with the same staff session. Basket, line quantities, modifiers, tendered amount, the quoted RM15 total (`totalSen === 1500`) and integer totals must match, and the POST reply and lookup must be the same receipt, sale and order before the receipt replaces the pending record. A different total or basket is a reconciliation discrepancy, not a receipt.
+- **Conflicts stay reconciled.** HTTP 400/409/422, a malformed or mismatched reply, or a saved 201 whose authenticated lookup has no original record does not produce a receipt. A saved reply is never discarded: that lookup case moves to a durable `reconciliation` hold while preserving `originalReply`, and no retry POST is offered. This includes older V3 records that already contain a saved reply. `Payment needs review` never clears merely because a later lookup finds something, and `Retry saving receipt` goes through the same guarded finalizer so it cannot bypass the hold. A same-key retry is offered only in the till session that created the saved checkout, when there is no saved reply and no unsaved receipt, and the failure is a typed HTTP 404 (`kind: "http"`, `status: 404`, `code: "CHECKOUT_NOT_FOUND"`), not a matching error code on another status or a transport error. After a cold reload, every loaded pending checkout is lookup-only: a typed 404 or another empty lookup goes to reconciliation instead of reopening POST, even if the persisted record is only an older `checking` state because receipt and hold writes failed.
+- **Crash boundary.** If a tab dies while the POST result is unknown, the persisted `sending` record cannot prove whether it was safe to apply. On reload it moves to manager reconciliation without displaying a receipt. If the original 201 reply itself was safely persisted before the crash, reload can finish the authenticated identity check and show that receipt.
+- **Unsaved receipts are recoverable.** If the final receipt write fails, the receipt stays on screen as unsaved, another sale is blocked, and the till can retry saving the receipt or check the original checkout. A storage refresh, recovery, or reconciliation transition preserves that unsaved receipt in memory and keeps New Sale blocked. If an authenticated lookup for a visible receipt returns no record, the receipt stays visible on a reconciliation hold and Retry saving receipt is disabled. If persisting that reconciliation hold fails, the till keeps the hold and the visible receipt in memory, treats storage refreshes as still locked, and refuses to clear the hold through Retry saving receipt or the receipt finalizer. An unrelated receipt-only record from another tab neither clears that hold nor unlocks New Sale; only a persisted reconciliation for the same checkout or a receipt matching its exact recorded reply resolves it. A corrupt storage read preserves any visible receipt and locks the till. Retrying the save rechecks the saved intent under the lock; a queued New Sale reset only clears the exact receipt it displayed. A failed safety transition locks the current tab in memory; if an unsaved receipt was visible, it remains visible and non-actionable while locked. A persisted `sending` checkpoint with no saved reply is never automatically promoted to a receipt, including after reload. A cold reload cannot see an in-memory unsaved receipt; the loaded pending record is lookup-only, so an empty lookup holds it for reconciliation and never re-enables POST or the cash prompt.
+
+Legacy records and unknown storage keys are not silently cleared by this slice. A manager reconciliation workflow and real authentication remain outside the browser slice.
+
+## Checks
+
+```powershell
+corepack pnpm --filter @taukei/web typecheck
+corepack pnpm --filter @taukei/web test
+corepack pnpm --filter @taukei/web build
+```
+
+The unit tests cover cash parsing and formatting, scoped storage and endpoint pins, legacy blocking, token acceptance timing and storage failure, cancelled token checks, verification invalidation before persistence and before POST, save-before-send, API timeout/stalled-body/network handling, POST/lookup identity comparison including the quoted RM15 total, receipt and checkout shape checks, typed-404-only same-key retry, cold-reload lookup-only recovery, older saved replies and non-404 errors, conflict behavior, crash recovery boundaries, cross-tab serialization, guarded unsaved-receipt recovery including repeated write failures, corrupt reads, missing lookups, unwritten reconciliation holds across refreshes and unrelated receipts from other tabs, stale startup and Retry Save operations, stale-reset protection, persistence failures, fail-closed missing Web Locks, explicit Vite target/installation validation for every serving command and the inert pre-JavaScript token and cash forms.
+
+The browser checks require Microsoft Edge (`msedge`) installed on the machine (Playwright launches the installed `msedge` channel), Node.js 24, PostgreSQL 19, and both real sites running with the matching installation IDs above. Tokens are passed only through process environment variables.
+
+```powershell
+$env:TAUKEI_E2E_URL = 'http://127.0.0.1:5173'
+$env:TAUKEI_E2E_URL_B = 'http://127.0.0.1:5174'
+$env:TAUKEI_E2E_TOKEN = '<one-hour Site A token>'
+corepack pnpm --filter @taukei/web e2e
+```
+
+`e2e` drops the real 201 reply before the browser receives it, checks the persisted intent and blocked UI, reloads to recover the identical original receipt through authenticated lookup, proves repeat reload has no extra POST/GET, presses submit twice while the request is gated, then delays the real response beyond the eight-second client timeout and recovers after reload. Desktop and 390px screenshots are written to `%TEMP%\taukei-cashier-e2e` by default.
+
+`e2e:concurrency` runs two tabs on Site A and requires one POST and one shared receipt, then opens a separate context with `navigator.locks` removed and proves payment and storage remain disabled.
+
+`e2e:installation` uses the real Site A and Site B origins in one browser context. It drops and recovers Site A's checkout, pays independently on Site B, then returns to Site A to recover its original receipt. Site B never looks up Site A's checkout; Site A does. Set `TAUKEI_E2E_TOKEN_A`, `TAUKEI_E2E_TOKEN_B` and, if needed, `TAUKEI_E2E_URL` / `TAUKEI_E2E_URL_B`.
+
+## Contract readback
+
+- `POST /api/v1/sales` returns `201` for a commit or same-key/fingerprint replay; `apps/api/src/sales.controller.ts` documents this as "Sale committed or original result replayed". The API stores and replays the response from `checkout_requests.response` in `db/migrations/0001_sales_authority.sql`.
+- `GET /api/v1/checkouts/{checkoutId}` maps to `api_get_checkout` and returns the stored checkout response only for the owning active staff member (or a manager), or typed `CHECKOUT_NOT_FOUND`. It is an authenticated read of the authority record, not a browser cache.
+- `SaleReceiptLineResponseDto.unitPriceSen` includes selected modifiers; `lineTotalSen` is what the receipt displays. The till validates these integer-sen fields without changing the shared contracts or API.
+
+## Deliberate gaps
+
+This slice does not open a shift, edit a menu, expose a reporting endpoint, deliver WebSockets, implement Supabase Auth/Storage, or verify Docker Compose. The menu, counter and open shift are local synthetic fixtures; the browser starts with a pre-opened shift fixture. The cashier screen and its storage are not a manager reconciliation tool. Payment authority and receipt truth come only from the running API; reporting remains a database/API concern outside this frontend slice.

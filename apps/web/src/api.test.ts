@@ -1,0 +1,209 @@
+import {describe,expect,it} from "vitest"
+import {CashierApiError,CashierRequestCancelled,createCashierApi} from "./api"
+import type {SaleResponse} from "./types"
+
+const sale:SaleResponse={
+  saleId:"sale-1",
+  receiptId:"receipt-1",
+  orderId:"order-1",
+  orderNumber:"1",
+  businessDate:"2026-12-20",
+  totalSen:1500,
+  tenderedSen:2000,
+  changeSen:500,
+  status:"paid",
+  lines:[{
+    lineNumber:1,
+    productId:"nasi-lemak-ayam",
+    name:"Nasi Lemak Ayam",
+    quantity:1,
+    unitPriceSen:1500,
+    modifiers:[{id:"extra-ayam",name:"Extra Ayam",priceSen:300}],
+    lineTotalSen:1500,
+  }],
+}
+
+const request={checkoutId:"checkout-1",shiftId:"shift-synthetic-001",items:[{productId:"nasi-lemak-ayam",quantity:1,modifierIds:["extra-ayam"]}],payment:{method:"cash" as const,tenderedSen:2000}}
+
+function jsonResponse(body:unknown,status=200):Response {
+  return new Response(JSON.stringify(body),{status,headers:{"Content-Type":"application/json"}})
+}
+
+function stalledJsonResponse(init?:RequestInit):Response {
+  const body=new ReadableStream<Uint8Array>({
+    start(controller){
+      init?.signal?.addEventListener("abort",()=>{
+        controller.error(new DOMException("Aborted","AbortError"))
+      },{once:true})
+    },
+  })
+  return new Response(body,{status:201,headers:{"Content-Type":"application/json"}})
+}
+
+describe("cashier API",()=>{
+  it("sends the original checkout, bearer token and idempotency key",async()=>{
+    const calls:Array<{url:string;init:RequestInit}>= []
+    const fetchImpl=(async(input:RequestInfo|URL,init?:RequestInit)=>{
+      calls.push({url:String(input),init:init??{}})
+      return jsonResponse(sale,201)
+    }) as typeof fetch
+    const api=createCashierApi({baseUrl:"http://till.local",fetchImpl})
+    const result=await api.createSale("staff-token",request,"idempotency-key-0001")
+    expect(result).toEqual(sale)
+    const captured=calls[0]
+    expect(captured.url).toBe("http://till.local/api/v1/sales")
+    expect(captured.init.method).toBe("POST")
+    const headers=new Headers(captured.init.headers)
+    expect(headers.get("authorization")).toBe("Bearer staff-token")
+    expect(headers.get("idempotency-key")).toBe("idempotency-key-0001")
+    expect(headers.get("content-type")).toBe("application/json")
+    expect(JSON.parse(String(captured.init.body))).toEqual(request)
+  })
+
+  it("returns null only for a typed CHECKOUT_NOT_FOUND response",async()=>{
+    const notFound=(async()=>jsonResponse({
+      code:"CHECKOUT_NOT_FOUND",
+      message:"No committed checkout exists for this caller",
+      statusCode:404,
+    },404)) as typeof fetch
+    const api=createCashierApi({baseUrl:"http://till.local",fetchImpl:notFound})
+    await expect(api.getCheckout("staff-token","checkout-1")).resolves.toBeNull()
+
+    const wrongRoute=(async()=>new Response(null,{status:404})) as typeof fetch
+    const wrongApi=createCashierApi({baseUrl:"http://till.local",fetchImpl:wrongRoute})
+    await expect(wrongApi.getCheckout("staff-token","checkout-1")).rejects.toMatchObject({
+      failure:{kind:"http",status:404},
+    })
+
+    const wrongCode=(async()=>jsonResponse({
+      code:"CHECKOUT_ALREADY_PAID",
+      message:"Not a missing-checkout response",
+      statusCode:404,
+    },404)) as typeof fetch
+    const wrongCodeApi=createCashierApi({baseUrl:"http://till.local",fetchImpl:wrongCode})
+    await expect(wrongCodeApi.getCheckout("staff-token","checkout-1")).rejects.toMatchObject({
+      failure:{kind:"http",status:404,code:"CHECKOUT_ALREADY_PAID"},
+    })
+  })
+
+  it("does not treat a non-404 response with CHECKOUT_NOT_FOUND as a missing checkout",async()=>{
+    for(const status of [401,409,500]){
+      const fetchImpl=(async()=>jsonResponse({
+        code:"CHECKOUT_NOT_FOUND",
+        message:"Wrong status for a missing-checkout result",
+        statusCode:status,
+      },status)) as typeof fetch
+      const api=createCashierApi({baseUrl:"http://till.local",fetchImpl})
+      await expect(api.getCheckout("staff-token","checkout-1")).rejects.toMatchObject({
+        failure:{kind:status===401?"auth":"http",status,code:"CHECKOUT_NOT_FOUND"},
+      })
+    }
+  })
+
+  it("preserves API conflict details for reconciliation",async()=>{
+    const fetchImpl=(async()=>jsonResponse({code:"CHECKOUT_ALREADY_PAID",message:"Checkout is already paid",statusCode:409},409)) as typeof fetch
+    const api=createCashierApi({baseUrl:"http://till.local",fetchImpl})
+    try {
+      await api.createSale("staff-token",request,"idempotency-key-0001")
+      throw new Error("Expected a conflict")
+    }catch(error){
+      expect(error).toBeInstanceOf(CashierApiError)
+      expect((error as CashierApiError).failure).toMatchObject({
+        kind:"http",
+        status:409,
+        code:"CHECKOUT_ALREADY_PAID",
+        message:"Checkout is already paid",
+      })
+    }
+  })
+
+  it("distinguishes an aborted timeout from a network failure",async()=>{
+    const timeoutFetch=(async(_input:RequestInfo|URL,init?:RequestInit)=>{
+      return await new Promise<Response>((_resolve,reject)=>{
+        init?.signal?.addEventListener("abort",()=>reject(new DOMException("Aborted","AbortError")),{once:true})
+      })
+    }) as typeof fetch
+    const timeoutApi=createCashierApi({baseUrl:"http://till.local",fetchImpl:timeoutFetch,timeoutMs:5})
+    await expect(timeoutApi.createSale("staff-token",request,"idempotency-key-0001")).rejects.toMatchObject({
+      failure:{kind:"timeout"},
+    })
+
+    const offlineFetch=(async()=>{throw new Error("offline")}) as typeof fetch
+    const offlineApi=createCashierApi({baseUrl:"http://till.local",fetchImpl:offlineFetch})
+    await expect(offlineApi.createSale("staff-token",request,"idempotency-key-0001")).rejects.toMatchObject({
+      failure:{kind:"network"},
+    })
+  })
+
+  it("keeps the timeout active while a successful response body stalls",async()=>{
+    let headersArrived=false
+    const fetchImpl=(async(_input:RequestInfo|URL,init?:RequestInit)=>{
+      headersArrived=true
+      return stalledJsonResponse(init)
+    }) as typeof fetch
+    const api=createCashierApi({baseUrl:"http://till.local",fetchImpl,timeoutMs:30})
+    const startedAt=Date.now()
+    await expect(api.createSale("staff-token",request,"idempotency-key-0001")).rejects.toMatchObject({
+      failure:{kind:"timeout"},
+    })
+    expect(headersArrived).toBe(true)
+    expect(Date.now()-startedAt).toBeGreaterThanOrEqual(20)
+  })
+
+  it("cancels a request when the controller invalidates its operation",async()=>{
+    const fetchImpl=(async(_input:RequestInfo|URL,init?:RequestInit)=>{
+      return stalledJsonResponse(init)
+    }) as typeof fetch
+    const api=createCashierApi({baseUrl:"http://till.local",fetchImpl,timeoutMs:1_000})
+    const controller=new AbortController()
+    const pending=api.createSale("staff-token",request,"idempotency-key-0001",controller.signal)
+    setTimeout(()=>controller.abort(),10)
+    await expect(pending).rejects.toBeInstanceOf(CashierRequestCancelled)
+  })
+
+  it("rejects an interrupted or incomplete receipt",async()=>{
+    const fetchImpl=(async()=>jsonResponse({...sale,changeSen:0},201)) as typeof fetch
+    const api=createCashierApi({baseUrl:"http://till.local",fetchImpl})
+    await expect(api.createSale("staff-token",request,"idempotency-key-0001")).rejects.toMatchObject({
+      failure:{kind:"invalid-response"},
+    })
+  })
+
+  it("reads readiness without sending the staff token",async()=>{
+    const calls:RequestInit[]=[]
+    const fetchImpl=(async(_input:RequestInfo|URL,init?:RequestInit)=>{
+      calls.push(init??{})
+      return jsonResponse({service:"api",status:"ready",installationId:"a",brandName:"Synthetic a"})
+    }) as typeof fetch
+    const api=createCashierApi({baseUrl:"http://till.local",fetchImpl})
+    await expect(api.health()).resolves.toEqual({
+      service:"api",
+      status:"ready",
+      installationId:"a",
+      brandName:"Synthetic a",
+    })
+    expect(new Headers(calls[0].headers).get("authorization")).toBeNull()
+  })
+
+  it("rejects readiness data without an installation identity",async()=>{
+    const fetchImpl=(async()=>jsonResponse({service:"api",status:"ready",brandName:"Unscoped"})) as typeof fetch
+    const api=createCashierApi({baseUrl:"http://till.local",fetchImpl})
+    await expect(api.health()).rejects.toMatchObject({failure:{kind:"invalid-response"}})
+  })
+
+  it("requires an explicit HTTP origin and pins every request to it without ambient credentials or redirects",async()=>{
+    expect(()=>createCashierApi()).toThrow("explicit HTTP origin")
+    expect(()=>createCashierApi({baseUrl:"file:///tmp/till"})).toThrow("HTTP or HTTPS")
+    const calls:Array<{url:string;init:RequestInit}>= []
+    const fetchImpl=(async(input:RequestInfo|URL,init?:RequestInit)=>{
+      calls.push({url:String(input),init:init??{}})
+      return jsonResponse({service:"api",status:"ready",installationId:"a",brandName:"Synthetic a"})
+    }) as typeof fetch
+    const api=createCashierApi({baseUrl:"http://till.local/" ,fetchImpl})
+    expect(api.target).toBe("http://till.local")
+    await api.health()
+    expect(calls[0].url).toBe("http://till.local/api/v1/health/ready")
+    expect(calls[0].init.credentials).toBe("omit")
+    expect(calls[0].init.redirect).toBe("error")
+  })
+})
