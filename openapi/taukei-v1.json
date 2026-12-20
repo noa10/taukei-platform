@@ -220,7 +220,7 @@
             }
           },
           "404": {
-            "description": "Checkout does not exist or belongs to another cashier",
+            "description": "Checkout does not exist or the caller is not authorized to read it",
             "content": {
               "application/json": {
                 "schema": {

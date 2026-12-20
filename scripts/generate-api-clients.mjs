@@ -12,7 +12,7 @@ if (!jar || digest(readFileSync(jar)) !== '4da1a7cdb78c3a43b1eab0648891135e8c354
   throw Error('Provide the OpenAPI Generator CLI 7.15.0 jar as the first argument');
 }
 const spec = join(root, 'openapi/taukei-v1.json');
-if (digest(readFileSync(spec, 'utf8').replaceAll('\r\n', '\n')) !== '314a27053195a488c72307e18dd3bd8a70112ee42a57485df4ec929eccb8f803') {
+if (digest(readFileSync(spec, 'utf8').replaceAll('\r\n', '\n')) !== 'b60b7995871bc5b77ca58d0da1854155075debbec795c79b9ff8e89b64bd9cb6') {
   throw Error('Review the new contract and update the approved spec digest before regeneration');
 }
 const temp = mkdtempSync(join(tmpdir(), 'taukei-'));
