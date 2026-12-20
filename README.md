@@ -11,7 +11,7 @@ node scripts/site.mjs b ps
 node scripts/smoke.mjs
 ```
 
-Expect three healthy services per site and two pass lines. Each fresh database starts at order 1. The test uses one checkout ID and key across both sites, checks distinct order IDs, rejects cross-site tokens, races duplicate POSTs, reads back the receipt, checks two conflicts, waits for worker publication and checks payment grants and rollback across eight tables. Rollbacks consume sequence values. Run on paired fresh volumes before manual sales.
+Expect three healthy services per site and two pass lines. Each fresh database starts at order 1. The test uses one checkout ID and key across both sites, checks distinct order IDs, rejects cross-site tokens, races duplicate POSTs, reads back the receipt, checks two conflicts, retires settled and unused keys to verify durable 409 IDEMPOTENCY_KEY_RETIRED behavior and runtime-role denial, waits for worker publication and checks payment grants and rollback across eight tables. Rollbacks consume sequence values. Run on paired fresh volumes before manual sales.
 
 ## Browser handoff
 
@@ -23,7 +23,7 @@ POST `/sales` with JSON, `Authorization: Bearer <token>` and `Idempotency-Key` s
 {"checkoutId":"replace-me","shiftId":"shift-synthetic-001","items":[{"productId":"nasi-lemak-ayam","quantity":1,"modifierIds":["extra-ayam"]}],"payment":{"method":"cash","tenderedSen":2000}}
 ```
 
-Expect HTTP 201, total 1500 sen and change 500. After a lost response GET `/checkouts/{checkoutId}` with the same authorization. If unresolved retry the identical request with the original key. Stop on 409 and reconcile. Report the SHA, OS, service health and sanitized test results in the private PR.
+Expect HTTP 201, total 1500 sen and change 500. After a lost response GET `/checkouts/{checkoutId}` with the same authorization. If unresolved retry the identical request with the original key. Stop on 409 and reconcile; `IDEMPOTENCY_KEY_RETIRED` on POST is final even when GET still recovers the original receipt. Report the SHA, OS, service health and sanitized test results in the private PR.
 
 ## Cleanup and scope
 

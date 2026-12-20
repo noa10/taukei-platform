@@ -28,7 +28,7 @@ node scripts/native.mjs smoke
 if ($LASTEXITCODE -ne 0) { throw 'Smoke failed' }
 ```
 
-Expected OpenAPI SHA-256 is `b60b7995871bc5b77ca58d0da1854155075debbec795c79b9ff8e89b64bd9cb6`. Stop on a mismatch. If a port is occupied or server binaries are missing, report the conflict. Leave existing EnvKit services alone.
+Expected OpenAPI SHA-256 is `25d307220dc0b0ff0bf6f03d3f255ef02d3c19487bc817a1142ceb686be86800`. Stop on a mismatch. If a port is occupied or server binaries are missing, report the conflict. Leave existing EnvKit services alone.
 
 ## What to verify
 

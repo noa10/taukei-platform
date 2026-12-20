@@ -668,7 +668,8 @@ function startSite(site,port,apiPort) {
     ALTER ROLE taukei_app PASSWORD '${app}';
     REVOKE TEMP ON DATABASE taukei FROM PUBLIC;
     REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-    \\i db/migrations/0001_sales_authority.sql`);
+    \\i db/migrations/0001_sales_authority.sql
+    \\i db/migrations/0002_idempotency_retirement.sql`);
   const target = query(`SELECT current_database(),current_user,inet_server_port(),rolsuper,rolcreatedb,rolcreaterole,
     has_table_privilege('payments','INSERT,UPDATE,DELETE') FROM pg_roles WHERE rolname=current_user`,"taukei_app");
   assert.equal(target,`taukei|taukei_app|${port}|f|f|f|f`);
