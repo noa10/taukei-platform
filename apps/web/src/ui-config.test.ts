@@ -139,6 +139,7 @@ describe("cashier HTML before JavaScript binds",()=>{
 
 describe("Tauke POS design language",()=>{
   const sha256=(path:string):string=>createHash("sha256").update(readFileSync(new URL(path,import.meta.url))).digest("hex")
+  const sha256Text=(path:string):string=>createHash("sha256").update(readFileSync(new URL(path,import.meta.url),"utf8").replaceAll("\r\n","\n")).digest("hex")
 
   it("keeps the shared POS stylesheet identical to the approved Tauke source",()=>{
     // Compare the LF text from noa10/taukei@44881f1 across Git checkout modes.
@@ -149,8 +150,8 @@ describe("Tauke POS design language",()=>{
   it("bundles the approved fonts, licenses, wordmark and receipt icon unchanged",()=>{
     expect(sha256("./fonts/dm-sans.woff2")).toBe("69c58d814c4a5f3e2f49e25b43e097bd52a47e14b96f82b1d7ed46630a8a6392")
     expect(sha256("./fonts/fraunces.woff2")).toBe("47b122e30c76e38f51a28b2efc10e0d6545f53fe1d072e682cd394c3ba7084b7")
-    expect(sha256("../public/tauke-receipt-logo.svg")).toBe("feb415f5bf34fed91033ca215ec611674cf3c3a9f3e54c5900bd0ab8bc5a78c5")
-    expect(sha256("../public/tauke-receipt-icon.svg")).toBe("c3a813233e2619e87759aa1e652ad9369a48d755db70aaf1198a924e7eb898e4")
+    expect(sha256Text("../public/tauke-receipt-logo.svg")).toBe("feb415f5bf34fed91033ca215ec611674cf3c3a9f3e54c5900bd0ab8bc5a78c5")
+    expect(sha256Text("../public/tauke-receipt-icon.svg")).toBe("c3a813233e2619e87759aa1e652ad9369a48d755db70aaf1198a924e7eb898e4")
     expect(existsSync(new URL("../public/licenses/DM-Sans.txt",import.meta.url))).toBe(true)
     expect(existsSync(new URL("../public/licenses/Fraunces.txt",import.meta.url))).toBe(true)
   })
