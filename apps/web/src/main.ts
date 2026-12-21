@@ -84,12 +84,15 @@ function updateCashPreview():void {
   if(sen===null){
     cashPreview.textContent="Enter an amount like 20.00"
     cashPreview.dataset.tone="invalid"
+    cashInput.setAttribute("aria-invalid","true")
   }else if(sen<SLICE_TOTAL_SEN){
     cashPreview.textContent=`Short by ${formatSen(SLICE_TOTAL_SEN-sen)}`
     cashPreview.dataset.tone="invalid"
+    cashInput.setAttribute("aria-invalid","true")
   }else{
     cashPreview.textContent=`Change due ${formatSen(sen-SLICE_TOTAL_SEN)}`
     cashPreview.dataset.tone="ok"
+    cashInput.setAttribute("aria-invalid","false")
   }
 }
 

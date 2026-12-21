@@ -2,6 +2,12 @@
 
 This is the browser slice for TK-003: one synthetic RM15 cash sale, saved before transmission, with original-receipt recovery after a lost response. It talks only to the existing API and shared contracts.
 
+## Design language
+
+The till follows the approved Tauke POS design language from the website's `design.md`, not a separate platform theme. `src/tauke-pos.css` is an unchanged copy of the website's `public/tauke-pos.css`; `src/styles.css` imports it first and adds only till layout. The page uses the shared cream, ink, pandan and mint tokens, DM Sans for register controls and Fraunces for editorial headings, with the shared 48px targets, pill actions, 8px fields, 16px tickets and reduced-motion fallbacks.
+
+Both fonts are bundled locally from `src/fonts/` so the till does not depend on a font CDN; their license texts are in `public/licenses/`. The approved receipt wordmark (`public/tauke-receipt-logo.svg`) replaces the previous seal and wordmark treatment, and the approved receipt icon (`public/tauke-receipt-icon.svg`) is the favicon. The old palette, gradients, shadows and stamp styling are removed. The restyle does not change amount validation, storage, idempotency or recovery behaviour. `src/ui-config.test.ts` pins the shared stylesheet, font and SVG hashes and checks that the HTML uses the approved assets and shared controls.
+
 ## Run against the two native installations
 
 The recorded browser evidence for this slice used the Windows launcher and PostgreSQL lifecycle from `feat/tk-001-native-windows` commit `9b7de7c25de9fadbdd6203f1a3b73a1808a41071` (PR #4) overlaid on the PR #5 base `9785fc7864b976a9ff0dedea595d5884ac0eb3d6`. The overlay changes only the API listen host and worker heartbeat path, not the sales API, migrations or contracts. That commit is the evidence fixture pin, not a claim that the latest fixture branch head is identical. For a fresh checkout of the latest fixture, use the current branch and expect launcher-only changes beyond the pin; for exact evidence reproduction, use the pinned overlay. Keep the fixture open and note the printed disposable directory paths.
