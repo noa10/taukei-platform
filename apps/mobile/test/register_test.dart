@@ -1,0 +1,637 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:taukei_api_client/taukei_api_client.dart';
+import 'package:tauke_merchant/checkout.dart';
+import 'package:tauke_merchant/register.dart';
+
+const _saleId = '11111111-1111-4111-8111-111111111111';
+const _receiptId = '22222222-2222-4222-8222-222222222222';
+const _orderId = '33333333-3333-4333-8333-333333333333';
+const _secondSaleId = '44444444-4444-4444-8444-444444444444';
+const _secondReceiptId = '55555555-5555-4555-8555-555555555555';
+const _secondOrderId = '66666666-6666-4666-8666-666666666666';
+
+SaleResponseDto _receipt({
+  String saleId = _saleId,
+  String receiptId = _receiptId,
+  String orderId = _orderId,
+  int totalSen = total,
+  int tenderedSen = tendered,
+  int changeSen = tendered - total,
+  String productId = 'nasi-lemak-ayam',
+  String modifierId = 'extra-ayam',
+}) {
+  final encoded = <String, dynamic>{
+    'saleId': saleId,
+    'receiptId': receiptId,
+    'orderId': orderId,
+    'orderNumber': '17',
+    'businessDate': '2026-12-21',
+    'totalSen': totalSen,
+    'tenderedSen': tenderedSen,
+    'changeSen': changeSen,
+    'status': 'paid',
+    'lines': [
+      {
+        'lineNumber': 1,
+        'productId': productId,
+        'name': 'Nasi Lemak Ayam',
+        'quantity': 1,
+        'unitPriceSen': total,
+        'modifiers': [
+          {'id': modifierId, 'name': 'Extra Ayam', 'priceSen': extraPrice},
+        ],
+        'lineTotalSen': total,
+      },
+    ],
+  };
+  return standardSerializers.deserializeWith(
+    SaleResponseDto.serializer,
+    encoded,
+  ) as SaleResponseDto;
+}
+
+class FakeJournal implements Journal {
+  FakeJournal([this.record]);
+
+  RecordSlot? record;
+  bool failRead = false;
+  bool failNextReplace = false;
+  int failReplaceAt = 0;
+  int reads = 0;
+  int writes = 0;
+
+  @override
+  Future<RecordSlot?> read() async {
+    reads += 1;
+    if (failRead) throw StateError('simulated disk read failure');
+    return record;
+  }
+
+  @override
+  Future<void> replace(RecordSlot? previous, RecordSlot? next) async {
+    writes += 1;
+    if (failNextReplace || writes == failReplaceAt) {
+      failNextReplace = false;
+      throw StateError('simulated disk write failure');
+    }
+    if (previous?.encode() != record?.encode()) {
+      throw StateError('simulated compare-and-swap conflict');
+    }
+    // Store an encoded copy, as the SQLite journal does.
+    record = next;
+  }
+}
+
+class FakeApi implements RegisterApi {
+  FakeApi(this.site);
+
+  @override
+  final Installation site;
+  final Queue<Object> postResults = Queue<Object>();
+  final Queue<Object> lookupResults = Queue<Object>();
+  final List<Attempt> posts = <Attempt>[];
+  final List<Attempt> lookups = <Attempt>[];
+  final List<String> signIns = <String>[];
+  bool signedIn = false;
+  int signOuts = 0;
+  Object signInResult = true;
+  void Function(Attempt attempt)? onPost;
+  void Function(Attempt attempt)? onLookup;
+
+  @override
+  Future<void> signIn(String bearer) async {
+    signIns.add(bearer);
+    if (signInResult is Failure) throw signInResult as Failure;
+    signedIn = true;
+  }
+
+  @override
+  void signOut() {
+    signedIn = false;
+    signOuts += 1;
+  }
+
+  Future<SaleResponseDto> _take(Queue<Object> queue, String operation) async {
+    if (queue.isEmpty) throw StateError('Unexpected $operation');
+    final result = queue.removeFirst();
+    if (result is Future<SaleResponseDto>) return result;
+    if (result is SaleResponseDto) return result;
+    throw result as Failure;
+  }
+
+  @override
+  Future<SaleResponseDto> post(Attempt attempt) async {
+    if (!signedIn) throw Failure.access;
+    posts.add(attempt);
+    onPost?.call(attempt);
+    return _take(postResults, 'POST');
+  }
+
+  @override
+  Future<SaleResponseDto> lookup(Attempt attempt) async {
+    if (!signedIn) throw Failure.access;
+    lookups.add(attempt);
+    onLookup?.call(attempt);
+    return _take(lookupResults, 'GET');
+  }
+}
+
+Future<Register> _readyRegister({
+  Installation site = Installation.a,
+  FakeJournal? journal,
+  FakeApi? api,
+}) async {
+  final register = Register(api ?? FakeApi(site), journal ?? FakeJournal());
+  await register.open();
+  await register.signIn('  test-cashier-token  ');
+  register.selectShift();
+  return register;
+}
+
+void main() {
+  group('durable attempt', () {
+    test('persists checkout, key and body before the first POST', () async {
+      final journal = FakeJournal();
+      final api = FakeApi(Installation.a);
+      final committed = Completer<SaleResponseDto>();
+      api.postResults.add(committed.future);
+      Attempt? sent;
+      api.onPost = (attempt) {
+        sent = attempt;
+        expect(journal.record, isNotNull);
+        expect(journal.record!.attempt.checkoutId, attempt.checkoutId);
+        expect(journal.record!.attempt.key, attempt.key);
+        expect(
+          jsonEncode(journal.record!.attempt.body),
+          jsonEncode(attempt.body),
+        );
+      };
+      final register = await _readyRegister(journal: journal, api: api);
+
+      final pending = register.collect();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(api.posts, hasLength(1));
+      expect(sent, isNotNull);
+      expect(journal.record!.receipt, isNull);
+      expect(register.view, TillView.checking);
+
+      committed.complete(_receipt());
+      await pending;
+
+      expect(register.view, TillView.paid);
+      expect(register.receipt!.receiptId, _receiptId);
+      expect(journal.record!.receipt!.receiptId, _receiptId);
+      expect(api.posts, hasLength(1));
+    });
+
+    test('local save failure makes zero POSTs and locks the till', () async {
+      final journal = FakeJournal()..failNextReplace = true;
+      final api = FakeApi(Installation.a);
+      final register = await _readyRegister(journal: journal, api: api);
+
+      await register.collect();
+
+      expect(api.posts, isEmpty);
+      expect(api.lookups, isEmpty);
+      expect(journal.record, isNull);
+      expect(register.view, TillView.blocked);
+      expect(register.hasHeldSale, isFalse);
+      expect(register.receipt, isNull);
+      expect(api.signOuts, 1);
+
+      // A later reopen re-reads storage and returns to sign-in without a sale.
+      await register.open();
+      expect(register.view, TillView.signIn);
+      expect(api.posts, isEmpty);
+    });
+
+    test(
+      'double tap while the first POST is pending sends only once',
+      () async {
+        final journal = FakeJournal();
+        final api = FakeApi(Installation.a);
+        final committed = Completer<SaleResponseDto>();
+        api.postResults.add(committed.future);
+        final register = await _readyRegister(journal: journal, api: api);
+
+        final first = register.collect();
+        final second = register.collect();
+        await Future<void>.delayed(Duration.zero);
+
+        expect(api.posts, hasLength(1));
+        expect(register.busy, isTrue);
+
+        committed.complete(_receipt());
+        await Future.wait([first, second]);
+
+        expect(api.posts, hasLength(1));
+        expect(journal.writes, 2);
+        expect(register.view, TillView.paid);
+      },
+    );
+
+    test(
+      'save failure after a confirmed receipt remains recoverable',
+      () async {
+        final journal = FakeJournal()..failReplaceAt = 2;
+        final api = FakeApi(Installation.a);
+        final receipt = _receipt();
+        api.postResults.add(receipt);
+        final register = await _readyRegister(journal: journal, api: api);
+
+        await register.collect();
+
+        // The durable attempt was saved before POST; saving its receipt failed.
+        expect(register.view, TillView.blocked);
+        expect(api.posts, hasLength(1));
+        expect(journal.record!.receipt, isNull);
+        expect(journal.record!.attempt.checkoutId, api.posts.single.checkoutId);
+
+        // A fresh app instance restores that pending attempt and uses GET.
+        final restartedJournal = FakeJournal(
+          RecordSlot.decode(journal.record!.encode()),
+        );
+        final restartedApi = FakeApi(Installation.a)
+          ..lookupResults.add(receipt);
+        final reopened = Register(restartedApi, restartedJournal);
+        await reopened.open();
+        await reopened.signIn('fresh-cashier-token');
+
+        expect(reopened.view, TillView.paid);
+        expect(reopened.receipt!.receiptId, receipt.receiptId);
+        expect(restartedJournal.record!.receipt!.receiptId, receipt.receiptId);
+        expect(restartedApi.posts, isEmpty);
+        expect(restartedApi.lookups, hasLength(1));
+        expect(
+          restartedApi.lookups.single.checkoutId,
+          api.posts.single.checkoutId,
+        );
+      },
+    );
+  });
+
+  group('lost replies and explicit retry', () {
+    test(
+      'no automatic second POST after timeout; typed 404 gates one resend',
+      () async {
+        final journal = FakeJournal();
+        final api = FakeApi(Installation.a);
+        final firstReceipt = _receipt();
+        final resentReceipt = _receipt(
+          saleId: _secondSaleId,
+          receiptId: _secondReceiptId,
+          orderId: _secondOrderId,
+        );
+        api.postResults
+          ..add(Failure.uncertain)
+          ..add(resentReceipt);
+        api.lookupResults.add(Failure.missing);
+        final register = await _readyRegister(journal: journal, api: api);
+
+        await register.collect();
+        final original = api.posts.single;
+
+        expect(register.view, TillView.checking);
+        expect(register.canResend, isFalse);
+        expect(register.receipt, isNull);
+        expect(api.posts, hasLength(1));
+        expect(api.lookups, isEmpty);
+        expect(journal.record!.receipt, isNull);
+        expect(journal.record!.reconcile, isFalse);
+        expect(register.note, contains('Check the original payment'));
+        expect(firstReceipt.receiptId, isNot(resentReceipt.receiptId));
+
+        // A blind resend is ignored until an authorized lookup proves absence.
+        await register.resend();
+        expect(api.posts, hasLength(1));
+        expect(api.lookups, isEmpty);
+
+        await register.check();
+        expect(api.lookups, hasLength(1));
+        expect(api.lookups.single.checkoutId, original.checkoutId);
+        expect(register.canResend, isTrue);
+
+        await register.resend();
+        expect(api.posts, hasLength(2));
+        expect(api.posts.last.checkoutId, original.checkoutId);
+        expect(api.posts.last.key, original.key);
+        expect(jsonEncode(api.posts.last.body), jsonEncode(original.body));
+        expect(api.posts.last.site, original.site);
+        expect(register.view, TillView.paid);
+        expect(journal.record!.receipt!.receiptId, _secondReceiptId);
+        expect(journal.record!.reconcile, isFalse);
+      },
+    );
+
+    test('a POST-side 404 does not itself unlock explicit resend', () async {
+      final journal = FakeJournal();
+      final api = FakeApi(Installation.a);
+      api.postResults.add(Failure.missing);
+      final register = await _readyRegister(journal: journal, api: api);
+
+      await register.collect();
+
+      expect(register.view, TillView.checking);
+      expect(register.canResend, isFalse);
+      expect(register.note, contains('No confirmed reply'));
+      expect(api.posts, hasLength(1));
+      expect(api.lookups, isEmpty);
+    });
+
+    test(
+      'recovering a committed receipt uses GET only and keeps original',
+      () async {
+        final journal = FakeJournal();
+        final api = FakeApi(Installation.a);
+        final original = _receipt();
+        api.postResults.add(Failure.uncertain);
+        api.lookupResults.add(original);
+        final register = await _readyRegister(journal: journal, api: api);
+
+        await register.collect();
+        expect(register.view, TillView.checking);
+        expect(api.posts, hasLength(1));
+        expect(api.lookups, isEmpty);
+
+        await register.check();
+
+        expect(register.view, TillView.paid);
+        expect(register.receipt!.receiptId, original.receiptId);
+        expect(api.posts, hasLength(1));
+        expect(api.lookups, hasLength(1));
+        expect(api.lookups.single.key, api.posts.single.key);
+        expect(api.lookups.single.checkoutId, api.posts.single.checkoutId);
+        expect(register.canResend, isFalse);
+        expect(journal.record!.receipt!.receiptId, original.receiptId);
+      },
+    );
+
+    test('restart requires cashier sign-in and recovers with GET, not POST', () async {
+      final journal = FakeJournal();
+      final firstApi = FakeApi(Installation.a);
+      final original = _receipt();
+      firstApi.postResults.add(Failure.uncertain);
+      final first = await _readyRegister(journal: journal, api: firstApi);
+
+      await first.collect();
+      final saved = journal.record!;
+      expect(saved.receipt, isNull);
+      first.dispose();
+
+      // Encode and decode the durable slot as a fresh installed process would.
+      final persisted = RecordSlot.decode(saved.encode());
+      final secondJournal = FakeJournal(persisted);
+      final secondApi = FakeApi(Installation.a);
+      secondApi.lookupResults.add(original);
+      final second = Register(secondApi, secondJournal);
+
+      await second.open();
+      expect(second.view, TillView.signIn);
+      expect(second.hasHeldSale, isTrue);
+      expect(secondApi.signIns, isEmpty);
+      expect(secondApi.posts, isEmpty);
+      expect(secondApi.lookups, isEmpty);
+
+      await second.signIn('fresh-cashier-token');
+
+      expect(second.view, TillView.paid);
+      expect(secondApi.signIns, ['fresh-cashier-token']);
+      expect(secondApi.posts, isEmpty);
+      expect(secondApi.lookups, hasLength(1));
+      expect(secondApi.lookups.single.checkoutId, saved.attempt.checkoutId);
+      expect(second.receipt!.receiptId, original.receiptId);
+    });
+
+    test(
+      'access denial during lookup forces sign-in and resumes the same GET',
+      () async {
+        final journal = FakeJournal();
+        final api = FakeApi(Installation.a);
+        final original = _receipt();
+        api.postResults.add(Failure.uncertain);
+        api.lookupResults
+          ..add(Failure.access)
+          ..add(original);
+        final register = await _readyRegister(journal: journal, api: api);
+
+        await register.collect();
+        await register.check();
+
+        expect(register.view, TillView.signIn);
+        expect(register.hasHeldSale, isTrue);
+        expect(register.receipt, isNull);
+        expect(api.signedIn, isFalse);
+        expect(api.signOuts, 1);
+        expect(api.posts, hasLength(1));
+        expect(api.lookups, hasLength(1));
+        expect(register.note, contains('Sign in again'));
+
+        await register.signIn('replacement-token');
+
+        expect(register.view, TillView.paid);
+        expect(api.signIns, ['test-cashier-token', 'replacement-token']);
+        expect(api.posts, hasLength(1));
+        expect(api.lookups, hasLength(2));
+        expect(api.lookups.last.checkoutId, api.lookups.first.checkoutId);
+        expect(register.receipt!.receiptId, original.receiptId);
+      },
+    );
+  });
+
+  group('fail-closed recovery', () {
+    test(
+      'different installation is locked without API calls or replacement state',
+      () async {
+        final saved = RecordSlot(Attempt.begin(Installation.b));
+        final journal = FakeJournal(saved);
+        final api = FakeApi(Installation.a);
+        final register = Register(api, journal);
+
+        await register.open();
+
+        expect(register.view, TillView.blocked);
+        expect(register.hasHeldSale, isTrue);
+        expect(register.note, contains('installation B'));
+        expect(api.signIns, isEmpty);
+        expect(api.posts, isEmpty);
+        expect(api.lookups, isEmpty);
+        expect(journal.record!.attempt.site, Installation.b);
+        expect(journal.record!.attempt.checkoutId, saved.attempt.checkoutId);
+        expect(journal.record!.attempt.key, saved.attempt.key);
+
+        await register.signIn('ignored-token');
+        register.selectShift();
+        await register.collect();
+        expect(register.view, TillView.blocked);
+        expect(api.posts, isEmpty);
+        expect(register.receipt, isNull);
+      },
+    );
+
+    test(
+      'saved receipt restores after sign-in without a new POST or GET',
+      () async {
+        final attempt = Attempt.begin(Installation.a);
+        final original = _receipt();
+        final journal = FakeJournal(RecordSlot(attempt, receipt: original));
+        final api = FakeApi(Installation.a);
+        final register = Register(api, journal);
+
+        await register.open();
+        expect(register.view, TillView.signIn);
+        expect(register.hasHeldSale, isTrue);
+        expect(register.receipt, isNull);
+
+        await register.signIn('returning-cashier-token');
+
+        expect(register.view, TillView.paid);
+        expect(register.receipt!.receiptId, original.receiptId);
+        expect(api.posts, isEmpty);
+        expect(api.lookups, isEmpty);
+        expect(journal.record!.attempt.checkoutId, attempt.checkoutId);
+      },
+    );
+
+    test('wrong cashier token does not open a held checkout', () async {
+      final saved = RecordSlot(Attempt.begin(Installation.a));
+      final journal = FakeJournal(saved);
+      final api = FakeApi(Installation.a)..signInResult = Failure.access;
+      final register = Register(api, journal);
+
+      await register.open();
+      await register.signIn('wrong-installation-token');
+
+      expect(register.view, TillView.signIn);
+      expect(register.hasHeldSale, isTrue);
+      expect(register.receipt, isNull);
+      expect(api.posts, isEmpty);
+      expect(api.lookups, isEmpty);
+      expect(api.signOuts, 1);
+      expect(register.note, contains('Use the cashier token'));
+      expect(journal.record!.receipt, isNull);
+      expect(journal.record!.attempt.checkoutId, saved.attempt.checkoutId);
+    });
+
+    test('unreadable journal locks the till before sign-in', () async {
+      final journal = FakeJournal()..failRead = true;
+      final api = FakeApi(Installation.a);
+      final register = Register(api, journal);
+
+      await register.open();
+
+      expect(register.view, TillView.blocked);
+      expect(register.note, contains('Could not verify'));
+      expect(api.posts, isEmpty);
+      expect(api.lookups, isEmpty);
+    });
+
+    test(
+      'uncertain lookup keeps the saved checkout and blocks resend',
+      () async {
+        final journal = FakeJournal();
+        final api = FakeApi(Installation.a);
+        api.postResults.add(Failure.uncertain);
+        api.lookupResults.add(Failure.uncertain);
+        final register = await _readyRegister(journal: journal, api: api);
+
+        await register.collect();
+        await register.check();
+
+        expect(register.view, TillView.checking);
+        expect(register.canResend, isFalse);
+        expect(register.note, contains('No confirmed reply'));
+        expect(api.posts, hasLength(1));
+        expect(api.lookups, hasLength(1));
+        expect(journal.record!.receipt, isNull);
+        expect(journal.record!.reconcile, isFalse);
+      },
+    );
+
+    test(
+      'typed conflict or malformed receipt enters manual reconciliation hold',
+      () async {
+        for (final bad in <Object>[
+          Failure.conflict,
+          _receipt(totalSen: 1400),
+          _receipt(changeSen: 600),
+        ]) {
+          final journal = FakeJournal();
+          final api = FakeApi(Installation.a);
+          api.postResults.add(Failure.uncertain);
+          api.lookupResults.add(bad);
+          final register = await _readyRegister(journal: journal, api: api);
+
+          await register.collect();
+          await register.check();
+
+          expect(register.view, TillView.checking);
+          expect(register.receipt, isNull);
+          expect(register.canResend, isFalse);
+          expect(register.note, contains('Ask a manager'));
+          expect(journal.record!.reconcile, isTrue);
+          expect(journal.record!.receipt, isNull);
+          expect(api.posts, hasLength(1));
+
+          await register.resend();
+          expect(api.posts, hasLength(1));
+        }
+      },
+    );
+
+    test(
+      'mismatched receipt on the first POST is not stored or shown',
+      () async {
+        final journal = FakeJournal();
+        final api = FakeApi(Installation.a);
+        api.postResults.add(_receipt(tenderedSen: 3000, changeSen: 1500));
+        final register = await _readyRegister(journal: journal, api: api);
+
+        await register.collect();
+
+        expect(register.view, TillView.checking);
+        expect(register.hasHeldSale, isTrue);
+        expect(register.receipt, isNull);
+        expect(register.note, contains('Ask a manager'));
+        expect(journal.record!.receipt, isNull);
+        expect(journal.record!.reconcile, isTrue);
+        expect(api.posts, hasLength(1));
+        expect(api.lookups, isEmpty);
+      },
+    );
+
+    test(
+      'a restored receipt hold stays fail-closed without a lookup',
+      () async {
+        final journal = FakeJournal();
+        final api = FakeApi(Installation.a);
+        api.postResults.add(Failure.uncertain);
+        api.lookupResults.add(Failure.conflict);
+        final register = await _readyRegister(journal: journal, api: api);
+        await register.collect();
+        await register.check();
+        expect(journal.record!.reconcile, isTrue);
+
+        final persisted = RecordSlot.decode(journal.record!.encode());
+        final restartedJournal = FakeJournal(persisted);
+        final restartedApi = FakeApi(Installation.a);
+        restartedApi.lookupResults.add(Failure.uncertain);
+        final restarted = Register(restartedApi, restartedJournal);
+        await restarted.open();
+        await restarted.signIn('fresh-token');
+
+        expect(restarted.view, TillView.checking);
+        expect(restarted.canResend, isFalse);
+        expect(restarted.receipt, isNull);
+        expect(restarted.note, contains('Ask a manager'));
+        expect(restartedApi.posts, isEmpty);
+        expect(restartedApi.lookups, hasLength(1));
+        expect(restartedJournal.record!.reconcile, isTrue);
+      },
+    );
+  });
+}

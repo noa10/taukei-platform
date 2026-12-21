@@ -752,9 +752,16 @@ try {
       writeFileSync(join(state.root,"kitchen.token"),token(state.jwt,state.site,"staff-kitchen-a"),{flag:"wx",mode:0o600});
       writeFileSync(join(state.root,"cashier.token"),state.token,{flag:"wx",mode:0o600});
     }
-    console.log("Keep this terminal open. Press Ctrl+C to stop and remove both disposable installations.");
-    if (!stop.signal.aborted) await once(stop.signal,"abort");
-    if (!interrupted) throw Error("Native child exited");
+    const closeProof = process.argv.includes("--mobile-proof")
+      ? await (await import("../tests/mobile/response-loss.mjs")).serveResponseLoss(sites)
+      : undefined;
+    try {
+      console.log("Keep this terminal open. Press Ctrl+C to stop and remove both disposable installations.");
+      if (!stop.signal.aborted) await once(stop.signal,"abort");
+      if (!interrupted) throw Error("Native child exited");
+    } finally {
+      await closeProof?.();
+    }
   }
 } finally {
   await Promise.all(children.map(async child=>{
