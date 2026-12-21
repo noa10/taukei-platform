@@ -6,12 +6,14 @@ test installation.
 
 The till saves one immutable checkout attempt, including its original key,
 body, installation, merchant, outlet and cashier scope, in SQLite with a
-compare-and-swap write before the first POST. After a timeout, failed save,
-process restart or full device reboot, the till requires cashier sign-in
-again and looks up the original checkout. It never automatically sends a
-second POST. Only an authorized lookup that returns the typed
-`CHECKOUT_NOT_FOUND` response offers an explicit confirmation to resend the
-identical saved request. Wrong installation, corrupt or missing storage,
+compare-and-swap write before the first POST. After a restart or storage
+failure, the till requires sign-in and looks up the saved checkout. It never
+automatically sends a second POST. Only the session that created the attempt
+can offer an explicit resend of the identical request after an authenticated
+lookup returns `CHECKOUT_NOT_FOUND`. After restart or reauthentication, a
+missing result puts the sale on reconciliation hold. The cashier can check
+again for the original receipt but cannot resend or collect a new payment.
+Wrong installation, corrupt or missing storage,
 conflicts and mismatched receipts fail closed.
 
 ## Offline checks
