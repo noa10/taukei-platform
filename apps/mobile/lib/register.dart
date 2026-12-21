@@ -116,6 +116,7 @@ class Register extends ChangeNotifier {
     await _run(() async {
       final pending = RecordSlot(Attempt.begin(api.site));
       await journal.replace(null, pending);
+      if (_disposed) return;
       _slot = pending;
       _liveAttempt = true;
       await _resolve(post: true);
@@ -127,7 +128,10 @@ class Register extends ChangeNotifier {
   }
 
   Future<void> resend() async {
-    if (canResend) await _run(() => _resolve(post: true));
+    if (!canResend) return;
+    // Consume the single retry before sending, even if its reply is lost.
+    _liveAttempt = false;
+    await _run(() => _resolve(post: true));
   }
 
   Future<void> _resolve({required bool post}) async {
