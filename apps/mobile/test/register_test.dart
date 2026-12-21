@@ -371,7 +371,24 @@ void main() {
       },
     );
 
-    test('cold restart requires a fresh lookup before explicit retry', () async {
+    test('reauthentication cannot enable resend after an access failure', () async {
+      final journal = FakeJournal();
+      final api = FakeApi(Installation.a)
+        ..postResults.add(Failure.uncertain)
+        ..lookupResults.addAll([Failure.access, Failure.missing]);
+      final till = await _readyRegister(journal: journal, api: api);
+      addTearDown(till.dispose);
+      await till.collect();
+      await till.check();
+      expect(till.view, TillView.signIn);
+      await till.signIn('fresh-cashier-token');
+      expect(till.canResend, isFalse);
+      await till.resend();
+      expect(api.posts, hasLength(1));
+      expect(journal.record!.reconcile, isTrue);
+    });
+
+    test('cold lookup miss holds the checkout without another POST', () async {
       final journal = FakeJournal();
       final api = FakeApi(Installation.a)..postResults.add(Failure.uncertain);
       final first = await _readyRegister(journal: journal, api: api);
@@ -381,8 +398,7 @@ void main() {
 
       final restored = FakeJournal(RecordSlot.decode(journal.record!.encode()));
       final fresh = FakeApi(Installation.a)
-        ..lookupResults.add(Failure.missing)
-        ..postResults.add(_receipt());
+        ..lookupResults.addAll([Failure.missing, Failure.missing, _receipt()]);
       final till = Register(fresh, restored);
       addTearDown(till.dispose);
       await till.open();
@@ -394,15 +410,17 @@ void main() {
       await till.signIn('fresh-cashier-token');
       expect(fresh.lookups.single.checkoutId, original.checkoutId);
       expect(fresh.posts, isEmpty);
-      expect(till.canResend, isTrue);
-
+      expect(till.canResend, isFalse);
+      expect(restored.record!.reconcile, isTrue);
+      expect(till.note, contains('manager'));
       await till.resend();
+      await till.collect();
+      await till.check();
       await till.resend();
-      final retry = fresh.posts.single;
-      expect(retry.checkoutId, original.checkoutId);
-      expect(retry.key, original.key);
-      expect(retry.site, original.site);
-      expect(jsonEncode(retry.body), jsonEncode(original.body));
+      expect(fresh.posts, isEmpty);
+      expect(restored.record!.attempt.key, original.key);
+      await till.check();
+      expect(fresh.posts, isEmpty);
       expect(till.view, TillView.paid);
       expect(restored.record!.receipt, isNotNull);
     });

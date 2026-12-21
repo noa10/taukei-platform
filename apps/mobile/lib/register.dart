@@ -15,6 +15,9 @@ class Register extends ChangeNotifier {
   bool _busy = false;
   bool _disposed = false;
   bool _missing = false;
+  // Retry authority belongs only to the session that created the attempt.
+  // A journal read or a new sign-in cannot restore that authority.
+  bool _liveAttempt = false;
   String? _note;
 
   TillView get view => _view;
@@ -27,6 +30,7 @@ class Register extends ChangeNotifier {
       _view == TillView.checking ? _slot?.attempt.checkoutId : null;
   bool get canResend =>
       _view == TillView.checking &&
+      _liveAttempt &&
       _missing &&
       _slot?.reconcile == false &&
       !_busy;
@@ -55,6 +59,7 @@ class Register extends ChangeNotifier {
   Future<void> open() async {
     if (_view != TillView.loading && _view != TillView.blocked) return;
     await _run(() async {
+      _liveAttempt = false;
       _slot = await journal.read();
       _view = TillView.signIn;
       if (_slot != null && _slot!.attempt.site != api.site) {
@@ -78,6 +83,7 @@ class Register extends ChangeNotifier {
             : 'Cannot verify the cashier. Check the connection and try again.';
         return;
       }
+      _liveAttempt = false;
       _slot = await journal.read();
       if (_slot == null) {
         _view = TillView.shift;
@@ -111,6 +117,7 @@ class Register extends ChangeNotifier {
       final pending = RecordSlot(Attempt.begin(api.site));
       await journal.replace(null, pending);
       _slot = pending;
+      _liveAttempt = true;
       await _resolve(post: true);
     });
   }
@@ -142,10 +149,14 @@ class Register extends ChangeNotifier {
         api.signOut();
         _view = TillView.signIn;
         _note = 'Sign in again to check the original payment.';
-      } else if (error == Failure.missing && !post && !pending.reconcile) {
+      } else if (error == Failure.missing &&
+          !post &&
+          _liveAttempt &&
+          !pending.reconcile) {
         _missing = true;
         _note = 'No receipt found yet. Check again or resend the saved request once.';
-      } else if (error == Failure.conflict ||
+      } else if ((!post && error == Failure.missing) ||
+          error == Failure.conflict ||
           error is FormatException ||
           pending.reconcile) {
         if (!pending.reconcile) {
