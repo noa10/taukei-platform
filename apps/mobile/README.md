@@ -1,0 +1,76 @@
+# Tauke merchant checkout recovery
+
+Synthetic Flutter debug client for the TK-004 checkout recovery slice. Debug
+builds target loopback installation `a` or `b`. Release builds show no approved
+test installation.
+
+The till saves one immutable checkout attempt, including its original key,
+body, installation, merchant, outlet and cashier scope, in SQLite with a
+compare-and-swap write before the first POST. After a timeout, failed save,
+process restart or full device reboot, the till requires cashier sign-in
+again and looks up the original checkout. It never automatically sends a
+second POST. Only an authorized lookup that returns the typed
+`CHECKOUT_NOT_FOUND` response offers an explicit confirmation to resend the
+identical saved request. Wrong installation, corrupt or missing storage,
+conflicts and mismatched receipts fail closed.
+
+## Offline checks
+
+From `apps/mobile`:
+
+```sh
+flutter pub get --offline
+flutter analyze --no-pub
+flutter test --no-pub
+```
+
+Debug driver builds for the synthetic tests:
+
+```sh
+flutter build apk --debug --no-pub -t test_driver/merchant.dart --dart-define=TAUKEI_INSTALLATION=b
+flutter build ios --debug --simulator --no-codesign --no-pub -t test_driver/merchant.dart
+```
+
+`test_driver/merchant.dart` enables the Flutter driver extension for test
+builds only. It is not an entrypoint for a shipped release.
+
+## Live synthetic response-loss check
+
+From the repository root, after building the API:
+
+```sh
+node scripts/native.mjs up --mobile-proof
+```
+
+`--mobile-proof` keeps the disposable A/B stacks running and adds two
+loopback-only proxies at `http://127.0.0.1:3181` (installation A) and
+`http://127.0.0.1:3182` (installation B). Each proxy forwards to the real
+synthetic API at 3101 or 3102. A successful sale POST commits in PostgreSQL,
+the proxy checks the order, payment, allocation, receipt, outbox event and
+checkout-request counts, and then drops only that response. A lookup GET must
+return the original response with all six counts unchanged. The proxy binds
+only to `127.0.0.1` and exists only in this test command.
+
+Point the app under test at the appropriate proof port. On an iOS Simulator,
+use an isolated SSH loopback forward to the disposable fixtures. On an Android
+emulator, add loopback `adb reverse` mappings for the API port plus the driver
+forward used by `test_driver/recovery.dart`. Supply each installation's
+short-lived `cashier.token` to the driver on stdin. Never print the token or
+check the test token file into source control.
+
+For each virtual device:
+
+1. Clean the app container, install the driver build for the matching
+   installation and launch it.
+2. Run `test_driver/recovery.dart` with `submit`. Confirm the fixture logged
+   one committed sale and dropped its response, then confirm the screen says
+   `Checking payment` and offers no new collection.
+3. Force-stop the app and reboot the simulator or emulator. Relaunch and run
+   the driver with `recover`. Sign in with the original synthetic cashier
+   token and confirm the same receipt ID, RM15 paid, RM20 tendered and RM5
+   change. The fixture must log the GET recovery with unchanged counts.
+
+These checks cover virtual devices and synthetic loopback data. Signed
+physical Android and iPhone builds, hardware-backed credential storage,
+production TLS/network conditions, real staff accounts and a manager
+reconciliation UI remain separate acceptance work.
