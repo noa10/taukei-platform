@@ -39,7 +39,7 @@ export function validateProxyEnvironment(
 }
 
 export default defineConfig(({command})=>{
-  const build={build:{target:"es2022"}}
+  const build={build:{target:"es2022",rollupOptions:{input:["index.html","kitchen.html"]}}}
   if(command==="build")return build
   const target=validateProxyEnvironment(process.env.TAUKEI_API_TARGET,process.env.VITE_TAUKEI_INSTALLATION_ID).target
   const proxy={"/api":{target,changeOrigin:true}}
