@@ -371,6 +371,27 @@ void main() {
       },
     );
 
+    test('a second missing lookup cannot authorize another resend', () async {
+      final journal = FakeJournal();
+      final api = FakeApi(Installation.a)
+        ..postResults.addAll([Failure.uncertain, Failure.uncertain])
+        ..lookupResults.addAll([Failure.missing, Failure.missing, _receipt()]);
+      final till = await _readyRegister(journal: journal, api: api);
+      addTearDown(till.dispose);
+      await till.collect();
+      await till.check();
+      expect(till.canResend, isTrue);
+      await till.resend();
+      await till.check();
+      expect(till.canResend, isFalse);
+      expect(journal.record!.reconcile, isTrue);
+      await till.resend();
+      expect(api.posts, hasLength(2));
+      expect(api.posts.last.key, api.posts.first.key);
+      await till.check();
+      expect(till.view, TillView.paid);
+    });
+
     test('reauthentication cannot enable resend after an access failure', () async {
       final journal = FakeJournal();
       final api = FakeApi(Installation.a)

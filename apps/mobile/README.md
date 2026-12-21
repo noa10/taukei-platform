@@ -9,8 +9,8 @@ body, installation, merchant, outlet and cashier scope, in SQLite with a
 compare-and-swap write before the first POST. After a restart or storage
 failure, the till requires sign-in and looks up the saved checkout. It never
 automatically sends a second POST. Only the session that created the attempt
-can offer an explicit resend of the identical request after an authenticated
-lookup returns `CHECKOUT_NOT_FOUND`. After restart or reauthentication, a
+can offer one explicit resend of the identical request after an authenticated
+lookup returns `CHECKOUT_NOT_FOUND`. After a resend, restart or reauthentication, a
 missing result puts the sale on reconciliation hold. The cashier can check
 again for the original receipt but cannot resend or collect a new payment.
 Wrong installation, corrupt or missing storage,
