@@ -1,0 +1,47 @@
+@font-face {font-family:"DM Sans";src:url(/kitchen/dm-sans.woff2) format("woff2");font-weight:400 800;font-display:swap}
+@font-face {font-family:Fraunces;src:url(/kitchen/fraunces.woff2) format("woff2");font-weight:575;font-display:swap}
+:root {font: 100%/1.45 "DM Sans",sans-serif; color:#092718; background:#faf7ed; --green:#005a35; --line:#d8dfd2; --paper:#fffefa}
+* {box-sizing:border-box}
+[hidden] {display:none!important}
+body, h1, h2, h3, p {margin:0}
+button,input {font:inherit;min-height:48px;border-radius:8px;border:1px solid var(--line);padding:10px 18px}
+button {cursor:pointer;font-weight:700;background:transparent;color:var(--green);border-color:#8ba795;border-radius:100px}
+button:hover {background:#e6efe5}
+button:focus-visible,input:focus-visible {outline:3px solid var(--green);outline-offset:3px}
+button:disabled {cursor:wait;opacity:.7}
+header,.title,.ticket-top,h2 {display:flex;align-items:center;gap:16px}
+header {padding:12px max(5vw,(100vw - 1320px)/2);border-bottom:1px solid var(--line);min-height:76px;flex-wrap:wrap;background:var(--paper)}
+#site {color:#476352;border-left:1px solid var(--line);padding-left:16px}
+#connection {margin-left:auto;background:#ffedcb;color:#764400;border-radius:24px;padding:5px 14px;font-weight:700;font-size:.94rem}
+#connection[data-live] {background:#c9f9dc;color:#005a35}
+#connection:before {content:"";display:inline-block;width:8px;height:8px;background:currentColor;border-radius:50%;margin-right:8px}
+main {max-width:1320px;width:90%;margin:36px auto 60px}
+h1 {font:575 clamp(2.1rem,4.8vw,3.8rem)/1.06 Fraunces,Georgia,serif;letter-spacing:-.04em}
+.title,.ticket-top,h2 {justify-content:space-between}
+.title {margin-bottom:32px}
+#lanes {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px}
+h2 {padding:0 0 12px;border-bottom:3px solid #a3600a;font-size:1.24rem}
+h2 span {font-size:1rem;background:#eee8d8;min-width:32px;text-align:center;padding:4px 8px;border-radius:24px}
+#prep-title {border-color:#438285}
+#ready-title {border-color:var(--green)}
+#ready-count {background:#72f3ae}
+article,form {background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:22px;box-shadow:0 3px 0 #09271808}
+article {margin-top:16px;overflow-wrap:anywhere}
+h3 {font-size:1.55rem;letter-spacing:-.025em}
+time {color:#4f6458;font-weight:600;font-variant-numeric:tabular-nums}
+.ticket-top {padding-bottom:14px;margin-bottom:16px;border-bottom:1px dashed #b8c5b7}
+.item {display:flex;align-items:baseline;gap:12px;font-weight:700;font-size:1.14rem}
+.item + .item {margin-top:14px}
+.qty {font-variant-numeric:tabular-nums;min-width:34px;text-align:center;background:#e6efe5;padding:4px 6px;color:var(--green);border-radius:8px}
+.extra {color:#405b4b;font-size:1rem;font-weight:500;margin-top:3px}
+article button,form button {width:100%;background:var(--green);border-color:var(--green);color:white;margin-top:24px}
+article button:hover,form button:hover {background:#093c28}
+#ready article {background:#f2fcf1}
+.empty {color:#566a5b;text-align:center;padding:28px 8px}
+form {max-width:450px;margin:10vh auto 18px;padding:clamp(22px,4vw,36px)}
+form h1 {font-size:2.55rem;margin:12px 0}
+.eyebrow {font-size:.85rem;color:var(--green);font-weight:800;letter-spacing:.09em;text-transform:uppercase}
+label {display:block;font-weight:700;margin:20px 0 6px}
+input {width:100%;border-color:#81988a}
+#message:not(:empty) {text-align:center;margin:12px 0;color:#85331f;font-weight:600}
+@media(max-width:800px){#lanes {grid-template-columns:1fr}header {gap:10px}#site {display:none}header button {padding-inline:10px}main {margin-top:22px}.title {margin-bottom:20px}}

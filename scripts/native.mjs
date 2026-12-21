@@ -679,6 +679,9 @@ function startSite(site,port,apiPort) {
   query("\\i db/seeds/0001_synthetic.sql");
   query(`\\i db/migrations/0003_auth_boundaries.sql
     SELECT admin_bind_installation('${site}', 'merchant-synthetic', 'outlet-synthetic', '${host}:${apiPort}');`);
+  query(`\\set site ${site}
+    \\i db/migrations/0004_kitchen.sql
+    \\i db/seeds/0004_kitchen.sql`);
   state.query = query;
   for (const entry of ["main","worker"]) {
     const child = spawn(process.execPath,[`apps/api/dist/${entry}.js`],{
@@ -726,9 +729,14 @@ try {
     jwtKeys:{a:sites.a.jwt,b:sites.b.jwt},
   });
   await Promise.all(["a","b"].map(ready));
+  if (command === "smoke" && process.argv.includes("--kitchen")) {
+    const { kitchenChecks } = await import("../tests/kitchen/live.mjs");
+    await kitchenChecks(sites);
+  }
   console.log("Native A/B passed including job isolation, post-commit loss, SQL reconciliation and auth/role boundaries");
   if (command==="up") {
     for (const state of Object.values(sites)) {
+      writeFileSync(join(state.root,"kitchen.token"),token(state.jwt,state.site,"staff-kitchen-a"),{flag:"wx",mode:0o600});
       writeFileSync(join(state.root,"cashier.token"),state.token,{flag:"wx",mode:0o600});
     }
     console.log("Keep this terminal open. Press Ctrl+C to stop and remove both disposable installations.");

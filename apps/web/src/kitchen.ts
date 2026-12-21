@@ -1,0 +1,237 @@
+import "./kitchen.css"
+import { KitchenBoard, TicketConflict, type Stage, type Ticket } from "./kitchen-board"
+
+const root = "/api/v1"
+const expected = import.meta.env.VITE_TAUKEI_INSTALLATION_ID?.trim()
+const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
+const connection = get("connection")
+const workspace = get("workspace")
+const message = get("message")
+const signIn = get<HTMLFormElement>("signin")
+const signOut = get<HTMLButtonElement>("signout")
+const token = get<HTMLInputElement>("token")
+const refresh = get<HTMLButtonElement>("refresh")
+const clock = new Intl.DateTimeFormat("en-MY", {
+  hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kuala_Lumpur",
+})
+const empty: Record<Stage, string> = {
+  queued: "No new orders", preparing: "No orders in preparation", ready: "No orders ready yet",
+}
+
+class AccessEnded extends Error {}
+type Session = { installationId: string; outletId: string; staffId: string; csrfToken: string }
+let session: Session | undefined
+let stream: EventSource | undefined
+let generation = 0
+let retry: number | undefined
+let failures = 0
+
+async function request(path: string, options: RequestInit = {}) {
+  const response = await fetch(root + path, {
+    cache: "no-store", redirect: "error", signal: AbortSignal.timeout(8000), ...options,
+  })
+  if ([401, 403, 421].includes(response.status)) throw new AccessEnded()
+  if (response.status === 409) throw new TicketConflict()
+  if (!response.ok) throw new Error("Request failed")
+  if (response.status !== 204) return response.json()
+}
+
+function status(text: string, live = false) {
+  connection.textContent = text
+  connection.toggleAttribute("data-live", live)
+}
+
+function disconnect() {
+  generation++
+  clearTimeout(retry)
+  stream?.close()
+  stream = undefined
+  workspace.hidden = true
+  for (const key of Object.keys(empty)) get(key).replaceChildren()
+}
+
+function askForAccess(reason = "") {
+  disconnect()
+  session = undefined
+  status("Signed out")
+  get("site").textContent = ""
+  signIn.hidden = false
+  signOut.hidden = true
+  message.textContent = reason
+}
+
+function lost(error: unknown, current: number) {
+  if (generation !== current) return
+  if (error instanceof AccessEnded) {
+    askForAccess("Kitchen access ended. Sign in with a kitchen staff token.")
+    return
+  }
+  disconnect()
+  status("Reconnecting…")
+  message.textContent = error instanceof TicketConflict ?
+    "The order changed. Checking the kitchen again…" :
+    "Connection interrupted. Waiting for current orders…"
+  retry = window.setTimeout(connect, Math.min(1000 * 2 ** failures++, 10000))
+}
+
+function element(tag: string, text: string, className = "") {
+  const node = document.createElement(tag)
+  node.className = className
+  node.textContent = text
+  return node
+}
+
+function render(board: KitchenBoard, current: number) {
+  const tickets = board.list()
+  const focus = document.activeElement?.closest("article")?.dataset.order
+  for (const stage of Object.keys(empty) as Stage[]) {
+    const lane = get(stage)
+    const orders = tickets.filter(t => t.stage === stage)
+    get(stage + "-count").textContent = String(orders.length)
+    lane.replaceChildren()
+    if (!orders.length) lane.append(element("p", empty[stage], "empty"))
+    for (const ticket of orders) {
+      const card = element("article", "")
+      card.dataset.order = ticket.orderId
+      card.dataset.revision = String(ticket.revision)
+      const top = element("div", "", "ticket-top")
+      top.append(element("h3", "#" + ticket.orderNumber), element("time", clock.format(new Date(ticket.createdAt))))
+      card.append(top)
+      for (const item of ticket.items) {
+        const row = element("div", "", "item")
+        const detail = element("div", item.name)
+        for (const modifier of item.modifiers) detail.append(element("p", "+ " + modifier, "extra"))
+        row.append(element("span", String(item.quantity), "qty"), detail)
+        card.append(row)
+      }
+      if (stage !== "ready") {
+        const button = document.createElement("button")
+        button.textContent = stage === "queued" ? "Start preparing" : "Mark ready"
+        button.setAttribute("aria-label", button.textContent + " order " + ticket.orderNumber)
+        button.onclick = () => void advance(ticket, button, current)
+        card.append(button)
+      }
+      lane.append(card)
+      if (ticket.orderId === focus) (card.querySelector("button") ?? refresh).focus({ preventScroll: true })
+    }
+  }
+}
+
+async function advance(ticket: Ticket, button: HTMLButtonElement, current: number) {
+  if (!session || current !== generation) return
+  button.disabled = true
+  button.textContent = "Updating…"
+  try {
+    await request(`/kitchen/tickets/${ticket.orderId}/advance`, {
+      method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": session.csrfToken },
+      body: JSON.stringify({ revision: ticket.revision }),
+    })
+    // The outbox is asynchronous. Never infer the next stage from a click.
+    window.setTimeout(() => {
+      if (current === generation && button.isConnected) void connect()
+    }, 5000)
+  } catch (error) {
+    lost(error, current)
+  }
+}
+
+async function connect() {
+  disconnect()
+  const current = generation
+  status("Connecting…")
+  const board = new KitchenBoard()
+  try {
+    const identity: Session = await request("/auth/session")
+    if (generation !== current) return
+    if (!expected || identity.installationId !== expected || !identity.outletId || !identity.csrfToken ||
+        (session && (session.staffId !== identity.staffId || session.outletId !== identity.outletId))) {
+      throw new AccessEnded()
+    }
+    session = identity
+    get("site").textContent = "Kitchen · " + expected.toUpperCase()
+    signIn.hidden = true
+    signOut.hidden = false
+    let ready = false
+    const verify = (value: Session) => {
+      if (value.installationId !== expected || value.outletId !== identity.outletId) throw new AccessEnded()
+    }
+    const source = new EventSource(root + "/kitchen/stream")
+    stream = source
+    source.onerror = () => lost(new Error("Disconnected"), current)
+    source.addEventListener("access-ended", () => lost(new AccessEnded(), current))
+    source.addEventListener("order.updated", event => {
+      if (generation !== current) return
+      try {
+        const ticket = JSON.parse(event.data)
+        if (ticket.eventId !== event.lastEventId) throw new TicketConflict()
+        if (board.apply(ticket) && ready) render(board, current)
+      } catch (error) {
+        lost(error, current)
+      }
+    })
+    // Subscribe first. While REST is in flight the board buffers newer events.
+    source.addEventListener("ready", async event => {
+      if (generation !== current) return
+      try {
+        verify(JSON.parse(event.data))
+        const snapshot = await request("/kitchen/tickets")
+        if (generation !== current) return
+        verify(snapshot)
+        board.merge(snapshot.tickets)
+        ready = true
+        failures = 0
+        render(board, current)
+        workspace.hidden = false
+        message.textContent = ""
+        status("Live", true)
+      } catch (error) {
+        lost(error, current)
+      }
+    })
+  } catch (error) {
+    if (!session && error instanceof AccessEnded && generation === current) askForAccess()
+    else lost(error, current)
+  }
+}
+
+signIn.onsubmit = async event => {
+  event.preventDefault()
+  const submit = signIn.querySelector("button")!
+  if (submit.disabled) return
+  submit.disabled = true
+  const headers = { Authorization: "Bearer " + token.value.trim() }
+  token.value = ""
+  try {
+    const snapshot = await request("/kitchen/tickets", { credentials: "omit", headers })
+    if (!expected || snapshot.installationId !== expected) throw new AccessEnded()
+    await request("/auth/session", { method: "POST", headers })
+    message.textContent = ""
+    await connect()
+  } catch (error) {
+    askForAccess(error instanceof AccessEnded ? "This token does not grant kitchen access here." :
+      "Could not reach the kitchen. Check your connection and try again.")
+  } finally {
+    submit.disabled = false
+  }
+}
+
+signOut.onclick = async () => {
+  if (!session) return
+  disconnect()
+  status("Signing out…")
+  try {
+    await request("/auth/session", { method: "DELETE", headers: { "X-CSRF-Token": session.csrfToken } })
+    askForAccess()
+  } catch (error) {
+    if (error instanceof AccessEnded) askForAccess()
+    else {
+      status("Offline")
+      message.textContent = "Sign-out could not be confirmed. Retry before leaving this device."
+    }
+  }
+}
+
+refresh.onclick = () => void connect()
+window.addEventListener("pagehide", disconnect)
+window.addEventListener("pageshow", event => { if (event.persisted) void connect() })
+void connect()
