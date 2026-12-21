@@ -371,6 +371,42 @@ void main() {
       },
     );
 
+    test('cold restart requires a fresh lookup before explicit retry', () async {
+      final journal = FakeJournal();
+      final api = FakeApi(Installation.a)..postResults.add(Failure.uncertain);
+      final first = await _readyRegister(journal: journal, api: api);
+      await first.collect();
+      final original = api.posts.single;
+      first.dispose();
+
+      final restored = FakeJournal(RecordSlot.decode(journal.record!.encode()));
+      final fresh = FakeApi(Installation.a)
+        ..lookupResults.add(Failure.missing)
+        ..postResults.add(_receipt());
+      final till = Register(fresh, restored);
+      addTearDown(till.dispose);
+      await till.open();
+      await till.resend();
+      expect(fresh.lookups, isEmpty);
+      expect(fresh.posts, isEmpty);
+      expect(till.canResend, isFalse);
+
+      await till.signIn('fresh-cashier-token');
+      expect(fresh.lookups.single.checkoutId, original.checkoutId);
+      expect(fresh.posts, isEmpty);
+      expect(till.canResend, isTrue);
+
+      await till.resend();
+      await till.resend();
+      final retry = fresh.posts.single;
+      expect(retry.checkoutId, original.checkoutId);
+      expect(retry.key, original.key);
+      expect(retry.site, original.site);
+      expect(jsonEncode(retry.body), jsonEncode(original.body));
+      expect(till.view, TillView.paid);
+      expect(restored.record!.receipt, isNotNull);
+    });
+
     test('restart requires cashier sign-in and recovers with GET, not POST', () async {
       final journal = FakeJournal();
       final firstApi = FakeApi(Installation.a);
