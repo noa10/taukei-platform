@@ -141,7 +141,9 @@ describe("Tauke POS design language",()=>{
   const sha256=(path:string):string=>createHash("sha256").update(readFileSync(new URL(path,import.meta.url))).digest("hex")
 
   it("keeps the shared POS stylesheet identical to the approved Tauke source",()=>{
-    expect(sha256("./tauke-pos.css")).toBe("7ce16aa2e51083366370d3b531321e0a10c3c82b026a49990c400e72007a137a")
+    // Compare the LF text from noa10/taukei@44881f1 across Git checkout modes.
+    const css=readFileSync(new URL("./tauke-pos.css",import.meta.url),"utf8").replaceAll("\r\n","\n")
+    expect(createHash("sha256").update(css).digest("hex")).toBe("25b66ff8da393288c0474bf58bad9427c7e81e004f48d702b212fa9123b4aa10")
   })
 
   it("bundles the approved fonts, licenses, wordmark and receipt icon unchanged",()=>{
