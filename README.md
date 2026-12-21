@@ -84,3 +84,11 @@ The slice uses a synthetic pre-opened shift, fixed RM15 menu fixture and local c
 ## Cleanup
 
 For Docker: `node scripts/site.mjs a down` and `node scripts/site.mjs b down`; add `-v` only to erase disposable site data. Keep `.runtime` while reusing volumes. For failures inspect `node scripts/site.mjs a logs --tail 50 api worker db` locally. Do not deploy this fixture.
+
+## TK-008 isolated restore drill
+
+After the native prerequisites and build, run `node scripts/native.mjs restore` with matching PostgreSQL tools including pg_dump. Use synthetic data only. The command creates disposable A/B clusters, runs baseline sales, then runs the restore drill instead of the longer auth suite.
+
+The drill checks installation, host, port, database and data directory, exercises swapped-target rejection, and dumps A to memory (16 MiB fixture limit). It creates a new database named restore_a on A's cluster. It never replaces either live database. While the restore transaction is open, B must acknowledge a new RM15 sale before A commits. The drill compares restored counts, payment digest, manager export and B's previous payments. An additional A receipt committed after backup must remain visible only on the original A.
+
+The TK-008 JSON line reports milliseconds. The loss window is bounded from dump start to simulated incident just after the extra sale. Recovery runs from that incident through target verification, restore, concurrent B sale and reconciliation. This measures database recovery on an intact cluster with existing roles. It excludes host replacement, traffic cutover and production-scale backup storage. Normal native cleanup removes both disposable clusters.
