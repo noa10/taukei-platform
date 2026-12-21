@@ -2,6 +2,8 @@
 
 Use Node 24+ and pnpm 10.33.2. Use only disposable synthetic data. Never paste tokens or environment files into evidence.
 
+The browser till uses the same Tauke POS design language as the Tauke website: the shared `tauke-pos.css` components, bundled DM Sans and Fraunces fonts, and the approved receipt wordmark and icon. See `apps/web/README.md` for the pinned design assets and checks.
+
 ## Run
 
 ### Docker Desktop (Linux containers, Compose v2)
