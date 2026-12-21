@@ -136,7 +136,9 @@ try {
     form.requestSubmit()
   })
   await waitForText("#pending-heading","Checking payment")
-  await page.waitForTimeout(250)
+  // The pending view can appear before the session probe completes.
+  // Keep the response gated until interception, then check the final POST total too.
+  for(let i=0;i<150 && doubleSubmitRequests===0;i++) await page.waitForTimeout(100)
   assert.equal(doubleSubmitRequests,1)
   releaseDoubleSubmit()
   await waitForVisible("#receipt-stage")
