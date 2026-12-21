@@ -4,6 +4,10 @@ import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+if (process.platform === 'win32') {
+  throw Error('Contract drift check requires Linux or macOS; Windows native verification uses WINDOWS-NATIVE.md');
+}
+
 const root = fileURLToPath(new URL('../../', import.meta.url));
 if (!process.argv[2]) throw Error('Pass the pinned generator jar path');
 const jar = resolve(process.argv[2]);
