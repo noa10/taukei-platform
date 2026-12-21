@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#faf7ed">
+    <link rel="icon" href="/kitchen/tauke-receipt-icon.svg">
+    <title>Kitchen · Tauke</title>
+  </head>
+  <body>
+    <header>
+      <img src="/kitchen/tauke-receipt-logo.svg" width="109" height="27" alt="Tauke">
+      <div id="site"></div>
+      <span id="connection" role="status">Connecting…</span>
+      <button id="signout" hidden>Sign out</button>
+    </header>
+    <main>
+      <form id="signin" hidden>
+        <p class="eyebrow">Kitchen access</p>
+        <h1>Open your kitchen</h1>
+        <p>Use the kitchen staff token for this installation.</p>
+        <label for="token">Staff token</label>
+        <input id="token" type="password" autocomplete="off" spellcheck="false" required>
+        <button type="submit">Sign in</button>
+      </form>
+      <div id="message" role="alert"></div>
+      <section id="workspace" hidden>
+        <div class="title">
+          <h1>Kitchen</h1>
+          <button id="refresh">Refresh</button>
+        </div>
+        <div id="lanes">
+          <section class="lane" aria-labelledby="new-title">
+            <h2 id="new-title">New <span id="queued-count"></span></h2>
+            <div id="queued"></div>
+          </section>
+          <section class="lane" aria-labelledby="prep-title">
+            <h2 id="prep-title">Preparing <span id="preparing-count"></span></h2>
+            <div id="preparing"></div>
+          </section>
+          <section class="lane" aria-labelledby="ready-title">
+            <h2 id="ready-title">Ready <span id="ready-count"></span></h2>
+            <div id="ready"></div>
+          </section>
+        </div>
+      </section>
+    </main>
+    <script type="module" src="/src/kitchen.ts"></script>
+  </body>
+</html>

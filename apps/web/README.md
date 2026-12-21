@@ -74,6 +74,30 @@ corepack pnpm --filter @taukei/web e2e
 
 `e2e:installation` uses the real Site A and Site B origins in one browser context. It drops and recovers Site A's checkout, pays independently on Site B, then returns to Site A to recover its original receipt. Site B never looks up Site A's checkout; Site A does. Set `TAUKEI_E2E_TOKEN_A`, `TAUKEI_E2E_TOKEN_B` and, if needed, `TAUKEI_E2E_URL` / `TAUKEI_E2E_URL_B`.
 
+## Kitchen board (TK-011)
+
+The kitchen board is the Vite multi-page entry `kitchen.html` plus `src/kitchen.ts`, `src/kitchen-board.ts`, `src/kitchen.css` and the self-hosted assets under `public/kitchen`. Its internal API routes are excluded from the frozen OpenAPI contract.
+
+- `GET /api/v1/kitchen/tickets` returns the authoritative snapshot for the signed-in staff member's installation, merchant and outlet scope. Access requires both normal staff authentication and an explicit `kitchen_access` grant.
+- `GET /api/v1/kitchen/stream` is a same-origin SSE stream. It emits `ready`, then `order.updated` frames with an event ID matching the `id:` field. It re-authenticates on refresh, background heartbeats and reconnect, and closes with `access-ended` when the session is revoked or the staff version changes.
+- `POST /api/v1/kitchen/tickets/{orderId}/advance` accepts only `{ "revision": current }` and queues the next outbox revision for that explicit cook action. A stale or simultaneous action returns `409 TICKET_REVISION_CONFLICT`, and an out-of-scope or unknown order returns `404 TICKET_NOT_FOUND`. The API never prints, collects payment or changes the sale ledger.
+
+Migration `0004_kitchen.sql` creates the private `kitchen_access` and `kitchen_tickets` tables. The trigger on new orders pins the destination installation and scope. Publication, projection and the outbox notification commit together. Revisions 1, 2 and 3 map to `queued`, `preparing` and `ready`. Exact duplicate publication is a no-op, stale revisions are ignored, and a changed body at the same revision raises `TICKET_REVISION_CONFLICT`.
+
+The browser signs in through the existing HTTP-only session cookie and CSRF flow, keeps the bearer token only in memory, rejects foreign installation or outlet metadata before rendering, applies only higher revisions and rebuilds from REST after a disconnect or reconnect. It clears the board immediately when access ends.
+
+Checks:
+
+```sh
+corepack pnpm build
+node --test tests/kitchen/reconnect.test.mjs
+node scripts/native.mjs smoke --kitchen
+```
+
+`smoke --kitchen` runs disposable A/B PostgreSQL fixtures. It covers rollback before commit, worker crash/reclaim and exact redelivery, duplicate and older frames, quiescent REST snapshots, simultaneous advance conflicts, conflicting event bodies, forged `pg_notify` payloads, cross-installation and role denials, cookie and staff-version revocation disconnect, and unchanged payment, receipt and print counts. The assertions inspect the real database, API, projection and compiled board.
+
+For the real-browser check, keep `node scripts/native.mjs up` running and note the printed `a disposable directory` path. Start a loopback Vite server for A with `TAUKEI_API_TARGET=http://127.0.0.1:3101` and `VITE_TAUKEI_INSTALLATION_ID=a`, then run `node apps/web/tests/kitchen.mjs` with `TAUKEI_TEST_SITE_DIR` set to that disposable directory path and `CHROMIUM_BIN` set to an installed Chromium headless shell. The test signs in, creates a real synthetic sale, advances it through queued/preparing/ready, reloads, re-subscribes, revokes the cookie without a board request, and asserts one visible copy, no token leakage in storage, no unexpected writes, no page errors and zero `window.print` calls.
+
 ## Contract readback
 
 - `POST /api/v1/sales` returns `201` for a commit or same-key/fingerprint replay; `apps/api/src/sales.controller.ts` documents this as "Sale committed or original result replayed". The API stores and replays the response from `checkout_requests.response` in `db/migrations/0001_sales_authority.sql`. Migration `0002_idempotency_retirement.sql` keeps durable retired keys that take precedence on POST (`409 IDEMPOTENCY_KEY_RETIRED`) while GET still resolves a settled checkout's original receipt.

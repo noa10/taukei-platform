@@ -1,68 +1,56 @@
-// TK-011 contract model. The transport, server authorization and REST snapshot
-// are simulated here. This test does not establish runtime isolation.
-import assert from "node:assert/strict";
-import test from "node:test";
+import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
+import test from "node:test"
+import { KitchenBoard, TicketConflict } from "../../apps/web/src/kitchen-board.ts"
 
-function kitchen(session) {
-  const tickets = new Map();
-  let generation = 0;
-  let connected = false;
-  function disconnect() {
-    connected = false;
-    generation++;
-  }
-  function subscribe(installation) {
-    if (!session.active || installation !== session.installation) throw Error("forbidden");
-    connected = true;
-    const current = ++generation;
-    return (source, event) => {
-      if (!session.active) {
-        disconnect();
-        tickets.clear();
-        return;
-      }
-      if (!connected || current !== generation || source !== installation) return;
-      if (event.schemaVersion !== 1 || event.type !== "order.updated" ||
-          !event.orderId || !event.eventId || !Number.isSafeInteger(event.revision) ||
-          event.revision < 1) return;
-      if ((tickets.get(event.orderId)?.revision ?? 0) < event.revision) {
-        tickets.set(event.orderId, event);
-      }
-    };
-  }
-  return { tickets, subscribe, disconnect, connected: () => connected };
+const queued = {
+  schemaVersion: 1, type: "order.updated", eventId: randomUUID(), orderId: randomUUID(),
+  orderNumber: "10", revision: 1, stage: "queued", createdAt: "2026-12-21T01:00:00.000Z",
+  items: [{name: "Nasi Lemak Ayam", quantity: 1, modifiers: ["Extra Ayam"]}],
 }
+const preparing = { ...queued, eventId: randomUUID(), revision: 2, stage: "preparing" }
+const ready = { ...queued, eventId: randomUUID(), revision: 3, stage: "ready" }
+const second = { ...queued, eventId: randomUUID(), orderId: randomUUID(), orderNumber: "2" }
 
-const paid = { schemaVersion: 1, type: "order.updated", eventId: "e1",
-  orderId: "one", revision: 1, status: "paid" };
-const preparing = { ...paid, eventId: "e2", revision: 2, status: "preparing" };
+test("live revision beats delayed REST, including duplicates and an independent order", () => {
+  const board = new KitchenBoard()
+  board.apply(preparing)
+  board.merge([queued,second])
+  assert.equal(board.apply({...preparing}),false)
+  for (let n=0; n<10; n++) assert.equal(board.apply(queued),false)
+  assert.deepEqual(board.list(),[second,preparing])
+  board.apply(ready)
+  board.merge([preparing])
+  assert.deepEqual(board.list(),[second,ready])
+})
 
-test("one ticket survives duplicate, stale and reordered events across a REST refresh", () => {
-  const view = kitchen({ active: true, installation: "a" });
-  const old = view.subscribe("a");
-  old("a", paid);
-  view.disconnect();
-  old("a", preparing);
-  assert.equal(view.tickets.get("one"), paid);
-  const receive = view.subscribe("a");
-  const restSnapshot = [preparing];
-  for (const row of restSnapshot) receive("a", row);
-  receive("a", preparing);
-  receive("a", paid);
-  old("a", { ...preparing, revision: 3 });
-  receive("b", { ...preparing, revision: 4 });
-  assert.deepEqual([...view.tickets.values()], [preparing]);
-});
+test("REST rebuilds a fresh board after a disconnected client missed updates", () => {
+  const old = new KitchenBoard()
+  old.apply(queued)
+  const board = new KitchenBoard()
+  board.merge([ready])
+  old.apply(preparing)
+  assert.deepEqual(board.list(),[ready])
+})
 
-test("foreign subscription denied and revoked session stops receiving", () => {
-  const session = { active: true, installation: "a" };
-  const view = kitchen(session);
-  assert.throws(() => view.subscribe("b"), /forbidden/);
-  const receive = view.subscribe("a");
-  receive("a", paid);
-  session.active = false;
-  receive("a", preparing);
-  assert.equal(view.connected(), false);
-  assert.equal(view.tickets.size, 0);
-  assert.throws(() => view.subscribe("a"), /forbidden/);
-});
+test("same revision with changed identity, items or order metadata is a conflict", () => {
+  const board = new KitchenBoard()
+  board.apply(queued)
+  for (const update of [
+    { ...queued, eventId: randomUUID() },
+    { ...queued, items: [{ ...queued.items[0], quantity:2 }] },
+    { ...preparing, orderNumber:"3" },
+    { ...preparing, eventId:queued.eventId },
+    { ...second, eventId:queued.eventId },
+  ]) assert.throws(() => board.apply(update), TicketConflict)
+  assert.deepEqual(board.list(),[queued])
+})
+
+test("reject invalid event envelopes and unknown revisions", () => {
+  const board = new KitchenBoard()
+  for (const change of [{schemaVersion:0},{type:"payment.created"},{eventId:""},{orderId:null},
+    {revision:0},{revision:2},{stage:"done"},{revision:4,stage:null},{items:[]},{items:[{}]}]) {
+    assert.throws(() => board.apply({...queued,...change}),TicketConflict)
+  }
+  assert.deepEqual(board.list(),[])
+})

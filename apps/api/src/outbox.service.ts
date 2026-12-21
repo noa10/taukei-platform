@@ -37,6 +37,9 @@ export class OutboxService {
         for (const notification of claimed) {
           try {
             if (
+              notification.payload.schemaVersion !== 1 ||
+              notification.payload.eventId !== notification.id ||
+              notification.job_id !== `order.updated:${notification.order_id}:${notification.revision}` ||
               notification.payload.type !== "order.updated" ||
               notification.payload.orderId !== notification.order_id ||
               notification.payload.revision !== notification.revision
