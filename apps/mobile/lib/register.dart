@@ -17,7 +17,7 @@ class Register extends ChangeNotifier {
   bool _missing = false;
   // Retry authority belongs only to the session that created the attempt.
   // A journal read or a new sign-in cannot restore that authority.
-  bool _liveAttempt = false;
+  bool _resendAvailable = false;
   String? _note;
 
   TillView get view => _view;
@@ -29,8 +29,9 @@ class Register extends ChangeNotifier {
   String? get checkoutId =>
       _view == TillView.checking ? _slot?.attempt.checkoutId : null;
   bool get canResend =>
+      !_disposed &&
       _view == TillView.checking &&
-      _liveAttempt &&
+      _resendAvailable &&
       _missing &&
       _slot?.reconcile == false &&
       !_busy;
@@ -59,7 +60,7 @@ class Register extends ChangeNotifier {
   Future<void> open() async {
     if (_view != TillView.loading && _view != TillView.blocked) return;
     await _run(() async {
-      _liveAttempt = false;
+      _resendAvailable = false;
       _slot = await journal.read();
       _view = TillView.signIn;
       if (_slot != null && _slot!.attempt.site != api.site) {
@@ -83,7 +84,7 @@ class Register extends ChangeNotifier {
             : 'Cannot verify the cashier. Check the connection and try again.';
         return;
       }
-      _liveAttempt = false;
+      _resendAvailable = false;
       _slot = await journal.read();
       if (_slot == null) {
         _view = TillView.shift;
@@ -118,7 +119,7 @@ class Register extends ChangeNotifier {
       await journal.replace(null, pending);
       if (_disposed) return;
       _slot = pending;
-      _liveAttempt = true;
+      _resendAvailable = true;
       await _resolve(post: true);
     });
   }
@@ -129,9 +130,11 @@ class Register extends ChangeNotifier {
 
   Future<void> resend() async {
     if (!canResend) return;
-    // Consume the single retry before sending, even if its reply is lost.
-    _liveAttempt = false;
-    await _run(() => _resolve(post: true));
+    await _run(() async {
+      // Consume the single retry immediately before sending.
+      _resendAvailable = false;
+      await _resolve(post: true);
+    });
   }
 
   Future<void> _resolve({required bool post}) async {
@@ -155,7 +158,7 @@ class Register extends ChangeNotifier {
         _note = 'Sign in again to check the original payment.';
       } else if (error == Failure.missing &&
           !post &&
-          _liveAttempt &&
+          _resendAvailable &&
           !pending.reconcile) {
         _missing = true;
         _note = 'No receipt found yet. Check again or resend the saved request once.';
