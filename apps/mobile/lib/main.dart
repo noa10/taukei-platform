@@ -89,7 +89,7 @@ class MerchantApp extends StatelessWidget {
           ),
         ),
       ),
-      home: RegisterScreen(register: register),
+      home: RegisterScreen(key: ObjectKey(register), register: register),
     );
   }
 }
@@ -132,6 +132,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   @override
   void dispose() {
+    // The keyed screen owns the register for its full mounted lifetime.
+    till.dispose();
     token.dispose();
     super.dispose();
   }
