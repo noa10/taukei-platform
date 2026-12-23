@@ -59,6 +59,7 @@ class FakeJournal implements Journal {
 
   RecordSlot? record;
   bool failRead = false;
+  Completer<void>? readGate;
   bool failNextReplace = false;
   int failReplaceAt = 0;
   int reads = 0;
@@ -67,6 +68,7 @@ class FakeJournal implements Journal {
   @override
   Future<RecordSlot?> read() async {
     reads += 1;
+    if (readGate != null) await readGate!.future;
     if (failRead) throw StateError('simulated disk read failure');
     return record;
   }
@@ -105,6 +107,7 @@ class FakeApi implements RegisterApi {
   @override
   Future<void> signIn(String bearer) async {
     signIns.add(bearer);
+    if (signInResult is Future<void>) await (signInResult as Future<void>);
     if (signInResult is Failure) throw signInResult as Failure;
     signedIn = true;
   }
@@ -153,6 +156,43 @@ Future<Register> _readyRegister({
 }
 
 void main() {
+  test('disposal during journal read prevents recovery lookup', () async {
+    final api = FakeApi(Installation.a);
+    final journal = FakeJournal(RecordSlot(Attempt.begin(Installation.a)));
+    final register = Register(api, journal);
+    await register.open();
+    journal.readGate = Completer<void>();
+    final pending = register.signIn('token');
+    await Future<void>.delayed(Duration.zero);
+    expect(journal.reads, 2);
+    register.dispose();
+    journal.readGate!.complete();
+    await pending;
+    expect(api.signedIn, isFalse);
+    expect(api.lookups, isEmpty);
+    expect(api.posts, isEmpty);
+  });
+
+  test(
+    'late sign-in after disposal releases the client without recovery',
+    () async {
+      final gate = Completer<void>();
+      final api = FakeApi(Installation.a)..signInResult = gate.future;
+      final journal = FakeJournal(RecordSlot(Attempt.begin(Installation.a)));
+      final register = Register(api, journal);
+      await register.open();
+      final pending = register.signIn('token');
+      expect(api.signIns, ['token']);
+      register.dispose();
+      gate.complete();
+      await pending;
+      expect(api.signedIn, isFalse);
+      expect(journal.reads, 1);
+      expect(api.lookups, isEmpty);
+      expect(api.posts, isEmpty);
+    },
+  );
+
   group('durable attempt', () {
     test('persists checkout, key and body before the first POST', () async {
       final journal = FakeJournal();

@@ -77,6 +77,11 @@ class Register extends ChangeNotifier {
     await _run(() async {
       try {
         await api.signIn(bearer.trim());
+        // An identity response may install a client after dispose signed out.
+        if (_disposed) {
+          api.signOut();
+          return;
+        }
       } catch (error) {
         api.signOut();
         _note = error == Failure.access
@@ -86,6 +91,7 @@ class Register extends ChangeNotifier {
       }
       _resendAvailable = false;
       _slot = await journal.read();
+      if (_disposed) return;
       if (_slot == null) {
         _view = TillView.shift;
       } else if (_slot!.attempt.site != api.site) {
