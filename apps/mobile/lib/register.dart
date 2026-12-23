@@ -3,7 +3,16 @@ import 'package:taukei_api_client/taukei_api_client.dart';
 
 import 'checkout.dart';
 
-enum TillView { loading, signIn, shift, sale, checking, paid, blocked }
+enum TillView {
+  loading,
+  signIn,
+  shift,
+  sale,
+  handover,
+  checking,
+  paid,
+  blocked,
+}
 
 class Register extends ChangeNotifier {
   Register(this.api, this.journal);
@@ -97,8 +106,6 @@ class Register extends ChangeNotifier {
         _view = TillView.shift;
       } else if (_slot!.attempt.site != api.site) {
         throw StateError('Wrong installation');
-      } else if (_slot!.receipt != null) {
-        _view = TillView.paid;
       } else {
         await _resolve(post: false);
       }
@@ -119,13 +126,20 @@ class Register extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> collect() async {
+  Future<void> prepare() async {
     if (_view != TillView.sale || _slot != null) return;
     await _run(() async {
       final pending = RecordSlot(Attempt.begin(api.site));
       await journal.replace(null, pending);
       if (_disposed) return;
       _slot = pending;
+      _view = TillView.handover;
+    });
+  }
+
+  Future<void> collect() async {
+    if (_view != TillView.handover || _slot == null) return;
+    await _run(() async {
       _resendAvailable = true;
       await _resolve(post: true);
     });
@@ -149,7 +163,7 @@ class Register extends ChangeNotifier {
     _missing = false;
     if (!_disposed) notifyListeners();
     final pending = _slot!;
-    if (pending.attempt.site != api.site || pending.receipt != null) {
+    if (pending.attempt.site != api.site || (post && pending.receipt != null)) {
       throw StateError('Invalid held checkout');
     }
     late final SaleResponseDto sale;
@@ -158,11 +172,20 @@ class Register extends ChangeNotifier {
           ? await api.post(pending.attempt)
           : await api.lookup(pending.attempt);
       validateReceipt(sale);
+      if (!post && pending.receipt != null && pending.receipt != sale) {
+        throw Failure.conflict;
+      }
     } catch (error) {
+      if (_disposed) return;
       if (error == Failure.access) {
         api.signOut();
         _view = TillView.signIn;
         _note = 'Sign in again to check the original payment.';
+      } else if (pending.receipt != null) {
+        // Keep the original evidence for every later lookup, including restart.
+        _note = error == Failure.uncertain
+            ? 'Payment verification unavailable. Check again. Do not collect cash again.'
+            : 'Ask a manager to reconcile this payment. The saved receipt could not be verified.';
       } else if (error == Failure.missing &&
           !post &&
           _resendAvailable &&
@@ -185,9 +208,20 @@ class Register extends ChangeNotifier {
       }
       return;
     }
-    final paid = RecordSlot(pending.attempt, receipt: sale);
-    await journal.replace(pending, paid);
-    _slot = paid;
+    // A valid POST response is evidence, never authority to display Paid.
+    // Store it before the GET so a restart cannot discard a mismatch.
+    _resendAvailable = false;
+    if (pending.receipt == null) {
+      final saved = RecordSlot(pending.attempt, receipt: sale);
+      await journal.replace(pending, saved);
+      if (_disposed) return;
+      _slot = saved;
+    }
+    if (_disposed) return;
+    if (post) {
+      await _resolve(post: false);
+      return;
+    }
     _view = TillView.paid;
   }
 

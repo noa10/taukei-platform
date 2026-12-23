@@ -152,10 +152,75 @@ Future<Register> _readyRegister({
   await register.open();
   await register.signIn('  test-cashier-token  ');
   register.selectShift();
+  await register.prepare();
   return register;
 }
 
 void main() {
+  test(
+    'cash prompt requires durable preparation and restart cannot submit',
+    () async {
+      final journal = FakeJournal();
+      final api = FakeApi(Installation.a)..lookupResults.add(Failure.missing);
+      final till = Register(api, journal);
+      await till.open();
+      await till.signIn('test');
+      till.selectShift();
+      await till.collect();
+      expect(api.posts, isEmpty);
+      expect(till.view, TillView.sale);
+      await till.prepare();
+      expect(till.view, TillView.handover);
+      final id = journal.record!.attempt.checkoutId;
+      till.dispose();
+      final restored = Register(api, journal);
+      await restored.open();
+      await restored.signIn('test');
+      await restored.collect();
+      await restored.resend();
+      expect(api.lookups.single.checkoutId, id);
+      expect(api.posts, isEmpty);
+      expect(restored.canResend, isFalse);
+      expect(restored.view, TillView.checking);
+    },
+  );
+
+  for (final result in [
+    _receipt(receiptId: _secondReceiptId),
+    Failure.missing,
+    Failure.uncertain,
+  ]) {
+    test(
+      'valid POST held across restart on readback ${result.runtimeType} $result',
+      () async {
+        final journal = FakeJournal();
+        final api = FakeApi(Installation.a)
+          ..postResults.add(_receipt())
+          ..lookupResults.addAll([result, result, _receipt()]);
+        final till = await _readyRegister(journal: journal, api: api);
+        await till.collect();
+        expect(till.receipt, isNull);
+        expect(api.lookups.single.checkoutId, api.posts.single.checkoutId);
+        expect(journal.record!.receipt!.receiptId, _receiptId);
+        till.dispose();
+        final restored = Register(
+          api,
+          FakeJournal(RecordSlot.decode(journal.record!.encode())),
+        );
+        await restored.open();
+        await restored.signIn('test');
+        await restored.resend();
+        await restored.nextSale();
+        expect(restored.view, TillView.checking);
+        expect(restored.canResend, isFalse);
+        expect(restored.receipt, isNull);
+        await restored.check();
+        expect(restored.view, TillView.paid);
+        expect(api.posts, hasLength(1));
+      },
+    );
+  }
+
   test('disposal during journal read prevents recovery lookup', () async {
     final api = FakeApi(Installation.a);
     final journal = FakeJournal();
@@ -201,6 +266,7 @@ void main() {
       final api = FakeApi(Installation.a);
       final committed = Completer<SaleResponseDto>();
       api.postResults.add(committed.future);
+      api.lookupResults.add(_receipt());
       Attempt? sent;
       api.onPost = (attempt) {
         sent = attempt;
@@ -259,6 +325,7 @@ void main() {
         final api = FakeApi(Installation.a);
         final committed = Completer<SaleResponseDto>();
         api.postResults.add(committed.future);
+        api.lookupResults.add(_receipt());
         final register = await _readyRegister(journal: journal, api: api);
 
         final first = register.collect();
@@ -332,7 +399,7 @@ void main() {
         api.postResults
           ..add(Failure.uncertain)
           ..add(resentReceipt);
-        api.lookupResults.add(Failure.missing);
+        api.lookupResults.addAll([Failure.missing, resentReceipt]);
         final register = await _readyRegister(journal: journal, api: api);
 
         await register.collect();
@@ -434,22 +501,25 @@ void main() {
       expect(till.view, TillView.paid);
     });
 
-    test('reauthentication cannot enable resend after an access failure', () async {
-      final journal = FakeJournal();
-      final api = FakeApi(Installation.a)
-        ..postResults.add(Failure.uncertain)
-        ..lookupResults.addAll([Failure.access, Failure.missing]);
-      final till = await _readyRegister(journal: journal, api: api);
-      addTearDown(till.dispose);
-      await till.collect();
-      await till.check();
-      expect(till.view, TillView.signIn);
-      await till.signIn('fresh-cashier-token');
-      expect(till.canResend, isFalse);
-      await till.resend();
-      expect(api.posts, hasLength(1));
-      expect(journal.record!.reconcile, isTrue);
-    });
+    test(
+      'reauthentication cannot enable resend after an access failure',
+      () async {
+        final journal = FakeJournal();
+        final api = FakeApi(Installation.a)
+          ..postResults.add(Failure.uncertain)
+          ..lookupResults.addAll([Failure.access, Failure.missing]);
+        final till = await _readyRegister(journal: journal, api: api);
+        addTearDown(till.dispose);
+        await till.collect();
+        await till.check();
+        expect(till.view, TillView.signIn);
+        await till.signIn('fresh-cashier-token');
+        expect(till.canResend, isFalse);
+        await till.resend();
+        expect(api.posts, hasLength(1));
+        expect(journal.record!.reconcile, isTrue);
+      },
+    );
 
     test('cold lookup miss holds the checkout without another POST', () async {
       final journal = FakeJournal();
@@ -590,29 +660,26 @@ void main() {
       },
     );
 
-    test(
-      'saved receipt restores after sign-in without a new POST or GET',
-      () async {
-        final attempt = Attempt.begin(Installation.a);
-        final original = _receipt();
-        final journal = FakeJournal(RecordSlot(attempt, receipt: original));
-        final api = FakeApi(Installation.a);
-        final register = Register(api, journal);
+    test('saved receipt requires an authenticated GET after sign-in', () async {
+      final attempt = Attempt.begin(Installation.a);
+      final original = _receipt();
+      final journal = FakeJournal(RecordSlot(attempt, receipt: original));
+      final api = FakeApi(Installation.a)..lookupResults.add(original);
+      final register = Register(api, journal);
 
-        await register.open();
-        expect(register.view, TillView.signIn);
-        expect(register.hasHeldSale, isTrue);
-        expect(register.receipt, isNull);
+      await register.open();
+      expect(register.view, TillView.signIn);
+      expect(register.hasHeldSale, isTrue);
+      expect(register.receipt, isNull);
 
-        await register.signIn('returning-cashier-token');
+      await register.signIn('returning-cashier-token');
 
-        expect(register.view, TillView.paid);
-        expect(register.receipt!.receiptId, original.receiptId);
-        expect(api.posts, isEmpty);
-        expect(api.lookups, isEmpty);
-        expect(journal.record!.attempt.checkoutId, attempt.checkoutId);
-      },
-    );
+      expect(register.view, TillView.paid);
+      expect(register.receipt!.receiptId, original.receiptId);
+      expect(api.posts, isEmpty);
+      expect(api.lookups, hasLength(1));
+      expect(journal.record!.attempt.checkoutId, attempt.checkoutId);
+    });
 
     test('wrong cashier token does not open a held checkout', () async {
       final saved = RecordSlot(Attempt.begin(Installation.a));

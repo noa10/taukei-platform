@@ -39,6 +39,7 @@ Future<void> main(List<String> args) async {
     await tap(find.text('Sign in'));
     if (args.last == 'submit') {
       await tap(find.text('Use this shift'));
+      await tap(find.text('Prepare checkout'));
       await tap(find.text('Confirm cash received'));
       await driver.runUnsynchronized(() async {
         await driver.waitFor(find.text('Checking payment'), timeout: timeout);

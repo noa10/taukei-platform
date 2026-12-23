@@ -6,7 +6,13 @@ test installation.
 
 The till saves one immutable checkout attempt, including its original key,
 body, installation, merchant, outlet and cashier scope, in SQLite with a
-compare-and-swap write before the first POST. After a restart or storage
+compare-and-swap write when the cashier selects **Prepare checkout**. Only
+then does the till prompt for cash. A restart during handover permits lookup
+only, even if no POST was sent. A successful POST saves a candidate receipt.
+The till shows Paid only after an authenticated GET for this checkout matches
+the entire saved receipt. A mismatch preserves the candidate across restarts
+and prevents resend. If no response was saved, the GET supplies the receipt.
+After a restart or storage
 failure, the till requires sign-in and looks up the saved checkout. It never
 automatically sends a second POST. Only the session that created the attempt
 can offer one explicit resend of the identical request after an authenticated

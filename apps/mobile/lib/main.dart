@@ -314,8 +314,28 @@ class _RegisterScreenState extends State<RegisterScreen> {
             amount('+ Extra Ayam', extraPrice),
             const Divider(height: 30),
             amount('Total', total, major: true),
+          ]),
+          gap,
+          const Text(
+            'Prepare this checkout before taking any cash.',
+            style: body,
+          ),
+          gap,
+          primary('Prepare checkout', till.prepare),
+        ];
+      case TillView.handover:
+        return [
+          eyebrow('Counter 01  ·  Cash'),
+          gap,
+          const Text('Cash sale', style: heading),
+          gap,
+          panel([
+            amount('Nasi Lemak Ayam', itemPrice),
+            amount('+ Extra Ayam', extraPrice),
+            const Divider(height: 30),
+            amount('Total', total, major: true),
             small,
-            amount('Cash received', tendered),
+            amount('Expected tender', tendered),
             amount('Change due', tendered - total),
           ]),
           gap,
@@ -336,7 +356,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
           gap,
           panel([
             amount('Total', total, major: true),
-            amount('Cash received', tendered),
+            amount('Expected tender', tendered),
             const Divider(height: 28),
             const Text('Checkout ID', style: strong),
             small,
