@@ -140,6 +140,9 @@ class Register extends ChangeNotifier {
   Future<void> collect() async {
     if (_view != TillView.handover || _slot == null) return;
     await _run(() async {
+      // Another till may have put this checkout on hold during handover.
+      await journal.replace(_slot, _slot);
+      if (_disposed) return;
       _resendAvailable = true;
       await _resolve(post: true);
     });
@@ -152,7 +155,11 @@ class Register extends ChangeNotifier {
   Future<void> resend() async {
     if (!canResend) return;
     await _run(() async {
-      // Consume the single retry immediately before sending.
+      // Claim the retry atomically. Other instances must now use GET only.
+      final claimed = RecordSlot(_slot!.attempt, reconcile: true);
+      await journal.replace(_slot, claimed);
+      if (_disposed) return;
+      _slot = claimed;
       _resendAvailable = false;
       await _resolve(post: true);
     });
@@ -162,6 +169,7 @@ class Register extends ChangeNotifier {
     _view = TillView.checking;
     _missing = false;
     if (!_disposed) notifyListeners();
+    if (_disposed) return;
     final pending = _slot!;
     if (pending.attempt.site != api.site || (post && pending.receipt != null)) {
       throw StateError('Invalid held checkout');
@@ -171,6 +179,7 @@ class Register extends ChangeNotifier {
       sale = post
           ? await api.post(pending.attempt)
           : await api.lookup(pending.attempt);
+      if (_disposed && !post) return;
       validateReceipt(sale);
       if (!post && pending.receipt != null && pending.receipt != sale) {
         throw Failure.conflict;

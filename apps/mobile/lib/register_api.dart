@@ -10,6 +10,7 @@ class MerchantApi implements RegisterApi {
   @override
   final Installation site;
   TaukeiApiClient? _client;
+  TaukeiApiClient? _signingIn;
 
   @override
   Future<void> signIn(String bearer) async {
@@ -18,6 +19,7 @@ class MerchantApi implements RegisterApi {
       throw Failure.access;
     }
     final client = TaukeiApiClient(basePathOverride: site.origin);
+    _signingIn = client;
     client.dio.options
       ..followRedirects = false
       ..sendTimeout = const Duration(seconds: 5)
@@ -27,6 +29,7 @@ class MerchantApi implements RegisterApi {
         '/api/v1/auth/identity',
         options: Options(headers: {'Authorization': 'Bearer $bearer'}),
       );
+      if (!identical(_signingIn, client)) throw Failure.access;
       final identity = response.data;
       if (response.statusCode != 200 ||
           identity == null ||
@@ -42,12 +45,17 @@ class MerchantApi implements RegisterApi {
     } on DioException catch (e) {
       throw _failure(e);
     } finally {
-      if (_client == null) client.dio.close(force: true);
+      if (identical(_signingIn, client)) {
+        _signingIn = null;
+        if (_client != client) client.dio.close(force: true);
+      }
     }
   }
 
   @override
   void signOut() {
+    _signingIn?.dio.close(force: true);
+    _signingIn = null;
     _client?.dio.close(force: true);
     _client = null;
   }

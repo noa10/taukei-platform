@@ -14,7 +14,7 @@ const _secondSaleId = '44444444-4444-4444-8444-444444444444';
 const _secondReceiptId = '55555555-5555-4555-8555-555555555555';
 const _secondOrderId = '66666666-6666-4666-8666-666666666666';
 
-SaleResponseDto _receipt({
+SaleResponseDto sampleReceipt({
   String saleId = _saleId,
   String receiptId = _receiptId,
   String orderId = _orderId,
@@ -157,6 +157,36 @@ Future<Register> _readyRegister({
 }
 
 void main() {
+  for (final retry in [false, true]) {
+    test('another register can block a stale POST (retry=$retry)', () async {
+      final journal = FakeJournal();
+      final api = FakeApi(Installation.a)
+        ..postResults.add(Failure.uncertain)
+        ..lookupResults.add(Failure.missing);
+      final till = await _readyRegister(journal: journal, api: api);
+      if (retry) {
+        await till.collect();
+        await till.check();
+        expect(till.canResend, isTrue);
+      }
+      final other = Register(
+        FakeApi(Installation.a)..lookupResults.add(Failure.missing),
+        journal,
+      );
+      await other.open();
+      await other.signIn('test');
+      expect(journal.record!.reconcile, isTrue);
+      if (retry) {
+        await till.resend();
+      } else {
+        await till.collect();
+      }
+      expect(till.view, TillView.blocked);
+      expect(api.posts, hasLength(retry ? 1 : 0));
+      expect(journal.record!.reconcile, isTrue);
+    });
+  }
+
   test(
     'cash prompt requires durable preparation and restart cannot submit',
     () async {
@@ -186,7 +216,7 @@ void main() {
   );
 
   for (final result in [
-    _receipt(receiptId: _secondReceiptId),
+    sampleReceipt(receiptId: _secondReceiptId),
     Failure.missing,
     Failure.uncertain,
   ]) {
@@ -195,8 +225,8 @@ void main() {
       () async {
         final journal = FakeJournal();
         final api = FakeApi(Installation.a)
-          ..postResults.add(_receipt())
-          ..lookupResults.addAll([result, result, _receipt()]);
+          ..postResults.add(sampleReceipt())
+          ..lookupResults.addAll([result, result, sampleReceipt()]);
         final till = await _readyRegister(journal: journal, api: api);
         await till.collect();
         expect(till.receipt, isNull);
@@ -266,7 +296,7 @@ void main() {
       final api = FakeApi(Installation.a);
       final committed = Completer<SaleResponseDto>();
       api.postResults.add(committed.future);
-      api.lookupResults.add(_receipt());
+      api.lookupResults.add(sampleReceipt());
       Attempt? sent;
       api.onPost = (attempt) {
         sent = attempt;
@@ -288,7 +318,7 @@ void main() {
       expect(journal.record!.receipt, isNull);
       expect(register.view, TillView.checking);
 
-      committed.complete(_receipt());
+      committed.complete(sampleReceipt());
       await pending;
 
       expect(register.view, TillView.paid);
@@ -325,7 +355,7 @@ void main() {
         final api = FakeApi(Installation.a);
         final committed = Completer<SaleResponseDto>();
         api.postResults.add(committed.future);
-        api.lookupResults.add(_receipt());
+        api.lookupResults.add(sampleReceipt());
         final register = await _readyRegister(journal: journal, api: api);
 
         final first = register.collect();
@@ -335,11 +365,11 @@ void main() {
         expect(api.posts, hasLength(1));
         expect(register.busy, isTrue);
 
-        committed.complete(_receipt());
+        committed.complete(sampleReceipt());
         await Future.wait([first, second]);
 
         expect(api.posts, hasLength(1));
-        expect(journal.writes, 2);
+        expect(journal.writes, 3);
         expect(register.view, TillView.paid);
       },
     );
@@ -347,9 +377,9 @@ void main() {
     test(
       'save failure after a confirmed receipt remains recoverable',
       () async {
-        final journal = FakeJournal()..failReplaceAt = 2;
+        final journal = FakeJournal()..failReplaceAt = 3;
         final api = FakeApi(Installation.a);
-        final receipt = _receipt();
+        final receipt = sampleReceipt();
         api.postResults.add(receipt);
         final register = await _readyRegister(journal: journal, api: api);
 
@@ -390,8 +420,8 @@ void main() {
       () async {
         final journal = FakeJournal();
         final api = FakeApi(Installation.a);
-        final firstReceipt = _receipt();
-        final resentReceipt = _receipt(
+        final firstReceipt = sampleReceipt();
+        final resentReceipt = sampleReceipt(
           saleId: _secondSaleId,
           receiptId: _secondReceiptId,
           orderId: _secondOrderId,
@@ -457,7 +487,7 @@ void main() {
       () async {
         final journal = FakeJournal();
         final api = FakeApi(Installation.a);
-        final original = _receipt();
+        final original = sampleReceipt();
         api.postResults.add(Failure.uncertain);
         api.lookupResults.add(original);
         final register = await _readyRegister(journal: journal, api: api);
@@ -484,7 +514,11 @@ void main() {
       final journal = FakeJournal();
       final api = FakeApi(Installation.a)
         ..postResults.addAll([Failure.uncertain, Failure.uncertain])
-        ..lookupResults.addAll([Failure.missing, Failure.missing, _receipt()]);
+        ..lookupResults.addAll([
+          Failure.missing,
+          Failure.missing,
+          sampleReceipt(),
+        ]);
       final till = await _readyRegister(journal: journal, api: api);
       addTearDown(till.dispose);
       await till.collect();
@@ -531,7 +565,11 @@ void main() {
 
       final restored = FakeJournal(RecordSlot.decode(journal.record!.encode()));
       final fresh = FakeApi(Installation.a)
-        ..lookupResults.addAll([Failure.missing, Failure.missing, _receipt()]);
+        ..lookupResults.addAll([
+          Failure.missing,
+          Failure.missing,
+          sampleReceipt(),
+        ]);
       final till = Register(fresh, restored);
       addTearDown(till.dispose);
       await till.open();
@@ -561,7 +599,7 @@ void main() {
     test('restart requires cashier sign-in and recovers with GET, not POST', () async {
       final journal = FakeJournal();
       final firstApi = FakeApi(Installation.a);
-      final original = _receipt();
+      final original = sampleReceipt();
       firstApi.postResults.add(Failure.uncertain);
       final first = await _readyRegister(journal: journal, api: firstApi);
 
@@ -599,7 +637,7 @@ void main() {
       () async {
         final journal = FakeJournal();
         final api = FakeApi(Installation.a);
-        final original = _receipt();
+        final original = sampleReceipt();
         api.postResults.add(Failure.uncertain);
         api.lookupResults
           ..add(Failure.access)
@@ -662,7 +700,7 @@ void main() {
 
     test('saved receipt requires an authenticated GET after sign-in', () async {
       final attempt = Attempt.begin(Installation.a);
-      final original = _receipt();
+      final original = sampleReceipt();
       final journal = FakeJournal(RecordSlot(attempt, receipt: original));
       final api = FakeApi(Installation.a)..lookupResults.add(original);
       final register = Register(api, journal);
@@ -741,8 +779,8 @@ void main() {
       () async {
         for (final bad in <Object>[
           Failure.conflict,
-          _receipt(totalSen: 1400),
-          _receipt(changeSen: 600),
+          sampleReceipt(totalSen: 1400),
+          sampleReceipt(changeSen: 600),
         ]) {
           final journal = FakeJournal();
           final api = FakeApi(Installation.a);
@@ -772,7 +810,7 @@ void main() {
       () async {
         final journal = FakeJournal();
         final api = FakeApi(Installation.a);
-        api.postResults.add(_receipt(tenderedSen: 3000, changeSen: 1500));
+        api.postResults.add(sampleReceipt(tenderedSen: 3000, changeSen: 1500));
         final register = await _readyRegister(journal: journal, api: api);
 
         await register.collect();
