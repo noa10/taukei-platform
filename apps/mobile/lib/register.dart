@@ -90,8 +90,9 @@ class Register extends ChangeNotifier {
         return;
       }
       _resendAvailable = false;
-      _slot = await journal.read();
+      final saved = await journal.read();
       if (_disposed) return;
+      _slot = saved;
       if (_slot == null) {
         _view = TillView.shift;
       } else if (_slot!.attempt.site != api.site) {

@@ -158,9 +158,10 @@ Future<Register> _readyRegister({
 void main() {
   test('disposal during journal read prevents recovery lookup', () async {
     final api = FakeApi(Installation.a);
-    final journal = FakeJournal(RecordSlot(Attempt.begin(Installation.a)));
+    final journal = FakeJournal();
     final register = Register(api, journal);
     await register.open();
+    journal.record = RecordSlot(Attempt.begin(Installation.a));
     journal.readGate = Completer<void>();
     final pending = register.signIn('token');
     await Future<void>.delayed(Duration.zero);
@@ -169,6 +170,7 @@ void main() {
     journal.readGate!.complete();
     await pending;
     expect(api.signedIn, isFalse);
+    expect(register.hasHeldSale, isFalse);
     expect(api.lookups, isEmpty);
     expect(api.posts, isEmpty);
   });
