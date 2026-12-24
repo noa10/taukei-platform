@@ -113,15 +113,25 @@ void validateReceipt(SaleResponseDto sale) {
   );
 }
 
+enum CheckoutMarker { cashConfirmed, conflict }
+
 @immutable
 class RecordSlot {
-  const RecordSlot(this.attempt, {this.receipt, this.reconcile = false});
+  const RecordSlot(
+    this.attempt, {
+    this.receipt,
+    this.marker,
+    this.reconcile = false,
+  });
   final Attempt attempt;
   final SaleResponseDto? receipt;
   final bool reconcile;
+  final CheckoutMarker? marker;
 
   String encode() => jsonEncode({
     'attempt': attempt.toJson(),
+    // Omit absent markers to preserve byte-for-byte CAS on existing journals.
+    if (marker != null) 'marker': marker!.name,
     'reconcile': reconcile,
     'receipt': receipt == null
         ? null
@@ -140,11 +150,20 @@ class RecordSlot {
     if (receipt != null) validateReceipt(receipt);
     final record = RecordSlot(
       Attempt.decode(data['attempt']),
+      marker: data['marker'] == null
+          ? null
+          : CheckoutMarker.values.byName(data['marker']),
       reconcile: data['reconcile'],
       receipt: receipt,
     );
     _check(
-      record.encode() == encoded && !(record.reconcile && receipt != null),
+      record.encode() == encoded &&
+          !(record.reconcile && receipt != null) &&
+          (record.marker != CheckoutMarker.cashConfirmed ||
+              (!record.reconcile && receipt == null)) &&
+          (record.marker != CheckoutMarker.conflict ||
+              record.reconcile ||
+              receipt != null),
     );
     return record;
   }

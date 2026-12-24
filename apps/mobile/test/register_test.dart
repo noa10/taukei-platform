@@ -157,6 +157,31 @@ Future<Register> _readyRegister({
 }
 
 void main() {
+  test(
+    'cash claim invalidates a stale prepared hold before POST completes',
+    () async {
+      final journal = FakeJournal();
+      final pending = Completer<SaleResponseDto>();
+      final api = FakeApi(Installation.a)..postResults.add(pending.future);
+      final till = await _readyRegister(journal: journal, api: api);
+      final prepared = journal.record!;
+      final sending = till.collect();
+      await Future<void>.delayed(Duration.zero);
+      await expectLater(
+        journal.replace(
+          prepared,
+          RecordSlot(prepared.attempt, reconcile: true),
+        ),
+        throwsStateError,
+      );
+      pending.complete(sampleReceipt());
+      api.lookupResults.add(sampleReceipt());
+      await sending;
+      expect(api.posts, hasLength(1));
+      expect(till.view, TillView.paid);
+    },
+  );
+
   for (final retry in [false, true]) {
     test('another register can block a stale POST (retry=$retry)', () async {
       final journal = FakeJournal();
@@ -245,7 +270,10 @@ void main() {
         expect(restored.canResend, isFalse);
         expect(restored.receipt, isNull);
         await restored.check();
-        expect(restored.view, TillView.paid);
+        expect(
+          restored.view,
+          result is SaleResponseDto ? TillView.checking : TillView.paid,
+        );
         expect(api.posts, hasLength(1));
       },
     );
@@ -310,11 +338,16 @@ void main() {
       };
       final register = await _readyRegister(journal: journal, api: api);
 
+      expect(journal.record!.marker, isNull);
       final pending = register.collect();
       await Future<void>.delayed(Duration.zero);
 
       expect(api.posts, hasLength(1));
       expect(sent, isNotNull);
+      expect(
+        RecordSlot.decode(journal.record!.encode()).marker,
+        CheckoutMarker.cashConfirmed,
+      );
       expect(journal.record!.receipt, isNull);
       expect(register.view, TillView.checking);
 
@@ -369,7 +402,7 @@ void main() {
         await Future.wait([first, second]);
 
         expect(api.posts, hasLength(1));
-        expect(journal.writes, 3);
+        expect(journal.writes, 4);
         expect(register.view, TillView.paid);
       },
     );
@@ -826,34 +859,31 @@ void main() {
       },
     );
 
-    test(
-      'a restored receipt hold stays fail-closed without a lookup',
-      () async {
-        final journal = FakeJournal();
-        final api = FakeApi(Installation.a);
-        api.postResults.add(Failure.uncertain);
-        api.lookupResults.add(Failure.conflict);
-        final register = await _readyRegister(journal: journal, api: api);
-        await register.collect();
-        await register.check();
-        expect(journal.record!.reconcile, isTrue);
+    test('a restored conflict stays held even after a valid lookup', () async {
+      final journal = FakeJournal();
+      final api = FakeApi(Installation.a);
+      api.postResults.add(Failure.uncertain);
+      api.lookupResults.add(Failure.conflict);
+      final register = await _readyRegister(journal: journal, api: api);
+      await register.collect();
+      await register.check();
+      expect(journal.record!.reconcile, isTrue);
 
-        final persisted = RecordSlot.decode(journal.record!.encode());
-        final restartedJournal = FakeJournal(persisted);
-        final restartedApi = FakeApi(Installation.a);
-        restartedApi.lookupResults.add(Failure.uncertain);
-        final restarted = Register(restartedApi, restartedJournal);
-        await restarted.open();
-        await restarted.signIn('fresh-token');
+      final persisted = RecordSlot.decode(journal.record!.encode());
+      final restartedJournal = FakeJournal(persisted);
+      final restartedApi = FakeApi(Installation.a);
+      restartedApi.lookupResults.add(sampleReceipt());
+      final restarted = Register(restartedApi, restartedJournal);
+      await restarted.open();
+      await restarted.signIn('fresh-token');
 
-        expect(restarted.view, TillView.checking);
-        expect(restarted.canResend, isFalse);
-        expect(restarted.receipt, isNull);
-        expect(restarted.note, contains('Ask a manager'));
-        expect(restartedApi.posts, isEmpty);
-        expect(restartedApi.lookups, hasLength(1));
-        expect(restartedJournal.record!.reconcile, isTrue);
-      },
-    );
+      expect(restarted.view, TillView.checking);
+      expect(restarted.canResend, isFalse);
+      expect(restarted.receipt, isNull);
+      expect(restarted.note, contains('Ask a manager'));
+      expect(restartedApi.posts, isEmpty);
+      expect(restartedApi.lookups, hasLength(1));
+      expect(restartedJournal.record!.reconcile, isTrue);
+    });
   });
 }

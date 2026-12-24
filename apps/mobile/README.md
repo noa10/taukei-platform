@@ -8,10 +8,14 @@ The till saves one immutable checkout attempt, including its original key,
 body, installation, merchant, outlet and cashier scope, in SQLite with a
 compare-and-swap write when the cashier selects **Prepare checkout**. Only
 then does the till prompt for cash. A restart during handover permits lookup
-only, even if no POST was sent. A successful POST saves a candidate receipt.
+only, even if no POST was sent. Confirming cash atomically replaces the
+prepared record with a cash-confirmed marker before transmission. A hold
+based on the old prepared state cannot overwrite that claim. The claim
+does not prove the server received the request. A successful POST saves a candidate receipt.
 The till shows Paid only after an authenticated GET for this checkout matches
 the entire saved receipt. A mismatch preserves the candidate across restarts
-and prevents resend. If no response was saved, the GET supplies the receipt.
+and prevents resend. A recorded conflict requires manager reconciliation
+even if a later lookup matches. This debug client cannot release that hold. If no response was saved, the GET supplies the receipt.
 After a restart or storage
 failure, the till requires sign-in and looks up the saved checkout. It never
 automatically sends a second POST. Only the session that created the attempt

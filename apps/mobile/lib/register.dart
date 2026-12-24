@@ -141,7 +141,12 @@ class Register extends ChangeNotifier {
     if (_view != TillView.handover || _slot == null) return;
     await _run(() async {
       // Another till may have put this checkout on hold during handover.
-      await journal.replace(_slot, _slot);
+      final claimed = RecordSlot(
+        _slot!.attempt,
+        marker: CheckoutMarker.cashConfirmed,
+      );
+      await journal.replace(_slot, claimed);
+      _slot = claimed;
       if (_disposed) return;
       _resendAvailable = true;
       await _resolve(post: true);
@@ -186,7 +191,19 @@ class Register extends ChangeNotifier {
       }
     } catch (error) {
       if (_disposed) return;
-      if (error == Failure.access) {
+      if (error == Failure.conflict || error is FormatException) {
+        if (pending.marker != CheckoutMarker.conflict) {
+          final hold = RecordSlot(
+            pending.attempt,
+            receipt: pending.receipt,
+            reconcile: pending.receipt == null,
+            marker: CheckoutMarker.conflict,
+          );
+          await journal.replace(pending, hold);
+          _slot = hold;
+        }
+        _note = 'Ask a manager to reconcile this payment. Conflicting receipt evidence.';
+      } else if (error == Failure.access) {
         api.signOut();
         _view = TillView.signIn;
         _note = 'Sign in again to check the original payment.';
@@ -201,10 +218,7 @@ class Register extends ChangeNotifier {
           !pending.reconcile) {
         _missing = true;
         _note = 'No receipt found yet. Check again or resend the saved request once.';
-      } else if ((!post && error == Failure.missing) ||
-          error == Failure.conflict ||
-          error is FormatException ||
-          pending.reconcile) {
+      } else if ((!post && error == Failure.missing) || pending.reconcile) {
         if (!pending.reconcile) {
           final hold = RecordSlot(pending.attempt, reconcile: true);
           await journal.replace(pending, hold);
@@ -215,6 +229,10 @@ class Register extends ChangeNotifier {
         _note =
             'No confirmed reply. Check the original payment when connected.';
       }
+      return;
+    }
+    if (pending.marker == CheckoutMarker.conflict) {
+      _note = 'Ask a manager to reconcile this payment. A later lookup cannot resolve conflicting evidence.';
       return;
     }
     // A valid POST response is evidence, never authority to display Paid.
@@ -230,6 +248,11 @@ class Register extends ChangeNotifier {
     if (post) {
       await _resolve(post: false);
       return;
+    }
+    if (pending.receipt != null) {
+      // Reject a stale readback if a different register changed the evidence.
+      await journal.replace(pending, pending);
+      if (_disposed) return;
     }
     _view = TillView.paid;
   }
