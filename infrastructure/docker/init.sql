@@ -17,3 +17,4 @@ SELECT admin_bind_installation(:'site', 'merchant-synthetic', 'outlet-synthetic'
 COMMIT;
 \i /fixtures/migrations/0005_cash.sql
 \i /fixtures/migrations/0006_intents.sql
+\i /fixtures/migrations/0008_cash_review.sql

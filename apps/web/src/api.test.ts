@@ -237,10 +237,11 @@ describe("cash intent evidence",()=>{
     await expect(api.getCheckout("token","checkout-1")).rejects.toMatchObject({failure:{kind:"invalid-response"}})
   })
   const key="idempotency-key-0001",site="site-a",signal=new AbortController().signal
-  const intent={checkoutId:request.checkoutId,installationId:site,cashier:"staff-cashier-a",shiftId:request.shiftId,tenderedSen:2000,state:"prepared"}
+  const intent={revision:"original",checkoutId:request.checkoutId,installationId:site,cashier:"staff-cashier-a",shiftId:request.shiftId,tenderedSen:2000,state:"prepared"}
   it.each(["prepared","released"] as const)("accepts matching %s intent",async state=>{
     const api=createCashierApi({baseUrl:"http://till.local",fetchImpl:(async()=>jsonResponse({...intent,state})) as typeof fetch})
-    await expect(api.checkIntent!("token",request,key,site,signal)).resolves.toBe(state)
+    await expect(api.checkIntent!("token",request,key,site,signal,"original")).resolves.toBe(state)
+    if(state==="prepared")await expect(api.checkIntent!("token",request,key,site,signal,"other")).rejects.toMatchObject({failure:{code:"INTENT_CONFLICT"}})
   })
   it.each([{...intent,state:"committed"},{...intent,state:"unknown"},{...intent,cashier:"other"},{...intent,checkoutId:"wrong"},null,[]])("rejects contradictory or malformed intent %j",async body=>{
     const api=createCashierApi({baseUrl:"http://till.local",fetchImpl:(async()=>jsonResponse(body)) as typeof fetch})

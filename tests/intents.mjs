@@ -44,12 +44,27 @@ for(let i=0;i<12;i++){
   assert.equal((await release(cashier))[0],403)
   assert.equal((await release(manager,{...decision,revision:randomUUID()}))[0],409)
   assert.equal((await release(manager,{...decision,cashCollected:true}))[0],400)
+  const numbers=()=>site.query("SELECT last_value,is_called FROM order_number_seq; SELECT last_value,is_called FROM receipt_number_seq")
+  const original=numbers()
+  assert.equal((await call("/sales",cashier,sale,randomUUID()))[0],409)
+  assert.equal((await call("/cash/reviews/"+checkoutId,cashier))[0],403)
   const pay=()=>call("/sales",cashier,sale)
   if(strict&&i===0){
+    // Manager inspection must still work when a cashier shift closes.
+    try{
+      site.query("UPDATE shifts SET closed_at=now() WHERE id='shift-synthetic-001'")
+      assert.equal((await call(path,cashier))[0],409)
+      assert.equal((await call(path,manager))[0],200)
+      assert.equal((await pay())[0],422)
+      assert.deepEqual(ledger(),before)
+    }finally{
+      site.query("UPDATE shifts SET closed_at=NULL WHERE id='shift-synthetic-001'")
+    }
     const prices=(a,b)=>site.query("BEGIN; UPDATE menu_items SET price_sen="+a+" WHERE id='nasi-lemak-ayam'; UPDATE modifiers SET price_sen="+b+" WHERE id='extra-ayam'; COMMIT")
     try{
       for(const [a,b] of [[1250,300],[1250,250]]){
         prices(a,b)
+        assert.equal((await call(path,cashier))[0],409)
         assert.equal((await call(base,cashier,sale))[0],409)
         assert.equal((await pay())[0],409)
         assert.deepEqual(ledger(),before)
@@ -57,8 +72,21 @@ for(let i=0;i<12;i++){
     }finally{prices(1200,300)}
   }
   assert.equal((await call("/sales",cashier,{...sale,payment:{method:"cash",tenderedSen:2100}}))[0],409)
+  assert.equal(numbers(),original)
   const [a,b]=i===0?[await release(),await pay()]:i===1?[await pay(),await release()]:await Promise.all([release(),pay()])
   assert.deepEqual([a[0],b[0]].sort(),[201,409])
+  if(i===1){
+    const review="/cash/reviews/"+checkoutId
+    const receiptId=a[1].receiptId,reason="Synthetic drawer and receipt checked"
+    assert.deepEqual(await call(review,manager),[200,{review:null}])
+    assert.equal((await call("/cash/confirm",manager,{checkoutId,receiptId,reason}))[0],201)
+    const record=(await call(review,manager))[1].review
+    assert.equal(record.receiptId,receiptId)
+    assert.equal(record.reason,reason)
+    assert.equal((await call("/cash/confirm",manager,{checkoutId,receiptId,reason:"Contradictory review"}))[0],409)
+    assert.deepEqual((await call(review,manager))[1].review,record)
+    assert.equal(record.installationId,site.site)
+  }
   const state=(await call(path,cashier))[1].state
   assert.equal(state,(await call(path,manager,undefined,null))[1].state)
   if(state==="released"){

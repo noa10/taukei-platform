@@ -174,7 +174,23 @@ async function review(action:"refresh"|"export"|"lookup"){
           "Business date":receipt.businessDate,"Sale":formatSen(receipt.totalSen),
           "Cash received":formatSen(receipt.tenderedSen),"Change":formatSen(receipt.changeSen)})
         result.append(list)
-        if(expected===receipt.receiptId)offerConfirmation(id,expected)
+        if(expected===receipt.receiptId){
+          const response=await fetch("/api/v1/cash/reviews/"+encodeURIComponent(id),{
+            credentials:"omit",cache:"no-store",redirect:"error",signal:run.signal,
+            headers:{Authorization:"Bearer "+bearer}})
+          if(response.status!==200)throw Error()
+          const {review}=await response.json()
+          run.signal.throwIfAborted()
+          if(review===null)offerConfirmation(id,expected)
+          else {
+            if(review.checkoutId!==id||review.receiptId!==expected||review.installationId!==installation||
+               typeof review.manager!=="string"||typeof review.reason!=="string"||
+               typeof review.resolvedAt!=="string"||!Number.isFinite(Date.parse(review.resolvedAt)))throw Error()
+            const audit=document.createElement("dl")
+            entries(audit,{"Confirmed by":review.manager,"Confirmed at":review.resolvedAt,"Evidence":review.reason})
+            result.append(audit)
+          }
+        }
       }
     }
     if(file){

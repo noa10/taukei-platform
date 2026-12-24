@@ -31,6 +31,8 @@ export interface PendingSale {
   checkoutId:string
   idempotencyKey:string
   request:CreateSaleRequest
+  revision?:string
+  inspectingReceipt?:true
   retryConsumed?:true
   cancelledBeforeCash?:true
   awaitingCash?:boolean

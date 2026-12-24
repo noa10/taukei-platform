@@ -40,7 +40,7 @@ export async function cutover(site){
   site.query(migration)
   assert.deepEqual(await paid.pay(201),receipt)
   assert.deepEqual(await released.release(revision),audit)
-  const allocation=()=>site.query("SELECT last_value,is_called FROM order_number_seq")
+  const allocation=()=>site.query("SELECT last_value,is_called FROM order_number_seq UNION ALL SELECT last_value,is_called FROM receipt_number_seq")
   const original=allocation()
   await released.pay(409)
   assert.equal(allocation(),original)

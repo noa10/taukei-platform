@@ -959,14 +959,23 @@ export class CashierController {
     let currentPending=pending
     try {
       if(pending.retryConsumed){
-        if(this.api.checkIntent&&await this.api.checkIntent(token,pending.request,pending.idempotencyKey,installationId,op.signal)!=="prepared")
+        if(this.api.checkIntent&&await this.api.checkIntent(token,pending.request,pending.idempotencyKey,installationId,op.signal,pending.revision)!=="prepared")
           throw new CashierApiError({kind:"invalid-response",code:"RECONCILIATION_REQUIRED",message:"Cannot verify the existing checkout. Ask a manager."})
       }else{
-        await this.api.prepareIntent?.(token,pending.request,pending.idempotencyKey,installationId,op.signal)
+        const revision=await this.api.prepareIntent?.(token,pending.request,pending.idempotencyKey,installationId,op.signal)
+        if(!this.verifiedSessionMatches(op,installationId,token))return
+        if(revision){
+          pending={...pending,revision}
+          currentPending=pending
+          if(!this.commitPendingState(this.pendingStateForDisk(pending,null))){
+            this.blockInMemory(STORAGE_TRANSITION_MESSAGE)
+            return
+          }
+        }
       }
       if(!this.verifiedSessionMatches(op,installationId,token))return
       if(pending.awaitingCash){
-        if(await this.api.checkIntent?.(token,pending.request,pending.idempotencyKey,installationId,op.signal)!=="prepared")
+        if(await this.api.checkIntent?.(token,pending.request,pending.idempotencyKey,installationId,op.signal,pending.revision)!=="prepared")
           throw new CashierApiError({kind:"invalid-response",message:"Checkout no longer prepared. Do not collect cash."})
         if(!this.verifiedSessionMatches(op,installationId,token))return
         if(!this.api.prepareIntent||!confirmCash)throw new Error("Missing preparation or prompt")
@@ -986,7 +995,7 @@ export class CashierController {
       // Cash custody must already be durable before this network boundary.
       if(confirmCash){
         try{
-          if(await this.api.checkIntent?.(token,pending.request,pending.idempotencyKey,installationId,op.signal)!=="prepared")
+          if(await this.api.checkIntent?.(token,pending.request,pending.idempotencyKey,installationId,op.signal,pending.revision)!=="prepared")
             throw new Error("Stale cash prompt")
           if(!this.verifiedSessionMatches(op,installationId,token))return
         }catch{
@@ -1008,7 +1017,8 @@ export class CashierController {
       const withReply:CashierState={
         version:3,target:this.target,installationId,pending:currentPending,receipt:null,receiptBrandName:null,failure:null,
       }
-      if(this.persist(withReply)){
+      // Only the uninterrupted comparison can discharge the on-disk hold.
+      if(this.persist({...withReply,pending:{...currentPending,inspectingReceipt:true}})){
         this.state=withReply
       }else{
         this.state={...withReply,failure:{kind:"storage",message:STORAGE_REPLY_MESSAGE}}
@@ -1054,6 +1064,9 @@ export class CashierController {
       this.sessionPending=null
       this.lookupOnlyPending=null
     }else{
+      // The comparison succeeded. Release only this inspection under the
+      // same lock. If storage is still unavailable the durable guard wins.
+      this.persist(this.pendingStateForDisk(pending,null))
       this.state={
         ...receiptState,pending,
         failure:{kind:"storage",message:STORAGE_RECEIPT_MESSAGE},
@@ -1065,7 +1078,7 @@ export class CashierController {
   private failPendingLocked(pending:PendingSale,error:unknown,originalReply:SaleResponse|null):void {
     const base=failureFromError(error)
     if(base.kind==="auth")this.rejectToken()
-    const reconciliation=base.status===409||base.status===400||base.status===422
+    const reconciliation=base.kind==="invalid-response"||base.status===409||base.status===400||base.status===422
       ||base.code==="RECEIPT_IDENTITY_MISMATCH"||base.code==="RECEIPT_MISMATCH"||base.code==="RECONCILIATION_REQUIRED"
     const phase:PendingPhase=pending.awaitingCash||pending.phase==="reconciliation"||reconciliation?"reconciliation":"checking"
     let failure:CashierFailure=base
@@ -1097,10 +1110,13 @@ export class CashierController {
         if(!health.ok){
           if(this.installationId===installationId&&this.isCurrent(op.id)&&this.state.pending){
             const failure=health.failure??{kind:"network",message:"The API is unavailable."}
-            this.failRecoveryLocked(this.state.pending,new CashierApiError({
-              ...failure,
+            // A failed health probe has no authority to overwrite another tab.
+            this.loadScopedState(installationId,true)
+            if(this.blocked||!this.state.pending)return
+            this.state={...this.state,failure:{...failure,
               message:"The API is unavailable. The saved payment remains unresolved; do not collect cash again.",
-            }))
+            }}
+            this.emit()
           }
           return
         }
@@ -1144,8 +1160,8 @@ export class CashierController {
     if(!this.verifiedSessionMatches(op,installationId,token))return
     const originalPhase=pending.phase
     const outcomeUnknown=originalPhase==="sending"&&pending.originalReply===null
-    const phase:PendingPhase=pending.awaitingCash!==false||originalPhase==="reconciliation"||outcomeUnknown?"reconciliation":"checking"
-    let working:PendingSale={...pending,phase}
+    const phase:PendingPhase=pending.inspectingReceipt||pending.awaitingCash!==false||originalPhase==="reconciliation"||outcomeUnknown?"reconciliation":"checking"
+    let working:PendingSale={...pending,phase,inspectingReceipt:undefined}
     const existingReceipt=this.state.receipt
     const prepared=this.pendingStateForDisk(working,this.state.failure)
     // This also promotes older persisted pre-cash mismatch failures to a sticky marker.
@@ -1154,7 +1170,9 @@ export class CashierController {
     // Only this live inspection can replace it with a verified clean miss.
     const inspecting=working.awaitingCash&&!working.preCashConflict
       ?this.pendingStateForDisk(working,{kind:"invalid-response",message:"Interrupted receipt inspection. Ask a manager to reconcile."})
-      :prepared
+      :working.awaitingCash===false
+        ?{...prepared,pending:{...working,inspectingReceipt:true as const}}
+        :prepared
     if(!this.commitPendingState(inspecting)){
       this.blockInMemory(STORAGE_TRANSITION_MESSAGE)
       return
@@ -1238,7 +1256,7 @@ export class CashierController {
         return
       }
       if(this.api.checkIntent){
-        const prepared=await this.api.checkIntent(token,working.request,working.idempotencyKey,installationId,op.signal)
+        const prepared=await this.api.checkIntent(token,working.request,working.idempotencyKey,installationId,op.signal,working.revision)
         if(!this.verifiedSessionMatches(op,installationId,token))return
         if(prepared!=="prepared"){
           this.failRecoveryLocked(working,new CashierApiError({
@@ -1267,7 +1285,7 @@ export class CashierController {
   private failRecoveryLocked(pending:PendingSale,error:unknown):void {
     const base=failureFromError(error)
     if(base.kind==="auth")this.rejectToken()
-    const reconciliation=pending.phase==="reconciliation"||base.status===409
+    const reconciliation=pending.phase==="reconciliation"||base.kind==="invalid-response"||base.status===409
       ||base.status===400||base.status===422||base.code==="RECEIPT_IDENTITY_MISMATCH"
       ||base.code==="RECEIPT_MISMATCH"||base.code==="RECONCILIATION_REQUIRED"
     const phase:PendingPhase=pending.awaitingCash||reconciliation?"reconciliation":"checking"
@@ -1295,10 +1313,13 @@ export class CashierController {
         if(!health.ok){
           if(this.installationId===installationId&&this.isCurrent(op.id)&&this.state.pending){
             const failure=health.failure??{kind:"network",message:"The API is unavailable."}
-            this.failRecoveryLocked(this.state.pending,new CashierApiError({
-              ...failure,
+            // A failed health probe has no authority to overwrite another tab.
+            this.loadScopedState(installationId,true)
+            if(this.blocked||!this.state.pending)return
+            this.state={...this.state,failure:{...failure,
               message:"The API is unavailable. The saved payment remains unresolved; do not collect cash again.",
-            }))
+            }}
+            this.emit()
           }
           return
         }
@@ -1380,6 +1401,12 @@ export class CashierController {
             failure:{kind:"storage",code:"INTENT_CHANGED",message:"The saved checkout on this till changed before the receipt could be stored. This screen's receipt was not saved; check the saved payment instead."},
           }
           this.emit()
+          return
+        }
+        if(diskPending.inspectingReceipt){
+          this.failRecoveryLocked(diskPending,new CashierApiError({
+            kind:"invalid-response",code:"RECONCILIATION_REQUIRED",message:"Interrupted receipt inspection. Manager review required.",
+          }))
           return
         }
         if(diskPending.phase==="reconciliation"){

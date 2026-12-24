@@ -83,6 +83,16 @@ export class CashController {
     return this.intent(req, "release", id, undefined, undefined, revision, reason.trim());
   }
 
+  @Get("reviews/:id")
+  @Header("Cache-Control", "no-store")
+  async review(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
+    if (!["manager","owner"].includes(req.staff!.role))
+      throw new ApiProblem("ROLE_FORBIDDEN", "Manager required", 403);
+    const [row] = await this.db.query<{result:object | null}>(
+      "SELECT api_paid_review($1,$2,$3,$4,$5,$6,$7) AS result", [...this.context(req), id]);
+    return { review: row.result };
+  }
+
   @Post("confirm")
   @Header("Cache-Control", "no-store")
   async confirm(@Req() request: AuthenticatedRequest, @Body() input: Record<string, unknown>) {

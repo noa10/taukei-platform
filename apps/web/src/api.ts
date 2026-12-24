@@ -28,8 +28,8 @@ export class CashierApiError extends Error {
 
 export interface CashierApi {
   readonly target:string
-  checkIntent?(token:string,sale:CreateSaleRequest,key:string,installation:string,signal:AbortSignal):Promise<"prepared"|"released"|"unknown">
-  prepareIntent?(token:string,sale:CreateSaleRequest,key:string,installation:string,signal:AbortSignal):Promise<void>
+  checkIntent?(token:string,sale:CreateSaleRequest,key:string,installation:string,signal:AbortSignal,revision?:string):Promise<"prepared"|"released"|"unknown">
+  prepareIntent?(token:string,sale:CreateSaleRequest,key:string,installation:string,signal:AbortSignal):Promise<void|string>
   createSale(staffToken:string,request:CreateSaleRequest,idempotencyKey:string,signal?:AbortSignal):Promise<SaleResponse>
   verifyCashier(token:string,installation:string,shift:string|null,signal?:AbortSignal):Promise<boolean>
   getCheckout(staffToken:string,checkoutId:string,signal?:AbortSignal):Promise<SaleResponse|null>
@@ -132,7 +132,7 @@ export function createCashierApi(options:ApiClientOptions={}):CashierApi {
 
   return {
     target:baseUrl,
-    async checkIntent(token,sale,key,installation,signal){
+    async checkIntent(token,sale,key,installation,signal,revision){
       return request("/api/v1/cash/intents/"+encodeURIComponent(sale.checkoutId),{
         method:"GET",cache:"no-store",headers:{"Idempotency-Key":key},
       },token,signal,async response=>{
@@ -143,12 +143,13 @@ export function createCashierApi(options:ApiClientOptions={}):CashierApi {
         try{data=await response.json()}catch{throw conflict()}
         if(!isRecord(data)||data.checkoutId!==sale.checkoutId||data.installationId!==installation||
           data.cashier!=="staff-cashier-a"||data.tenderedSen!==sale.payment.tenderedSen||data.shiftId!==sale.shiftId||
+          (data.state==="prepared"&&(!revision||data.revision!==revision))||
           (data.state!=="prepared"&&data.state!=="released"))throw conflict()
         return data.state
       })
     },
     async prepareIntent(token,sale,key,installation,signal){
-      await request("/api/v1/cash/intents",{
+      return request("/api/v1/cash/intents",{
         method:"POST",headers:{"Content-Type":"application/json","Idempotency-Key":key},
         body:JSON.stringify(sale),
       },token,signal,async response=>{
@@ -159,7 +160,8 @@ export function createCashierApi(options:ApiClientOptions={}):CashierApi {
         try{data=await response.json()}catch{throw conflict()}
         if(!isRecord(data)||data.checkoutId!==sale.checkoutId||data.installationId!==installation||
           data.cashier!=="staff-cashier-a"||data.state!=="prepared"||data.tenderedSen!==sale.payment.tenderedSen||
-          data.shiftId!==sale.shiftId)throw conflict()
+          data.shiftId!==sale.shiftId||typeof data.revision!=="string"||!data.revision||data.revision.length>128)throw conflict()
+        return data.revision
       })
     },
     async createSale(staffToken,requestBody,idempotencyKey,signal) {

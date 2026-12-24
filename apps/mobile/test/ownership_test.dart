@@ -25,7 +25,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     gate.complete();
     await pending;
-    expect(journal.writes, 0);
+    expect(journal.writes, 2); // Protective CAS and verified release.
     expect(register.receipt, isNull);
     final next = Register(api, journal);
     api.lookupResults.add(sampleReceipt());

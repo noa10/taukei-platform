@@ -690,6 +690,7 @@ function startSite(site,port,apiPort) {
     \\i db/migrations/0004_kitchen.sql
     \\i db/migrations/0005_cash.sql
     \\i db/migrations/0006_intents.sql
+    \\i db/migrations/0008_cash_review.sql
     \\i db/seeds/0004_kitchen.sql`);
   state.query = query;
   if ((command === "restore" || restoreStrict) && site === "a") {

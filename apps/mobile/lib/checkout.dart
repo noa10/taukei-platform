@@ -34,7 +34,7 @@ void _check(bool ok) {
 /// make an unresolved checkout disappear.
 @immutable
 class Attempt {
-  const Attempt._(this.site, this.checkoutId, this.key);
+  const Attempt._(this.site, this.checkoutId, this.key, [this.revision]);
 
   factory Attempt.begin(Installation site) =>
       Attempt._(site, const Uuid().v4(), const Uuid().v4());
@@ -42,6 +42,12 @@ class Attempt {
   final Installation site;
   final String checkoutId;
   final String key;
+  final String? revision;
+
+  Attempt bind(String value) {
+    _check(value.isNotEmpty && value.length <= 128);
+    return Attempt._(site, checkoutId, key, value);
+  }
 
   Map<String, dynamic> get body => {
     'checkoutId': checkoutId,
@@ -65,6 +71,7 @@ class Attempt {
     'staff': cashier,
     'checkoutId': checkoutId,
     'key': key,
+    if (revision != null) 'revision': revision,
     'body': body,
   };
 
@@ -73,9 +80,11 @@ class Attempt {
       Installation.values.byName(data['site']),
       data['checkoutId'],
       data['key'],
+      data['revision'],
     );
     _check(
-      _uuid.hasMatch(attempt.checkoutId) &&
+      (attempt.revision == null || (attempt.revision!.isNotEmpty && attempt.revision!.length <= 128)) &&
+          _uuid.hasMatch(attempt.checkoutId) &&
           _uuid.hasMatch(attempt.key) &&
           attempt.checkoutId != attempt.key,
     );
@@ -195,7 +204,7 @@ abstract interface class Journal {
 
 abstract interface class IntentApi {
   Future<void> verifyPrepared(Attempt attempt);
-  Future<void> prepareIntent(Attempt attempt);
+  Future<String> prepareIntent(Attempt attempt);
 }
 
 abstract interface class RegisterApi implements IntentApi {

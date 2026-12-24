@@ -989,7 +989,7 @@ describe("durable failure handling and payment form",()=>{
     expect(snapshot.state.receipt).toBeNull()
     expect(snapshot.state.pending?.phase).toBe("reconciliation")
     expect(snapshot.canRetryCreation).toBe(false)
-    expect(reloadApi.lookupCalls).toHaveLength(1)
+    expect(reloadApi.lookupCalls).toHaveLength(0) // Cannot persist the inspection hold.
     expect(reloadApi.createCalls).toHaveLength(0)
     await reloaded.retrySavedSale()
     await reloaded.submitCash("20.00")
@@ -1810,4 +1810,40 @@ it("cannot clear interrupted cash custody after a failed confirmation write",asy
   await cold.init()
   expect(cold.snapshot().state.pending?.preCashConflict).toBeTruthy()
   expect(api.createCalls).toHaveLength(0)
+})
+
+it("keeps a cash-confirmed contradiction held if the conflict write fails",async()=>{
+  const storage=memoryStorage(),api=new FakeApi()
+  saveCashierState(storage,{version:3,target:TARGET,installationId:SCOPE,
+    pending:{...pendingA(),awaitingCash:false,originalReply:sale},
+    receipt:null,receiptBrandName:null,failure:null})
+  saveStaffToken(storage,TARGET,SCOPE,"staff-token")
+  const save=storage.setItem
+  api.checkoutResult=async()=>{
+    storage.setItem=()=>{throw Error("out of space")}
+    return {...sale,receiptId:"different"}
+  }
+  await controllerFor(api,storage).init()
+  storage.setItem=save
+  expect(savedState(storage)?.pending?.inspectingReceipt).toBe(true)
+  api.checkoutResult=async()=>sale
+  const cold=controllerFor(api,storage)
+  await cold.init()
+  expect(cold.snapshot().state.pending?.phase).toBe("reconciliation")
+  expect(cold.snapshot().state.receipt).toBeNull()
+  expect(cold.snapshot().canRetryCreation).toBe(false)
+})
+
+it("does not overwrite a newer receipt when a stale tab loses connectivity",async()=>{
+  const storage=memoryStorage(),api=new FakeApi()
+  api.createResult=async()=>{throw new CashierApiError({kind:"timeout",message:"No reply"})}
+  const till=controllerFor(api,storage)
+  await till.connect("staff-token")
+  await till.submitCash("20.00")
+  saveCashierState(storage,{version:3,target:TARGET,installationId:SCOPE,
+    pending:null,receipt:sale,receiptBrandName:"Warung Alpha",failure:null})
+  api.healthResult=async()=>{throw new CashierApiError({kind:"network",message:"Offline"})}
+  await till.recoverPending()
+  expect(savedState(storage)?.receipt).toEqual(sale)
+  expect(savedState(storage)?.pending).toBeNull()
 })

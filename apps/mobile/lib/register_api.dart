@@ -96,7 +96,8 @@ class MerchantApi implements RegisterApi {
 
   @override
   Future<void> verifyPrepared(Attempt attempt) async {
-    if (_preparedId != attempt.checkoutId || _revision == null ||
+    if ((attempt.revision != null && attempt.revision != _revision) ||
+        _preparedId != attempt.checkoutId || _revision == null ||
         await _intent(attempt, false, expected: _revision) != 'prepared') {
       throw Failure.conflict;
     }
@@ -137,11 +138,12 @@ class MerchantApi implements RegisterApi {
   }
 
   @override
-  Future<void> prepareIntent(Attempt a) async {
+  Future<String> prepareIntent(Attempt a) async {
     try {
       // A delayed prepare reply can arrive after a manager release.
       if (await _intent(a, true) != 'prepared') throw Failure.conflict;
       await verifyPrepared(a);
+      return _revision!;
     } on DioException catch (e) {
       if (e.response?.statusCode == 201) throw Failure.conflict;
       throw _failure(e);
@@ -191,7 +193,7 @@ class MerchantApi implements RegisterApi {
       }
       if (lookup && _failure(e) == Failure.missing) {
         try {
-          final state = await _intent(attempt, false);
+          final state = await _intent(attempt, false, expected: attempt.revision);
           if (state == 'prepared') throw Failure.missing;
           if (state == 'released') throw Failure.released;
           // Committed without a receipt is contradictory, not resend authority.

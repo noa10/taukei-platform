@@ -176,7 +176,15 @@ class Register extends ChangeNotifier {
       if (_disposed) return;
       _slot = pending;
       try {
-        await api.prepareIntent(pending.attempt);
+        final revision = await api.prepareIntent(pending.attempt);
+        if (_disposed) return;
+        final bound = RecordSlot(
+          pending.attempt.bind(revision),
+          reconcile: true,
+          marker: CheckoutMarker.handoverOpen,
+        );
+        await journal.replace(pending, bound);
+        _slot = bound;
       } catch (error) {
         if (error == Failure.conflict || error is FormatException) {
           final hold = RecordSlot(
@@ -266,9 +274,18 @@ class Register extends ChangeNotifier {
     }
     // Protect the gap between seeing receipt evidence and saving it. A
     // restarted process cannot assume an interrupted inspection was clean.
-    final inspecting = !post && pending.marker == CheckoutMarker.awaitingCash;
-    final disk = inspecting
-        ? RecordSlot(pending.attempt, reconcile: true, marker: CheckoutMarker.conflict)
+    final legacyInspection = !post && pending.marker == CheckoutMarker.awaitingCash;
+    final inspecting = legacyInspection ||
+        (pending.cashAcknowledged && pending.marker != CheckoutMarker.conflict);
+    var disk = inspecting
+        ? RecordSlot(
+            pending.attempt,
+            receipt: pending.receipt,
+            cashRecorded: pending.cashAcknowledged,
+            changeRecorded: pending.changeAcknowledged,
+            reconcile: pending.receipt == null,
+            marker: CheckoutMarker.conflict,
+          )
         : pending;
     if (inspecting) {
       await journal.replace(pending, disk);
@@ -287,6 +304,14 @@ class Register extends ChangeNotifier {
           throw Failure.conflict;
         }
         if (_disposed) return;
+        // Restore the confirmed attempt only after the recheck passes.
+        // A lost POST reply can then be recovered by GET after a restart.
+        if (inspecting) {
+          await journal.replace(disk, pending);
+          disk = pending;
+          _slot = pending;
+          if (_disposed) return;
+        }
       }
       sale = post
           ? await api.post(pending.attempt)
@@ -297,17 +322,18 @@ class Register extends ChangeNotifier {
         throw Failure.conflict;
       }
       if (_disposed && !post && pending.marker != CheckoutMarker.awaitingCash) {
+        if (inspecting) await journal.replace(disk, pending);
         return;
       }
     } catch (error) {
       // Older awaitingCash journals also covered visible handover prompts.
       // Manager release cannot prove that no cash changed hands. Keep the
       // inspection hold already written before the lookup.
-      if (inspecting && error == Failure.released) {
+      if (legacyInspection && error == Failure.released) {
         _note = 'Earlier handover may have started. Ask a manager to reconcile. Do not collect again.';
         return;
       }
-      if (inspecting && error != Failure.conflict && error is! FormatException) {
+      if (inspecting && disk != pending && error != Failure.released && error != Failure.conflict && error is! FormatException) {
         await journal.replace(disk, pending);
         _slot = pending;
       }
@@ -393,7 +419,7 @@ class Register extends ChangeNotifier {
         receipt: sale,
         cashRecorded: pending.cashAcknowledged,
       );
-      await journal.replace(pending, saved);
+      await journal.replace(disk, saved);
       if (_disposed) return;
       _slot = saved;
     }
@@ -404,7 +430,8 @@ class Register extends ChangeNotifier {
     }
     if (pending.receipt != null) {
       // Reject a stale readback if a different register changed the evidence.
-      await journal.replace(pending, pending);
+      await journal.replace(disk, pending);
+      _slot = pending;
       if (_disposed) return;
     }
     _view = TillView.paid;

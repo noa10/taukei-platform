@@ -90,8 +90,9 @@ class FakeJournal implements Journal {
 
 class FakeApi implements RegisterApi {
   @override
-  Future<void> prepareIntent(Attempt attempt) async {
+  Future<String> prepareIntent(Attempt attempt) async {
     if (prepareError != null) throw prepareError!;
+    return 'revision-a';
   }
 
   @override
@@ -172,6 +173,30 @@ Future<Register> _readyRegister({
 }
 
 void main() {
+  test('conflicting receipt survives failed write and matching cold read', () async {
+    final journal = FakeJournal(RecordSlot(
+      Attempt.begin(Installation.a).bind('original'),
+      receipt: sampleReceipt(),
+      cashRecorded: true,
+    ))..failReplaceAt = 2;
+    final api = FakeApi(Installation.a)
+      ..lookupResults.add(sampleReceipt(receiptId: _secondReceiptId));
+    final first = Register(api, journal);
+    await first.open();
+    await first.signIn('test');
+    first.dispose();
+    expect(journal.record!.marker, CheckoutMarker.conflict);
+    expect(journal.record!.cashAcknowledged, isTrue);
+    final coldApi = FakeApi(Installation.a)..lookupResults.add(sampleReceipt());
+    final cold = Register(coldApi, journal);
+    addTearDown(cold.dispose);
+    await cold.open();
+    await cold.signIn('test');
+    expect(cold.view, TillView.checking);
+    expect(cold.canResend, isFalse);
+    expect(coldApi.posts, isEmpty);
+  });
+
   test('failed receipt write leaves an inspection hold across restart', () async {
     final journal = FakeJournal(RecordSlot(
       Attempt.begin(Installation.a), marker: CheckoutMarker.awaitingCash,
@@ -542,6 +567,7 @@ void main() {
       final register = await _readyRegister(journal: journal, api: api);
 
       expect(journal.record!.marker, CheckoutMarker.handoverOpen);
+      expect(RecordSlot.decode(journal.record!.encode()).attempt.revision, 'revision-a');
       final pending = register.collect();
       await Future<void>.delayed(Duration.zero);
 
@@ -605,7 +631,7 @@ void main() {
         await Future.wait([first, second]);
 
         expect(api.posts, hasLength(1));
-        expect(journal.writes, 4);
+        expect(journal.writes, 8);
         expect(register.view, TillView.paid);
       },
     );
@@ -613,7 +639,7 @@ void main() {
     test(
       'save failure after a confirmed receipt remains recoverable',
       () async {
-        final journal = FakeJournal()..failReplaceAt = 3;
+        final journal = FakeJournal()..failReplaceAt = 6;
         final api = FakeApi(Installation.a);
         final receipt = sampleReceipt();
         api.postResults.add(receipt);
