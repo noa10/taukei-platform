@@ -246,8 +246,24 @@ class Register extends ChangeNotifier {
     if (pending.attempt.site != api.site || (post && pending.receipt != null)) {
       throw StateError('Invalid held checkout');
     }
+    // Protect the gap between seeing receipt evidence and saving it. A
+    // restarted process cannot assume an interrupted inspection was clean.
+    final inspecting = !post && pending.marker == CheckoutMarker.awaitingCash;
+    final disk = inspecting
+        ? RecordSlot(pending.attempt, reconcile: true, marker: CheckoutMarker.conflict)
+        : pending;
+    if (inspecting) {
+      await journal.replace(pending, disk);
+      _slot = disk;
+      if (_disposed) return;
+    }
     late final SaleResponseDto sale;
     try {
+      // Revalidate after recording custody, before submitting a stale prompt.
+      if (post) {
+        await api.prepareIntent(pending.attempt);
+        if (_disposed) return;
+      }
       sale = post
           ? await api.post(pending.attempt)
           : await api.lookup(pending.attempt);
@@ -265,11 +281,15 @@ class Register extends ChangeNotifier {
           !_disposed &&
           pending.marker == CheckoutMarker.awaitingCash &&
           pending.receipt == null) {
-        await journal.replace(pending, null);
+        await journal.replace(disk, null);
         _slot = null;
         _view = TillView.shift;
         _note = 'Manager recorded no cash. Checkout released.';
         return;
+      }
+      if (inspecting && error != Failure.conflict && error is! FormatException) {
+        await journal.replace(disk, pending);
+        _slot = pending;
       }
       if (error == Failure.released ||
           error == Failure.conflict ||
@@ -283,7 +303,7 @@ class Register extends ChangeNotifier {
             reconcile: pending.receipt == null,
             marker: CheckoutMarker.conflict,
           );
-          await journal.replace(pending, hold);
+          await journal.replace(disk, hold);
           _slot = hold;
         }
         _note = 'Ask a manager to reconcile this payment. Conflicting receipt evidence.';
@@ -333,7 +353,7 @@ class Register extends ChangeNotifier {
         receipt: sale,
         marker: CheckoutMarker.conflict,
       );
-      await journal.replace(pending, hold);
+      await journal.replace(disk, hold);
       _slot = hold;
       _resendAvailable = false;
       _missing = false;

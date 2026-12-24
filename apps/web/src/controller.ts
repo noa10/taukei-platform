@@ -968,6 +968,21 @@ export class CashierController {
           return
         }
       }
+      // A manager can release the checkout while the native dialog is open.
+      // Cash custody must already be durable before this network boundary.
+      if(confirmCash){
+        try{
+          if(await this.api.checkIntent?.(token,pending.request,pending.idempotencyKey,installationId,op.signal)!=="prepared")
+            throw new Error("Stale cash prompt")
+          if(!this.verifiedSessionMatches(op,installationId,token))return
+          await this.api.prepareIntent!(token,pending.request,pending.idempotencyKey,installationId,op.signal)
+        }catch{
+          if(this.verifiedSessionMatches(op,installationId,token))this.failRecoveryLocked(pending,new CashierApiError({
+            kind:"invalid-response",code:"RECONCILIATION_REQUIRED",message:"Cash received but checkout could not be reverified. Keep cash separate and ask a manager. Do not collect again."}))
+          return
+        }
+        if(!this.verifiedSessionMatches(op,installationId,token))return
+      }
       const posted=await this.api.createSale(token,pending.request,pending.idempotencyKey,op.signal)
       if(!this.verifiedSessionMatches(op,installationId,token))return
       if(!matchesPendingSale(pending,posted)){
@@ -1122,12 +1137,18 @@ export class CashierController {
     const prepared=this.pendingStateForDisk(working,this.state.failure)
     // This also promotes older persisted pre-cash mismatch failures to a sticky marker.
     working=prepared.pending!
-    if(!this.commitPendingState(prepared)){
+    // A crash or failed write after a positive lookup must leave a hold on disk.
+    // Only this live inspection can replace it with a verified clean miss.
+    const inspecting=working.awaitingCash&&!working.preCashConflict
+      ?this.pendingStateForDisk(working,{kind:"invalid-response",message:"Interrupted receipt inspection. Ask a manager to reconcile."})
+      :prepared
+    if(!this.commitPendingState(inspecting)){
       this.blockInMemory(STORAGE_TRANSITION_MESSAGE)
       return
     }
     this.emit()
     if(!this.verifiedSessionMatches(op,installationId,token))return
+    if(inspecting!==prepared)this.state={...this.state,pending:working,failure:prepared.failure}
     try {
       const sale=await this.api.getCheckout(token,working.checkoutId,op.signal)
       if(!this.verifiedSessionMatches(op,installationId,token))return

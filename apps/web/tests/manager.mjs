@@ -9,12 +9,15 @@ const {SITE_A,SITE_B}=process.env
 const token=(root,role)=>readFileSync(join(root,role+".token"),"utf8").trim()
 const url="http://127.0.0.1:5197"
 const id=randomUUID()
-const setup=await fetch("http://127.0.0.1:3101/api/v1/sales",{
+const payload={
   method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token(SITE_A,"cashier"),"Idempotency-Key":randomUUID()},
   body:JSON.stringify({checkoutId:id,shiftId:"shift-synthetic-001",
     items:[{productId:"nasi-lemak-ayam",quantity:1,modifierIds:["extra-ayam"]}],
     payment:{method:"cash",tenderedSen:2000}})
-})
+}
+const root="http://127.0.0.1:3101/api/v1"
+assert.equal((await fetch(root+"/cash/intents",payload)).status,201)
+const setup=await fetch(root+"/sales",payload)
 assert.equal(setup.status,201)
 const sale=await setup.json()
 const browser=await chromium.launch({channel:process.env.TAUKEI_BROWSER??"chrome"})

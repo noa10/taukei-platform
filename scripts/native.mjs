@@ -744,13 +744,22 @@ try {
     jwtKeys:{a:sites.a.jwt,b:sites.b.jwt},
   });
   await Promise.all(["a","b"].map(ready));
-  if (command === "smoke" && process.argv.includes("--intents")) {
-    const { intentChecks } = await import("../tests/intents.mjs");
-    await intentChecks(sites);
-  }
   if (command === "smoke" && process.argv.includes("--kitchen")) {
     const { kitchenChecks } = await import("../tests/kitchen/live.mjs");
     await kitchenChecks(sites);
+  }
+  // Run legacy compatibility probes before the strict synthetic cutover.
+  if (process.argv.includes("--strict-cash") && ["up","smoke"].includes(command)) {
+    const { cutover } = await import("../tests/cash-upgrade.mjs");
+    for (const site of Object.values(sites)) {
+      if (command === "smoke") await cutover(site);
+      else site.query("\\i db/migrations/0007_strict_cash.sql");
+    }
+    console.log("Strict synthetic register enabled on A/B");
+  }
+  if (command === "smoke" && process.argv.includes("--intents")) {
+    const { intentChecks } = await import("../tests/intents.mjs");
+    await intentChecks(sites);
   }
   if (command !== "restore") console.log("Native A/B passed including job isolation, post-commit loss, SQL reconciliation and auth/role boundaries");
   if (command==="up") {

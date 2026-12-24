@@ -16,6 +16,11 @@ for(let i=0;i<12;i++){
     const data=await r.json()
     return [r.status,data]
   }
+  const strict=process.argv.includes("--strict-cash")
+  if(strict){
+    assert.equal((await call("/sales",cashier,sale))[0],409)
+    assert.deepEqual(ledger(),before)
+  }
   const [status,intent]=await call(base,cashier,sale)
   assert.equal(status,201,JSON.stringify(intent))
   assert.deepEqual(await call(base,cashier,sale),[201,intent])
@@ -28,6 +33,17 @@ for(let i=0;i<12;i++){
   assert.equal((await release(manager,{...decision,revision:randomUUID()}))[0],409)
   assert.equal((await release(manager,{...decision,cashCollected:true}))[0],400)
   const pay=()=>call("/sales",cashier,sale)
+  if(strict&&i===0){
+    const prices=(a,b)=>sites.a.query("BEGIN; UPDATE menu_items SET price_sen="+a+" WHERE id='nasi-lemak-ayam'; UPDATE modifiers SET price_sen="+b+" WHERE id='extra-ayam'; COMMIT")
+    try{
+      for(const [a,b] of [[1250,300],[1250,250]]){
+        prices(a,b)
+        assert.equal((await call(base,cashier,sale))[0],409)
+        assert.equal((await pay())[0],409)
+        assert.deepEqual(ledger(),before)
+      }
+    }finally{prices(1200,300)}
+  }
   assert.equal((await call("/sales",cashier,{...sale,payment:{method:"cash",tenderedSen:2100}}))[0],409)
   const [a,b]=i===0?[await release(),await pay()]:i===1?[await pay(),await release()]:await Promise.all([release(),pay()])
   assert.deepEqual([a[0],b[0]].sort(),[201,409])

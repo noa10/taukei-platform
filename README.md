@@ -100,3 +100,24 @@ After the native prerequisites and build, run `node scripts/native.mjs restore` 
 The drill checks installation, host, port, database and data directory, exercises swapped-target rejection, and dumps A to memory (16 MiB fixture limit). It creates a new database named restore_a on A's cluster. It never replaces either live database. While the restore transaction is open, B must acknowledge a new RM15 sale before A commits. The drill compares restored counts, payment digest, manager export and B's previous payments. An additional A receipt committed after backup must remain visible only on the original A.
 
 The TK-008 JSON line reports milliseconds. The loss window is bounded from dump start to simulated incident just after the extra sale. Recovery runs from that incident through target verification, restore, concurrent B sale and reconciliation. This measures database recovery on an intact cluster with existing roles. It excludes host replacement, traffic cutover and production-scale backup storage. Normal native cleanup removes both disposable clusters.
+
+### Strict synthetic checkout rehearsal
+
+Use `node scripts/native.mjs smoke --kitchen --intents --strict-cash` on disposable databases.
+The legacy compatibility and kitchen probes run before cutover. The test populates both sites with
+a legacy receipt, a released intent and a pending intent, rolls back the migration transaction,
+checks the existing release, then commits migration 0007 and tests replay and rejection.
+Use `node scripts/native.mjs up --strict-cash --mobile-proof` for interactive tests.
+Without the strict flag the native fixture retains 0006 compatibility. Docker init also stays at 0006.
+
+Strict mode supports only the synthetic register basket (one RM12 Nasi Lemak Ayam with RM3 Extra Ayam).
+Prepare the exact sale with POST /api/v1/cash/intents and the same token, key and body before tender.
+Stop on any error. A manager must stop all tills and independently verify no cash changed hands before
+release. A prompt can become stale while open. After accepting cash, a failed recheck means keep cash
+separate, stop the till and reconcile. Never take payment again to clear the screen.
+
+Keep the upgraded database and local journals together. Stop writes before recovery. Preserve holds,
+releases and receipts, reconcile devices and verify replay and rejection on a restored copy before
+resuming. An application downgrade can ignore local evidence. Do not remove the guards, reset local
+storage or restore a stale snapshot over later payments. The transaction rehearsal does not qualify
+production rollback or independent cluster recovery.

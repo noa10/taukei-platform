@@ -169,6 +169,38 @@ Future<Register> _readyRegister({
 }
 
 void main() {
+  test('failed receipt write leaves an inspection hold across restart', () async {
+    final journal = FakeJournal(RecordSlot(
+      Attempt.begin(Installation.a), marker: CheckoutMarker.awaitingCash,
+    ))..failReplaceAt = 2;
+    final api = FakeApi(Installation.a)..lookupResults.add(sampleReceipt());
+    final first = Register(api, journal);
+    await first.open();
+    await first.signIn('test');
+    first.dispose();
+    expect(journal.record!.marker, CheckoutMarker.conflict);
+    final next = FakeApi(Installation.a)..lookupResults.add(Failure.released);
+    final cold = Register(next, journal);
+    addTearDown(cold.dispose);
+    await cold.open();
+    await cold.signIn('test');
+    expect(cold.hasHeldSale, isTrue);
+    expect(cold.canResend, isFalse);
+    expect(next.posts, isEmpty);
+  });
+
+  test('release during handover preserves custody without posting', () async {
+    final api = FakeApi(Installation.a);
+    final journal = FakeJournal();
+    final till = await _readyRegister(api: api, journal: journal);
+    api.prepareError = Failure.conflict;
+    await till.collect();
+    expect(api.posts, isEmpty);
+    expect(journal.record!.cashAcknowledged, isTrue);
+    expect(journal.record!.marker, CheckoutMarker.conflict);
+    expect(till.canResend, isFalse);
+  });
+
   test('unexpected paid lookup before cash confirmation is held through reload and release', () async {
     final journal = FakeJournal(
       RecordSlot(

@@ -135,6 +135,7 @@ export function createCashierApi(options:ApiClientOptions={}):CashierApi {
       return request("/api/v1/cash/intents/"+encodeURIComponent(sale.checkoutId),{
         method:"GET",cache:"no-store",headers:{"Idempotency-Key":key},
       },token,signal,async response=>{
+        if(response.ok&&response.status!==200)throw new CashierApiError({kind:"invalid-response",message:"Unexpected intent status."})
         if(response.status!==200)return "unknown"
         const conflict=()=>new CashierApiError({kind:"invalid-response",code:"INTENT_CONFLICT",message:"Conflicting checkout intent evidence. Keep this checkout held."})
         let data:unknown
@@ -150,6 +151,7 @@ export function createCashierApi(options:ApiClientOptions={}):CashierApi {
         method:"POST",headers:{"Content-Type":"application/json","Idempotency-Key":key},
         body:JSON.stringify(sale),
       },token,signal,async response=>{
+        if(response.ok&&response.status!==201)throw new CashierApiError({kind:"invalid-response",message:"Unexpected preparation status."})
         if(response.status!==201)throw new CashierApiError(await readFailure(response))
         const conflict=()=>new CashierApiError({kind:"invalid-response",code:"INTENT_CONFLICT",message:"Conflicting checkout preparation evidence. Keep this checkout held."})
         let data:unknown
@@ -185,6 +187,7 @@ export function createCashierApi(options:ApiClientOptions={}):CashierApi {
     async getCheckout(staffToken,checkoutId,signal) {
       return request(`/api/v1/checkouts/${encodeURIComponent(checkoutId)}`,{method:"GET"},staffToken,signal,async response=>{
         if(response.status===200)return readSale(response)
+        if(response.ok)throw new CashierApiError({kind:"invalid-response",message:"Unexpected receipt status. Ask a manager to reconcile."})
         const failure=await readFailure(response)
         if(failure.kind==="http"&&failure.status===404&&failure.code==="CHECKOUT_NOT_FOUND")return null
         throw new CashierApiError(failure)

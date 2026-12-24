@@ -224,6 +224,10 @@ describe("cashier preflight",()=>{
 })
 
 describe("cash intent evidence",()=>{
+  it.each([201,202,204,206])("holds unexpected successful lookup status %s",async status=>{
+    const api=createCashierApi({baseUrl:"http://till.local",fetchImpl:async()=>new Response(null,{status})})
+    await expect(api.getCheckout("token","checkout-1")).rejects.toMatchObject({failure:{kind:"invalid-response"}})
+  })
   const key="idempotency-key-0001",site="site-a",signal=new AbortController().signal
   const intent={checkoutId:request.checkoutId,installationId:site,cashier:"staff-cashier-a",shiftId:request.shiftId,tenderedSen:2000,state:"prepared"}
   it.each(["prepared","released"] as const)("accepts matching %s intent",async state=>{

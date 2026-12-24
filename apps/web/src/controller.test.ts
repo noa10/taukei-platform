@@ -1617,6 +1617,34 @@ class IntentFakeApi extends FakeApi {
   async checkIntent(){return this.intentStatus}
 }
 describe("pre-cash conflicting evidence is durable",()=>{
+  it("retains a pre-lookup hold when saving the receipt conflict fails",async()=>{
+    const storage=memoryStorage()
+    const api=new IntentFakeApi()
+    const pending={...pendingA(),awaitingCash:true}
+    saveCashierState(storage,{version:3,target:TARGET,installationId:SCOPE,pending,receipt:null,receiptBrandName:null,failure:null})
+    saveStaffToken(storage,TARGET,SCOPE,"staff-token")
+    const save=storage.setItem
+    api.checkoutResult=async()=>{storage.setItem=()=>{throw Error("disk full")};return sale}
+    await controllerFor(api,storage).init()
+    storage.setItem=save
+    api.checkoutResult=async()=>null
+    api.intentStatus="released"
+    const cold=controllerFor(api,storage)
+    await cold.init()
+    expect(cold.snapshot().state.pending?.preCashConflict).toBeTruthy()
+    expect(cold.snapshot().canRetryCreation).toBe(false)
+    expect(api.createCalls).toHaveLength(0)
+  })
+  it("holds cash without posting if released during the prompt",async()=>{
+    const api=new IntentFakeApi()
+    const till=controllerFor(api,memoryStorage())
+    await till.connect("staff-token")
+    await till.submitCash("20.00",()=>{api.intentStatus="released";return true})
+    expect(api.createCalls).toHaveLength(0)
+    expect(till.snapshot().state.pending?.awaitingCash).toBe(false)
+    expect(till.snapshot().state.pending?.phase).toBe("reconciliation")
+    expect(till.snapshot().canRetryCreation).toBe(false)
+  })
   it.each([false,true])("keeps unexpected paid evidence across transient errors and cold reload (mismatch=%s)",async mismatch=>{
     const storage=memoryStorage()
     const api=new IntentFakeApi()
