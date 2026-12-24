@@ -90,7 +90,11 @@ class FakeJournal implements Journal {
 
 class FakeApi implements RegisterApi {
   @override
-  Future<void> prepareIntent(Attempt attempt) async {}
+  Future<void> prepareIntent(Attempt attempt) async {
+    if (prepareError != null) throw prepareError!;
+  }
+
+  Object? prepareError;
   bool shiftOpen = true;
   @override
   Future<void> verifyShift() async {
@@ -165,6 +169,55 @@ Future<Register> _readyRegister({
 }
 
 void main() {
+  test('unexpected paid lookup before cash confirmation is held through reload and release', () async {
+    final journal = FakeJournal(
+      RecordSlot(
+        Attempt.begin(Installation.a),
+        marker: CheckoutMarker.awaitingCash,
+      ),
+    );
+    final original = journal.record!.attempt;
+    final api = FakeApi(Installation.a)..lookupResults.add(sampleReceipt());
+    final till = Register(api, journal);
+    await till.open();
+    await till.signIn('test');
+    expect(till.view, TillView.checking);
+    expect(till.receipt, isNull);
+    expect(journal.record!.marker, CheckoutMarker.conflict);
+    expect(journal.record!.attempt, original);
+    expect(till.canResend, isFalse);
+    till.dispose();
+    final nextApi = FakeApi(Installation.a)
+      ..lookupResults.addAll([Failure.uncertain, Failure.released]);
+    final cold = Register(nextApi, journal);
+    addTearDown(cold.dispose);
+    await cold.open();
+    await cold.signIn('test');
+    await cold.check();
+    expect(cold.view, TillView.checking);
+    expect(journal.record!.marker, CheckoutMarker.conflict);
+    expect(cold.canResend, isFalse);
+    await cold.resend();
+    expect(nextApi.posts, isEmpty);
+  });
+
+  test(
+    'definitive preparation conflict cannot be cleared by later release',
+    () async {
+      final journal = FakeJournal();
+      final api = FakeApi(Installation.a)..prepareError = Failure.conflict;
+      api.lookupResults.add(Failure.released);
+      final till = await _readyRegister(journal: journal, api: api);
+      addTearDown(till.dispose);
+      expect(journal.record!.marker, CheckoutMarker.conflict);
+      await till.check();
+      expect(journal.record!.marker, CheckoutMarker.conflict);
+      expect(till.view, TillView.checking);
+      expect(till.canResend, isFalse);
+      expect(api.posts, isEmpty);
+    },
+  );
+
   for (final marker in [
     CheckoutMarker.awaitingCash,
     CheckoutMarker.cashConfirmed,

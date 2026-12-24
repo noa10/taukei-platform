@@ -6,7 +6,11 @@ import 'checkout.dart';
 /// Synthetic loopback targets only. Tokens live for this process and are
 /// never part of the durable attempt, a URL or a diagnostic message.
 class MerchantApi implements RegisterApi {
-  MerchantApi(this.site);
+  MerchantApi(this.site, {TaukeiApiClient Function(String)? clientFactory})
+    : _clientFactory =
+          clientFactory ??
+          ((origin) => TaukeiApiClient(basePathOverride: origin));
+  final TaukeiApiClient Function(String) _clientFactory;
   @override
   final Installation site;
   TaukeiApiClient? _client;
@@ -18,7 +22,7 @@ class MerchantApi implements RegisterApi {
     if (bearer.isEmpty || bearer.contains(RegExp(r'\s'))) {
       throw Failure.access;
     }
-    final client = TaukeiApiClient(basePathOverride: site.origin);
+    final client = _clientFactory(site.origin);
     _signingIn = client;
     client.dio.options
       ..followRedirects = false
@@ -88,7 +92,7 @@ class MerchantApi implements RegisterApi {
   Future<String> _intent(Attempt a, bool prepare) async {
     final client = _client;
     if (client == null || a.site != site) throw Failure.access;
-    final response = await client.dio.request<Map<String, dynamic>>(
+    final response = await client.dio.request<Object?>(
       prepare ? '/api/v1/cash/intents' : '/api/v1/cash/intents/${a.checkoutId}',
       data: prepare ? a.body : null,
       options: Options(
@@ -97,22 +101,28 @@ class MerchantApi implements RegisterApi {
       ),
     );
     final d = response.data;
-    if (client != _client ||
-        response.statusCode != (prepare ? 201 : 200) ||
-        d == null ||
+    if (client != _client) throw Failure.access;
+    if (response.statusCode != (prepare ? 201 : 200)) throw Failure.uncertain;
+    if (d is! Map<String, dynamic> ||
         d['checkoutId'] != a.checkoutId ||
         d['installationId'] != site.name ||
         d['shiftId'] != shiftId ||
         d['cashier'] != cashier ||
-        d['tenderedSen'] != tendered) {
-      throw Failure.uncertain;
+        d['tenderedSen'] != tendered ||
+        !const ['prepared', 'released', 'committed'].contains(d['state'])) {
+      throw Failure.conflict;
     }
     return d['state'] as String;
   }
 
   @override
   Future<void> prepareIntent(Attempt a) async {
-    if (await _intent(a, true) != 'prepared') throw Failure.conflict;
+    try {
+      if (await _intent(a, true) != 'prepared') throw Failure.conflict;
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 201) throw Failure.conflict;
+      throw _failure(e);
+    }
   }
 
   Failure _failure(DioException error) {
@@ -146,12 +156,16 @@ class MerchantApi implements RegisterApi {
       }
       return result.data!;
     } on DioException catch (e) {
+      if (lookup && e.response?.statusCode == 200) throw Failure.conflict;
       if (lookup && _failure(e) == Failure.missing) {
         try {
-          if (await _intent(attempt, false) == 'released') {
-            throw Failure.released;
-          }
-        } on DioException {
+          final state = await _intent(attempt, false);
+          if (state == 'prepared') throw Failure.missing;
+          if (state == 'released') throw Failure.released;
+          // Committed without a receipt is contradictory, not resend authority.
+          throw Failure.conflict;
+        } on DioException catch (intentError) {
+          if (intentError.response?.statusCode == 200) throw Failure.conflict;
           throw Failure.uncertain;
         }
       }

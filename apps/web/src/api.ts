@@ -136,10 +136,13 @@ export function createCashierApi(options:ApiClientOptions={}):CashierApi {
         method:"GET",cache:"no-store",headers:{"Idempotency-Key":key},
       },token,signal,async response=>{
         if(response.status!==200)return "unknown"
-        const data=await response.json()
-        return data?.checkoutId===sale.checkoutId&&data.installationId===installation&&
-          data.tenderedSen===sale.payment.tenderedSen&&data.shiftId===sale.shiftId&&
-          (data.state==="prepared"||data.state==="released")?data.state:"unknown"
+        const conflict=()=>new CashierApiError({kind:"invalid-response",code:"INTENT_CONFLICT",message:"Conflicting checkout intent evidence. Keep this checkout held."})
+        let data:unknown
+        try{data=await response.json()}catch{throw conflict()}
+        if(!isRecord(data)||data.checkoutId!==sale.checkoutId||data.installationId!==installation||
+          data.cashier!=="staff-cashier-a"||data.tenderedSen!==sale.payment.tenderedSen||data.shiftId!==sale.shiftId||
+          (data.state!=="prepared"&&data.state!=="released"))throw conflict()
+        return data.state
       })
     },
     async prepareIntent(token,sale,key,installation,signal){
@@ -148,10 +151,12 @@ export function createCashierApi(options:ApiClientOptions={}):CashierApi {
         body:JSON.stringify(sale),
       },token,signal,async response=>{
         if(response.status!==201)throw new CashierApiError(await readFailure(response))
-        const data=await response.json()
-        if(data?.checkoutId!==sale.checkoutId||data.installationId!==installation||
-          data.state!=="prepared"||data.tenderedSen!==sale.payment.tenderedSen||
-          data.shiftId!==sale.shiftId)throw Error("Invalid intent")
+        const conflict=()=>new CashierApiError({kind:"invalid-response",code:"INTENT_CONFLICT",message:"Conflicting checkout preparation evidence. Keep this checkout held."})
+        let data:unknown
+        try{data=await response.json()}catch{throw conflict()}
+        if(!isRecord(data)||data.checkoutId!==sale.checkoutId||data.installationId!==installation||
+          data.cashier!=="staff-cashier-a"||data.state!=="prepared"||data.tenderedSen!==sale.payment.tenderedSen||
+          data.shiftId!==sale.shiftId)throw conflict()
       })
     },
     async createSale(staffToken,requestBody,idempotencyKey,signal) {

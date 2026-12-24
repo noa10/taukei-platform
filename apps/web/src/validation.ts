@@ -62,6 +62,7 @@ export function isPendingSale(value:unknown):value is PendingSale {
   if(!isNonEmptyString(value.brandName)||!isNonEmptyString(value.checkoutId))return false
   if(typeof value.idempotencyKey!=="string"||value.idempotencyKey.length<16||value.idempotencyKey.length>200)return false
   if(value.awaitingCash!==undefined&&typeof value.awaitingCash!=="boolean")return false
+  if(value.preCashConflict!==undefined&&(value.awaitingCash!==true||value.phase!=="reconciliation"||!isCashierFailure(value.preCashConflict)))return false
   if(value.phase!=="sending"&&value.phase!=="checking"&&value.phase!=="reconciliation")return false
   if(typeof value.startedAt!=="string"||Number.isNaN(Date.parse(value.startedAt)))return false
   if(value.originalReply!==null&&!isSaleResponse(value.originalReply))return false

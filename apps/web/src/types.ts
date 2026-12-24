@@ -32,6 +32,8 @@ export interface PendingSale {
   idempotencyKey:string
   request:CreateSaleRequest
   awaitingCash?:boolean
+  /** Durable contradiction observed before cash confirmation; never release automatically. */
+  preCashConflict?:CashierFailure
   phase:PendingPhase
   startedAt:string
   originalReply:SaleResponse|null

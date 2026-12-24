@@ -68,6 +68,8 @@ class Register extends ChangeNotifier {
       _resendAvailable &&
       _missing &&
       _slot?.reconcile == false &&
+      _slot?.cashAcknowledged == true &&
+      _slot?.marker != CheckoutMarker.conflict &&
       !_busy;
 
   Future<void> _run(Future<void> Function() task) async {
@@ -174,9 +176,20 @@ class Register extends ChangeNotifier {
       _slot = pending;
       try {
         await api.prepareIntent(pending.attempt);
-      } catch (_) {
+      } catch (error) {
+        if (error == Failure.conflict || error is FormatException) {
+          final hold = RecordSlot(
+            pending.attempt,
+            reconcile: true,
+            marker: CheckoutMarker.conflict,
+          );
+          await journal.replace(pending, hold);
+          _slot = hold;
+          _note = 'Conflicting preparation evidence. Do not take cash. Ask a manager.';
+        } else {
+          _note = 'Preparation uncertain. Do not take cash. Ask a manager.';
+        }
         _view = TillView.checking;
-        _note = 'Preparation uncertain. Do not take cash. Ask a manager.';
         return;
       }
       if (_disposed) return;
@@ -243,7 +256,9 @@ class Register extends ChangeNotifier {
       if (!post && pending.receipt != null && pending.receipt != sale) {
         throw Failure.conflict;
       }
-      if (_disposed && !post) return;
+      if (_disposed && !post && pending.marker != CheckoutMarker.awaitingCash) {
+        return;
+      }
     } catch (error) {
       if (error == Failure.released &&
           !post &&
@@ -308,6 +323,21 @@ class Register extends ChangeNotifier {
         _note =
             'No confirmed reply. Check the original payment when connected.';
       }
+      return;
+    }
+    if (pending.marker == CheckoutMarker.awaitingCash) {
+      // An unexpected positive readback before local cash confirmation is evidence,
+      // but never permission to display Paid, hand over change or clear the slot.
+      final hold = RecordSlot(
+        pending.attempt,
+        receipt: sale,
+        marker: CheckoutMarker.conflict,
+      );
+      await journal.replace(pending, hold);
+      _slot = hold;
+      _resendAvailable = false;
+      _missing = false;
+      _note = 'A receipt exists before cash confirmation. Ask a manager to reconcile; do not take cash or give change.';
       return;
     }
     if (pending.marker == CheckoutMarker.conflict) {
