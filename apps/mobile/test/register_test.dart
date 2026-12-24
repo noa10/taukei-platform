@@ -321,7 +321,7 @@ void main() {
     CheckoutMarker.cashConfirmed,
     null,
   ]) {
-    test('release requires explicit pre-cash journal: $marker', () async {
+    test('release cannot clear possible handover: $marker', () async {
       final journal = FakeJournal();
       final api = FakeApi(Installation.a)..lookupResults.add(Failure.released);
       await journal.replace(
@@ -332,7 +332,22 @@ void main() {
       addTearDown(till.dispose);
       await till.open();
       await till.signIn('test');
-      expect(journal.record == null, marker == CheckoutMarker.awaitingCash);
+      expect(journal.record, isNotNull);
+      expect(till.hasHeldSale, isTrue);
+      expect(till.canResend, isFalse);
+      if (marker == CheckoutMarker.awaitingCash) {
+        expect(journal.record!.marker, CheckoutMarker.conflict);
+        expect(journal.record!.cashAcknowledged, isFalse);
+        final restart = Register(
+          FakeApi(Installation.a)..lookupResults.add(Failure.released), journal,
+        );
+        addTearDown(restart.dispose);
+        await restart.open();
+        await restart.signIn('test');
+        expect(restart.hasHeldSale, isTrue);
+        expect(restart.canResend, isFalse);
+        expect(restart.receipt, isNull);
+      }
       expect(api.posts, isEmpty);
     });
   }

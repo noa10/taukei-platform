@@ -300,18 +300,14 @@ class Register extends ChangeNotifier {
         return;
       }
     } catch (error) {
-      if (error == Failure.released &&
-          !post &&
-          !_disposed &&
-          pending.marker == CheckoutMarker.awaitingCash &&
-          pending.receipt == null) {
-        await journal.replace(disk, null);
-        _slot = null;
-        _view = TillView.shift;
-        _note = 'Manager recorded no cash. Checkout released.';
+      // Older awaitingCash journals also covered visible handover prompts.
+      // Manager release cannot prove that no cash changed hands. Keep the
+      // inspection hold already written before the lookup.
+      if (inspecting && error == Failure.released) {
+        _note = 'Earlier handover may have started. Ask a manager to reconcile. Do not collect again.';
         return;
       }
-      if (inspecting && error != Failure.released && error != Failure.conflict && error is! FormatException) {
+      if (inspecting && error != Failure.conflict && error is! FormatException) {
         await journal.replace(disk, pending);
         _slot = pending;
       }

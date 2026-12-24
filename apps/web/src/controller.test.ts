@@ -1692,16 +1692,20 @@ describe("pre-cash conflicting evidence is durable",()=>{
     expect(api.createCalls).toHaveLength(0)
   })
 
-  it("still clears the original genuinely cancelled pre-cash intent after matching manager release",async()=>{
+  it("holds a dismissed prompt through manager release and restart",async()=>{
     const api=new IntentFakeApi()
     api.checkoutResult=async()=>null
-    const till=controllerFor(api)
+    const storage=memoryStorage(),till=controllerFor(api,storage)
     await till.connect("staff-token")
     await till.submitCash("20.00",()=>false)
     expect(till.snapshot().state.pending?.awaitingCash).toBe(true)
     api.intentStatus="released"
     await till.recoverPending()
-    expect(till.snapshot().state.pending).toBeNull()
+    expect(till.snapshot().state.pending?.phase).toBe("reconciliation")
+    const cold=controllerFor(api,storage)
+    await cold.init()
+    expect(cold.snapshot().state.pending?.preCashConflict).toBeTruthy()
+    expect(cold.snapshot().canRetryCreation).toBe(false)
     expect(till.snapshot().state.receipt).toBeNull()
     expect(api.createCalls).toHaveLength(0)
   })

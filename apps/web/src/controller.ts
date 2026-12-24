@@ -256,14 +256,14 @@ export class CashierController {
   }
 
   private pendingStateForDisk(pending:PendingSale,failure:CashierFailure|null):CashierState {
-    // A cancelled or uncertain preparation can be released only until contradictory
-    // evidence is observed. Keep that evidence across transient failures and reloads.
+    // Dismissal, including older cancelledBeforeCash flags, cannot establish
+    // whether physical handover started. Preserve the hold across restarts.
     if(pending.awaitingCash){
       const prior=this.state.pending&&samePendingIdentity(this.state.pending,pending)
         ?this.state.pending.preCashConflict??preCashConflictEvidence(this.state.failure)
         :undefined
       // Older builds collapsed contradictory receipts into a generic hold.
-      const legacy=pending.cancelledBeforeCash!==true&&pending.phase==="reconciliation"
+      const legacy=pending.phase==="reconciliation"
         ?{kind:"invalid-response" as const,message:"Earlier checkout evidence is ambiguous. Keep this till held for manager reconciliation."}
         :undefined
       const conflict=pending.preCashConflict??prior??preCashConflictEvidence(failure)??legacy
@@ -971,7 +971,6 @@ export class CashierController {
         if(!this.verifiedSessionMatches(op,installationId,token))return
         if(!this.api.prepareIntent||!confirmCash)throw new Error("Missing preparation or prompt")
         if(!confirmCash(pending.request.payment.tenderedSen)){
-          pending={...pending,cancelledBeforeCash:true}
           this.failRecoveryLocked(pending,new CashierApiError({kind:"invalid-response",
             code:"RECONCILIATION_REQUIRED",message:"Cash not confirmed. Ask a manager to verify the drawer."}))
           return
@@ -1203,22 +1202,6 @@ export class CashierController {
           return
         }
         this.finishWithReceiptLocked(working,sale)
-        return
-      }
-      if(working.awaitingCash&&!working.preCashConflict&&!working.originalReply&&!existingReceipt){
-        const status=await this.api.checkIntent?.(token,working.request,working.idempotencyKey,installationId,op.signal)
-        if(!this.verifiedSessionMatches(op,installationId,token))return
-        if(status==="released"){
-          const empty=emptyCashierState(this.target,installationId)
-          if(!this.persist(empty)){this.blockInMemory(STORAGE_TRANSITION_MESSAGE);return}
-          this.state=empty
-          this.sessionPending=null
-          this.lookupOnlyPending=null
-          this.emit()
-          return
-        }
-        this.failRecoveryLocked(working,new CashierApiError({kind:"invalid-response",
-          code:"RECONCILIATION_REQUIRED",message:"No cash confirmed. Manager review required."}))
         return
       }
       if(phase==="reconciliation"){
