@@ -751,6 +751,7 @@ try {
     for (const state of Object.values(sites)) {
       writeFileSync(join(state.root,"kitchen.token"),token(state.jwt,state.site,"staff-kitchen-a"),{flag:"wx",mode:0o600});
       writeFileSync(join(state.root,"cashier.token"),state.token,{flag:"wx",mode:0o600});
+      writeFileSync(join(state.root,"manager.token"),token(state.jwt,state.site,"staff-manager-a"),{flag:"wx",mode:0o600});
     }
     console.log("Keep this terminal open. Press Ctrl+C to stop and remove both disposable installations.");
     if (!stop.signal.aborted) await once(stop.signal,"abort");

@@ -1,0 +1,83 @@
+// Run only against disposable native A/B fixtures. The setup creates one synthetic cash sale.
+import assert from "node:assert/strict"
+import {readFileSync} from "node:fs"
+import {join} from "node:path"
+import {randomUUID} from "node:crypto"
+import {chromium} from "playwright-core"
+
+const {SITE_A,SITE_B}=process.env
+const token=(root,role)=>readFileSync(join(root,role+".token"),"utf8").trim()
+const url="http://127.0.0.1:5197"
+const id=randomUUID()
+const setup=await fetch("http://127.0.0.1:3101/api/v1/sales",{
+  method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token(SITE_A,"cashier"),"Idempotency-Key":randomUUID()},
+  body:JSON.stringify({checkoutId:id,shiftId:"shift-synthetic-001",
+    items:[{productId:"nasi-lemak-ayam",quantity:1,modifierIds:["extra-ayam"]}],
+    payment:{method:"cash",tenderedSen:2000}})
+})
+assert.equal(setup.status,201)
+const sale=await setup.json()
+const browser=await chromium.launch({channel:"chrome"})
+try{
+  const page=await browser.newPage({viewport:{width:1280,height:900}})
+  page.setDefaultTimeout(6000)
+  const writes=[]
+  page.on("request",req=>{if(req.method()!=="GET")writes.push(req.method())})
+  await page.goto(url+"/manager.html")
+  const login=async value=>{
+    await page.fill("#token",value)
+    await page.click("#login button")
+    await page.waitForFunction(()=>!document.querySelector("#token").disabled)
+  }
+  for(const denied of [token(SITE_B,"manager"),token(SITE_A,"cashier")]){
+    await login(denied)
+    assert.equal(await page.isVisible("#workspace"),false)
+    assert.match(await page.textContent("#message"),/Unable/)
+  }
+  await login(token(SITE_A,"manager"))
+  await page.waitForSelector("#totals dd")
+  assert.equal(await page.inputValue("#day"),sale.businessDate)
+  const download=page.waitForEvent("download")
+  await page.click("#export")
+  const rows=readFileSync(await (await download).path(),"utf8").trim().split("\n").slice(1).map(row=>row.split(","))
+  assert(rows.some(row=>row[1]===sale.receiptId))
+  assert(rows.every(row=>row[3]===sale.businessDate))
+  const amount=i=>"RM"+(rows.reduce((sum,row)=>sum+Number(row[i]),0)/100).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2})
+  assert.deepEqual(await page.locator("#totals dd").allTextContents(),[amount(5),String(rows.length),amount(6),amount(7)])
+  async function lookup(value,expected=""){
+    await page.fill("#checkout",value)
+    await page.fill("#expected",expected)
+    await page.click("#search button")
+    await page.waitForFunction(()=>document.querySelector("#result").textContent.length>0)
+    return page.textContent("#result")
+  }
+  assert.match(await lookup(randomUUID()),/Unresolved/)
+  assert.match(await lookup(id,randomUUID()),/differs/)
+  assert((await lookup(id,sale.receiptId)).includes(sale.receiptId))
+  if(process.env.PREVIEW)await page.screenshot({path:process.env.PREVIEW,fullPage:true})
+  await page.setViewportSize({width:375,height:812})
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  await page.fill("#day","2001-01-01")
+  await page.locator("#day").dispatchEvent("change")
+  await page.waitForFunction(()=>document.querySelector("#updated").textContent.includes("No sales"))
+  assert.equal(await page.textContent("#result"),"")
+  // Delay a valid report until after sign-out. It must not repopulate the screen.
+  let release
+  const gate=new Promise(resolve=>{ release=resolve })
+  await page.route("**/reports/sales?*",async route=>{
+    const response=await route.fetch()
+    await gate
+    await route.fulfill({response}).catch(()=>{})
+  })
+  const pending=page.waitForRequest(req=>req.url().includes("/reports/sales?"))
+  await page.click("#refresh")
+  await pending
+  await page.click("#lock")
+  release()
+  await page.unrouteAll({behavior:"wait"})
+  assert.equal(await page.isVisible("#workspace"),false)
+  assert.equal(await page.textContent("#totals"),"")
+  assert.equal(await page.inputValue("#token"),"")
+  assert.deepEqual(writes,[])
+  console.log("Manager dashboard passed: access, daily totals, CSV, missing/mismatch/match, mobile width, date change, sign-out, GET only")
+} finally {await browser.close()}

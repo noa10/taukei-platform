@@ -113,3 +113,24 @@ For the real-browser check, keep `node scripts/native.mjs up` running and note t
 ## Deliberate gaps
 
 This slice does not open a shift, edit a menu, expose a reporting endpoint, deliver WebSockets, implement Supabase Auth/Storage, or verify Docker Compose. The menu, counter and open shift are local synthetic fixtures; the browser starts with a pre-opened shift fixture. The cashier screen and its storage are not a manager reconciliation tool. Payment authority and receipt truth come only from the running API; reporting remains a database/API concern outside this frontend slice.
+
+## Manager sales and receipt checks
+
+Open **Manager sales** from the till or visit `/manager.html`. Set
+`VITE_TAUKEI_INSTALLATION_ID` to the approved site at build time as well
+as when running the dev server. Use the matching disposable installation’s
+`manager.token` from `node scripts/native.mjs up`. Keep that file private.
+The dashboard keeps its credential in memory only and clears it on sign-out,
+when hidden, or after five minutes.
+
+Sales and CSV use the selected Kuala Lumpur business date. They are separate
+reads, so refresh if sales arrive during export. Checkout ID search spans dates.
+Use the ID shown on the interrupted till, not an order or receipt number.
+An optional receipt ID compares references only. A match does not verify
+physical cash handover or clear a device hold. A missing record may mean
+access was denied. Keep the payment on hold and investigate with the cashier.
+
+For the browser test, run the web dev server on port 5197 with the approved
+site A target. Set SITE_A and SITE_B to the two disposable directories printed
+by the native launcher. From apps/web run `node tests/manager.mjs` with Chrome
+installed. Setup makes one synthetic sale. The dashboard itself only reads.
