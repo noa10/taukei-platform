@@ -28,6 +28,7 @@ function ledger(query, checkout, sale) {
 
 function handler(site, { apiPort, query }) {
   const committed = new Map();
+  const submitted = new Set();
   return async (request, response) => {
     const { method, url, headers } = request;
     const submit = method === "POST" && url === "/api/v1/sales";
@@ -42,6 +43,13 @@ function handler(site, { apiPort, query }) {
       body += chunk;
       if (body.length > 4096) return response.writeHead(413).end();
     }
+    if (submit) {
+      const { checkoutId } = JSON.parse(body);
+      assert.match(checkoutId, uuid);
+      // Count every attempted sale POST, not only successful 201 responses.
+      assert.ok(!submitted.has(checkoutId), "Duplicate POST attempt");
+      submitted.add(checkoutId);
+    }
     const upstream = await fetch(`http://${host}:${apiPort}${url}`, {
       method, redirect: "error", signal: AbortSignal.timeout(10_000),
       headers: {
@@ -55,7 +63,7 @@ function handler(site, { apiPort, query }) {
       const { checkoutId } = JSON.parse(body);
       const sale = JSON.parse(result);
       const counts = ledger(query, checkoutId, sale);
-      assert.ok(!committed.has(checkoutId), "Duplicate POST");
+      assert.ok(!committed.has(checkoutId), "Duplicate settlement response");
       committed.set(checkoutId, sale);
       console.log("TK-004 committed, dropping response", site, checkoutId, sale.receiptId, counts);
       return response.destroy();

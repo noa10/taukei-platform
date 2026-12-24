@@ -1609,3 +1609,88 @@ describe("durable failure handling and payment form",()=>{
     expect(api.createCalls).toHaveLength(0)
   })
 })
+
+class IntentFakeApi extends FakeApi {
+  intentStatus:"prepared"|"released"|"unknown"="prepared"
+  prepareResult:()=>Promise<void>=async()=>{}
+  async prepareIntent(){await this.prepareResult()}
+  async checkIntent(){return this.intentStatus}
+}
+describe("pre-cash conflicting evidence is durable",()=>{
+  it.each([false,true])("keeps unexpected paid evidence across transient errors and cold reload (mismatch=%s)",async mismatch=>{
+    const storage=memoryStorage()
+    const api=new IntentFakeApi()
+    const pending={...pendingA(),awaitingCash:true}
+    saveCashierState(storage,{version:3,target:TARGET,installationId:SCOPE,pending,receipt:null,receiptBrandName:null,failure:null})
+    saveStaffToken(storage,TARGET,SCOPE,"staff-token")
+    api.checkoutResult=async()=>mismatch?{...sale,totalSen:1600}:sale
+    const first=controllerFor(api,storage)
+    await first.init()
+    expect(first.snapshot().state.receipt).toBeNull()
+    expect(first.snapshot().state.pending?.phase).toBe("reconciliation")
+    expect(first.snapshot().canRetryCreation).toBe(false)
+    api.checkoutResult=async()=>{throw new CashierApiError({kind:"network",message:"temporary"})}
+    await first.recoverPending()
+    api.checkoutResult=async()=>null
+    api.intentStatus="released"
+    const reloaded=controllerFor(api,storage)
+    await reloaded.init()
+    expect(reloaded.snapshot().state.pending?.checkoutId).toBe(pending.checkoutId)
+    expect(reloaded.snapshot().state.pending?.phase).toBe("reconciliation")
+    expect(reloaded.snapshot().state.receipt).toBeNull()
+    expect(reloaded.snapshot().canRetryCreation).toBe(false)
+    await reloaded.retrySavedSale()
+    expect(api.createCalls).toHaveLength(0)
+  })
+
+  it("never displays Paid after uncertain preparation before cash confirmation",async()=>{
+    const api=new IntentFakeApi()
+    api.prepareResult=async()=>{throw new CashierApiError({kind:"network",message:"prepare response lost"})}
+    const storage=memoryStorage()
+    const till=controllerFor(api,storage)
+    await till.connect("staff-token")
+    let prompted=0
+    await till.submitCash("20.00",()=>{prompted++;return true})
+    expect(prompted).toBe(0)
+    expect(till.snapshot().state.pending?.awaitingCash).toBe(true)
+    await till.recoverPending()
+    expect(till.snapshot().state.receipt).toBeNull()
+    expect(till.snapshot().state.pending?.phase).toBe("reconciliation")
+    api.checkoutResult=async()=>null
+    api.intentStatus="released"
+    await till.recoverPending()
+    expect(till.snapshot().state.pending).not.toBeNull()
+    expect(till.snapshot().canRetryCreation).toBe(false)
+    expect(api.createCalls).toHaveLength(0)
+  })
+
+  it("still clears the original genuinely cancelled pre-cash intent after matching manager release",async()=>{
+    const api=new IntentFakeApi()
+    api.checkoutResult=async()=>null
+    const till=controllerFor(api)
+    await till.connect("staff-token")
+    await till.submitCash("20.00",()=>false)
+    expect(till.snapshot().state.pending?.awaitingCash).toBe(true)
+    api.intentStatus="released"
+    await till.recoverPending()
+    expect(till.snapshot().state.pending).toBeNull()
+    expect(till.snapshot().state.receipt).toBeNull()
+    expect(api.createCalls).toHaveLength(0)
+  })
+})
+
+it("latches a malformed positive readback before cash, even after a valid manager release",async()=>{
+  const storage=memoryStorage(),api=new IntentFakeApi()
+  saveCashierState(storage,{version:3,target:TARGET,installationId:SCOPE,pending:{...pendingA(),awaitingCash:true},receipt:null,receiptBrandName:null,failure:null})
+  saveStaffToken(storage,TARGET,SCOPE,"staff-token")
+  api.checkoutResult=async()=>{throw new CashierApiError({kind:"invalid-response",message:"malformed positive receipt"})}
+  const till=controllerFor(api,storage)
+  await till.init()
+  expect(savedState(storage)?.pending?.preCashConflict?.kind).toBe("invalid-response")
+  api.checkoutResult=async()=>null;api.intentStatus="released"
+  await till.recoverPending()
+  expect(till.snapshot().state.pending?.phase).toBe("reconciliation")
+  expect(till.snapshot().state.receipt).toBeNull()
+  expect(till.snapshot().canRetryCreation).toBe(false)
+  expect(api.createCalls).toHaveLength(0)
+})

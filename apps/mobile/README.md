@@ -7,7 +7,7 @@ test installation.
 The till saves one immutable checkout attempt, including its original key,
 body, installation, merchant, outlet and cashier scope, in SQLite with a
 compare-and-swap write when the cashier selects **Prepare checkout**. Only
-then does the till prompt for cash. A restart during handover permits lookup
+then does the till request and verify a matching server-side prepared intent before prompting for cash. See CHECKOUT-INTENTS.md for the audited no-cash release workflow. A restart during handover permits lookup
 only, even if no POST was sent. Confirming cash atomically replaces the
 prepared record with a cash-confirmed marker before transmission. A hold
 based on the old prepared state cannot overwrite that claim. The claim
@@ -20,11 +20,10 @@ After a restart or storage
 failure, the till requires sign-in and looks up the saved checkout. It never
 automatically sends a second POST. Only the session that created the attempt
 can offer one explicit resend of the identical request after an authenticated
-lookup returns `CHECKOUT_NOT_FOUND`. After a resend, restart or reauthentication, a
+lookup returns `CHECKOUT_NOT_FOUND` and the matched intent is still prepared. A committed or contradictory intent stays held; an unexpected paid receipt before cash confirmation is durable conflict evidence, not a Paid screen. After a resend, restart or reauthentication, a
 missing result puts the sale on reconciliation hold. The cashier can check
 again for the original receipt but cannot resend or collect a new payment.
-Wrong installation, corrupt or missing storage,
-conflicts and mismatched receipts fail closed.
+Wrong installation, corrupt storage, a missing database with its initialization marker intact, conflicts and mismatched receipts fail closed. Complete app-data loss (including the initialization marker) is a separate device recovery/reconciliation gate.
 
 Within the app’s single UI isolate, only one register can resolve a checkout
 or show its paid receipt at a time. A competing register must reopen the

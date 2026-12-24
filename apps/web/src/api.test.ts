@@ -222,3 +222,22 @@ describe("cashier preflight",()=>{
     await expect(api.verifyCashier("token","a",identity.shiftId)).rejects.toThrow()
   })
 })
+
+describe("cash intent evidence",()=>{
+  const key="idempotency-key-0001",site="site-a",signal=new AbortController().signal
+  const intent={checkoutId:request.checkoutId,installationId:site,cashier:"staff-cashier-a",shiftId:request.shiftId,tenderedSen:2000,state:"prepared"}
+  it.each(["prepared","released"] as const)("accepts matching %s intent",async state=>{
+    const api=createCashierApi({baseUrl:"http://till.local",fetchImpl:(async()=>jsonResponse({...intent,state})) as typeof fetch})
+    await expect(api.checkIntent!("token",request,key,site,signal)).resolves.toBe(state)
+  })
+  it.each([{...intent,state:"committed"},{...intent,state:"unknown"},{...intent,cashier:"other"},{...intent,checkoutId:"wrong"},null,[]])("rejects contradictory or malformed intent %j",async body=>{
+    const api=createCashierApi({baseUrl:"http://till.local",fetchImpl:(async()=>jsonResponse(body)) as typeof fetch})
+    await expect(api.checkIntent!("token",request,key,site,signal)).rejects.toMatchObject({failure:{kind:"invalid-response",code:"INTENT_CONFLICT"}})
+  })
+  it("rejects malformed 201 prepare and malformed 200 lookup without allowing release",async()=>{
+    const api=createCashierApi({baseUrl:"http://till.local",fetchImpl:(async()=>new Response("{",{status:201})) as typeof fetch})
+    await expect(api.prepareIntent!("token",request,key,site,signal)).rejects.toMatchObject({failure:{code:"INTENT_CONFLICT"}})
+    const lookup=createCashierApi({baseUrl:"http://till.local",fetchImpl:(async()=>new Response("{",{status:200})) as typeof fetch})
+    await expect(lookup.getCheckout("token","checkout-1")).rejects.toMatchObject({failure:{kind:"invalid-response"}})
+  })
+})

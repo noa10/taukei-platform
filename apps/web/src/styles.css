@@ -684,7 +684,7 @@ code {
   flex: 1;
   width: 100%;
   min-width: 0;
-  min-height: 46px;
+  min-height: var(--pos-target);
   padding: var(--pos-space-2) 0;
   border: 0;
   border-radius: 0;

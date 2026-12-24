@@ -63,6 +63,12 @@ function failureFromError(error:unknown):CashierFailure {
   return {kind:"network",message:"The till could not reach the API. Check the saved payment before collecting again."}
 }
 
+function preCashConflictEvidence(failure:CashierFailure|null):CashierFailure|undefined {
+  if(!failure)return undefined
+  return failure.status===409||(failure.kind==="invalid-response"&&!failure.code)
+    ||["RECEIPT_MISMATCH","RECEIPT_IDENTITY_MISMATCH","PRE_CASH_RECEIPT","INTENT_CONFLICT"].includes(failure.code??"")?failure:undefined
+}
+
 function samePendingIdentity(left:PendingSale,right:PendingSale):boolean {
   return left.target===right.target
     &&left.installationId===right.installationId
@@ -229,6 +235,8 @@ export class CashierController {
       pending
       &&pending.phase==="checking"
       &&pending.originalReply===null
+      &&!pending.awaitingCash
+      &&!pending.preCashConflict
       &&!this.isLookupOnly(pending)
       &&failure?.kind==="http"
       &&failure.status===404
@@ -247,6 +255,15 @@ export class CashierController {
   }
 
   private pendingStateForDisk(pending:PendingSale,failure:CashierFailure|null):CashierState {
+    // A cancelled or uncertain preparation can be released only until contradictory
+    // evidence is observed. Keep that evidence across transient failures and reloads.
+    if(pending.awaitingCash){
+      const prior=this.state.pending&&samePendingIdentity(this.state.pending,pending)
+        ?this.state.pending.preCashConflict??preCashConflictEvidence(this.state.failure)
+        :undefined
+      const conflict=pending.preCashConflict??prior??preCashConflictEvidence(failure)
+      if(conflict){pending={...pending,phase:"reconciliation",preCashConflict:conflict};failure=conflict}
+    }
     return {
       version:3,target:this.target,installationId:pending.installationId,
       pending,receipt:null,receiptBrandName:null,failure,
@@ -257,6 +274,8 @@ export class CashierController {
     const reply=held.pending.originalReply
     return Boolean(
       reply
+      &&!held.pending.awaitingCash
+      &&!held.pending.preCashConflict
       &&brandName===held.pending.brandName
       &&matchesPendingSale(held.pending,receipt)
       &&receiptsEqual(reply,receipt),
@@ -362,7 +381,8 @@ export class CashierController {
         const durableHold=Boolean(
           diskPending
           &&diskPending.phase==="reconciliation"
-          &&samePendingIdentity(diskPending,heldHere.pending),
+          &&samePendingIdentity(diskPending,heldHere.pending)
+          &&(!heldHere.pending.preCashConflict||Boolean(diskPending.preCashConflict)),
         )
         const verifiedReceipt=Boolean(
           !diskPending
@@ -990,7 +1010,7 @@ export class CashierController {
 
   private finishWithReceiptLocked(pending:PendingSale,sale:SaleResponse):void {
     const held=this.unwrittenReconciliation
-    if(this.blocked||pending.phase==="reconciliation"||(pending.phase==="sending"&&pending.originalReply===null)
+    if(this.blocked||pending.awaitingCash||pending.preCashConflict||pending.phase==="reconciliation"||(pending.phase==="sending"&&pending.originalReply===null)
       ||Boolean(held&&held.installationId===pending.installationId&&samePendingIdentity(held.pending,pending))){
       this.emit()
       return
@@ -1019,7 +1039,7 @@ export class CashierController {
     if(base.kind==="auth")this.rejectToken()
     const reconciliation=base.status===409||base.status===400||base.status===422
       ||base.code==="RECEIPT_IDENTITY_MISMATCH"||base.code==="RECEIPT_MISMATCH"||base.code==="RECONCILIATION_REQUIRED"
-    const phase:PendingPhase=pending.phase==="reconciliation"||reconciliation?"reconciliation":"checking"
+    const phase:PendingPhase=pending.awaitingCash||pending.phase==="reconciliation"||reconciliation?"reconciliation":"checking"
     let failure:CashierFailure=base
     if(base.status===409){
       failure={...base,message:"This checkout conflicts with a payment already on record. Do not collect cash again; a manager must reconcile this saved sale."}
@@ -1096,10 +1116,12 @@ export class CashierController {
     if(!this.verifiedSessionMatches(op,installationId,token))return
     const originalPhase=pending.phase
     const outcomeUnknown=originalPhase==="sending"&&pending.originalReply===null
-    const phase:PendingPhase=originalPhase==="reconciliation"||outcomeUnknown?"reconciliation":"checking"
-    const working:PendingSale={...pending,phase}
+    const phase:PendingPhase=pending.awaitingCash||originalPhase==="reconciliation"||outcomeUnknown?"reconciliation":"checking"
+    let working:PendingSale={...pending,phase}
     const existingReceipt=this.state.receipt
     const prepared=this.pendingStateForDisk(working,this.state.failure)
+    // This also promotes older persisted pre-cash mismatch failures to a sticky marker.
+    working=prepared.pending!
     if(!this.commitPendingState(prepared)){
       this.blockInMemory(STORAGE_TRANSITION_MESSAGE)
       return
@@ -1128,6 +1150,11 @@ export class CashierController {
           }))
           return
         }
+        if(working.awaitingCash){
+          this.failRecoveryLocked(working,new CashierApiError({kind:"invalid-response",
+            code:"PRE_CASH_RECEIPT",message:"A paid receipt exists before this till confirmed cash. Do not collect cash or give change; manager review required."}))
+          return
+        }
         if(phase==="reconciliation"){
           const next=this.pendingStateForDisk(
             {...working,phase:"reconciliation"},
@@ -1143,7 +1170,7 @@ export class CashierController {
         this.finishWithReceiptLocked(working,sale)
         return
       }
-      if(working.awaitingCash&&!working.originalReply&&!existingReceipt){
+      if(working.awaitingCash&&!working.preCashConflict&&!working.originalReply&&!existingReceipt){
         const status=await this.api.checkIntent?.(token,working.request,working.idempotencyKey,installationId,op.signal)
         if(!this.verifiedSessionMatches(op,installationId,token))return
         if(status==="released"){
@@ -1160,7 +1187,7 @@ export class CashierController {
         return
       }
       if(phase==="reconciliation"){
-        const prior=this.state.failure
+        const prior=working.preCashConflict??this.state.failure
         const failure:CashierFailure=prior&&prior.code!=="CHECKOUT_NOT_FOUND"&&prior.code!=="RECEIPT_NOT_FOUND"
           ?prior
           :working.originalReply
@@ -1225,7 +1252,7 @@ export class CashierController {
     const reconciliation=pending.phase==="reconciliation"||base.status===409
       ||base.status===400||base.status===422||base.code==="RECEIPT_IDENTITY_MISMATCH"
       ||base.code==="RECEIPT_MISMATCH"||base.code==="RECONCILIATION_REQUIRED"
-    const phase:PendingPhase=reconciliation?"reconciliation":"checking"
+    const phase:PendingPhase=pending.awaitingCash||reconciliation?"reconciliation":"checking"
     const failure:CashierFailure=base.kind==="auth"
       ?{...base,message:`${base.message} Connect a current staff token, then check the saved payment.`}
       :base

@@ -1,5 +1,5 @@
 import {expect,it} from "vitest"
-import {businessDay,summary,validDay,validId} from "./review"
+import {businessDay,checkedIntent,summary,validDay,validId} from "./review"
 
 it("rolls over at Malaysian midnight",()=>{
   expect(businessDay(new Date("2026-12-31T15:59:59Z"))).toBe("2026-12-31")
@@ -19,4 +19,16 @@ it.each([{businessDate:"2026-12-23"},{changeSen:499},{totalSen:-1},{saleCount:0}
 it("rejects path segments and query strings in checkout references",()=>{
   expect(validId("checkout-123")).toBe(true)
   for(const bad of ["..","a/b","a?b","a#b","a%20",""])expect(validId(bad)).toBe(false)
+})
+
+it("accepts the full API checkout identifier alphabet and length boundary",()=>{
+  for(const id of ["_","-","_checkout","-checkout","A".repeat(128)])expect(validId(id)).toBe(true)
+  for(const bad of ["", "A".repeat(129),"a/b","a b","a%20"])expect(validId(bad)).toBe(false)
+})
+
+it("rejects incomplete manager intent evidence before offering a release",()=>{
+  const valid={checkoutId:"_checkout",installationId:"a",revision:"39b21f9b-e723-4daf-b732-e22c9526e10d",cashier:"cashier",shiftId:"shift",preparedAt:"2026-12-24T00:00:00Z",tenderedSen:2000,state:"prepared"}
+  expect(checkedIntent(valid,"_checkout","a").state).toBe("prepared")
+  for(const patch of [{cashier:undefined},{cashier:"bad/path"},{shiftId:""},{preparedAt:"bad"},{tenderedSen:NaN},{tenderedSen:-1},{revision:"x".repeat(36)},{state:"unknown"},{state:"released"}])
+    expect(()=>checkedIntent({...valid,...patch},"_checkout","a")).toThrow()
 })

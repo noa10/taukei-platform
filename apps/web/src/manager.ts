@@ -1,7 +1,7 @@
 import "./manager.css"
 import {createCashierApi} from "./api"
 import {formatSen} from "./money"
-import {businessDay,summary,validDay,validId} from "./review"
+import {businessDay,checkedIntent,summary,validDay,validId} from "./review"
 
 const el=(id:string)=>document.getElementById(id)!
 const input=(id:string)=>el(id) as HTMLInputElement
@@ -131,14 +131,12 @@ async function review(action:"refresh"|"export"|"lookup"){
     const totals=summary(await (await get("")).json(),date)
     run.signal.throwIfAborted()
     const receipt=action==="lookup"?await api.getCheckout(bearer,id,run.signal):null
-    let intent
+    let intent:ReturnType<typeof checkedIntent>|undefined
     if(action==="lookup"&&!receipt&&!expected){
       const response=await fetch("/api/v1/cash/intents/"+id,{credentials:"omit",cache:"no-store",
         redirect:"error",signal:run.signal,headers:{Authorization:"Bearer "+bearer}})
       if(response.status===200){
-        intent=await response.json()
-        if(intent?.checkoutId!==id||intent.installationId!==installation||
-          typeof intent.revision!=="string"||intent.revision.length!==36)throw Error()
+        intent=checkedIntent(await response.json(),id,installation)
       }else if(response.status!==409)throw Error()
     }
     const csv=action==="export"?await get(".csv"):null
