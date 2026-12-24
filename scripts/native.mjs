@@ -784,6 +784,10 @@ try {
         assert.ok(Number(expected.split("|")[0])>0);
         assert.equal(target.query(sql),expected,table);
       }
+      for (const sequence of ["order_number_seq","receipt_number_seq"]) {
+        const sql = "SELECT last_value,is_called FROM "+sequence;
+        assert.equal(target.query(sql),source.query(sql),sequence);
+      }
       assert.equal(target.query("SELECT count(*) FROM no_cash_releases r JOIN checkouts c ON c.id=r.checkout_id"),"0");
       assert.equal(target.query("SELECT has_table_privilege('taukei_app','payments','INSERT')"),"f");
       console.log("Distinct cluster restore passed with nine matching tables and release isolation");

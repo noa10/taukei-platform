@@ -73,6 +73,16 @@ for(let i=0;i<12;i++){
   }
   assert.equal((await call("/sales",cashier,{...sale,payment:{method:"cash",tenderedSen:2100}}))[0],409)
   assert.equal(numbers(),original)
+  if(i===0){
+    const retiredKey=randomUUID(),retired={...sale,checkoutId:randomUUID()}
+    const retiredPath=base+"/"+retired.checkoutId
+    assert.equal((await call(base,cashier,retired,retiredKey))[0],201)
+    site.query("SELECT api_retire_idempotency_key('"+retiredKey+"')")
+    assert.equal((await call(retiredPath,cashier,undefined,retiredKey))[0],409)
+    assert.equal((await call(retiredPath,manager,undefined,null))[0],200)
+    assert.equal((await call("/sales",cashier,retired,retiredKey))[0],409)
+    assert.equal(numbers(),original)
+  }
   const [a,b]=i===0?[await release(),await pay()]:i===1?[await pay(),await release()]:await Promise.all([release(),pay()])
   assert.deepEqual([a[0],b[0]].sort(),[201,409])
   if(i===1){
@@ -87,6 +97,7 @@ for(let i=0;i<12;i++){
     assert.deepEqual((await call(review,manager))[1].review,record)
     assert.equal(record.installationId,site.site)
   }
+  const settledNumbers=numbers()
   const state=(await call(path,cashier))[1].state
   assert.equal(state,(await call(path,manager,undefined,null))[1].state)
   if(state==="released"){
@@ -100,6 +111,8 @@ for(let i=0;i<12;i++){
     assert.equal((await release())[0],409)
     assert.deepEqual((await pay())[1],(await call("/checkouts/"+checkoutId,cashier))[1])
   }
+  assert.equal(numbers(),settledNumbers)
+  if(state==="released")assert.equal(settledNumbers,original)
   assert.deepEqual(ledger(),before.map(n=>state==="released"?n:n+1))
   assert.equal(site.query("SELECT count(*) FROM no_cash_releases WHERE checkout_id='"+checkoutId+"' AND manager='staff-manager-a' AND evidence='Synthetic drawer and customer checked'"),state==="released"?"1":"0")
   assert.equal((await call(path,cashier))[1].audit,undefined)

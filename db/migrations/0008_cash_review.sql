@@ -20,6 +20,7 @@ BEGIN
   IF result->>'state'='prepared' THEN
     ctx := taukei_auth_context(inst,hostname,actor,ver,sess,at_time);
     IF ctx->>'role'='cashier' AND (NOT api_cash_shift(inst,hostname,actor,ver,sess,at_time,result->>'shiftId')
+      OR EXISTS(SELECT FROM retired_idempotency_keys WHERE idempotency_key=idem)
       OR NOT current_register_quote()) THEN
       RAISE EXCEPTION 'IDEMPOTENCY_CONFLICT' USING ERRCODE='P0001';
     END IF;
