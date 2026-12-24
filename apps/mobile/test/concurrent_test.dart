@@ -22,6 +22,45 @@ class PausedJournal extends FakeJournal {
 }
 
 void main() {
+  for (final post in [true, false]) {
+    test('late conflict after disposal stays held (post=$post)', () async {
+      final gate = Completer<void>();
+      final journal = FakeJournal();
+      final api = FakeApi(Installation.a);
+      if (post) {
+        api.postResults.add(gate.future.then((_) => throw Failure.conflict));
+      } else {
+        api.postResults.add(sampleReceipt());
+        api.lookupResults.add(
+          gate.future.then((_) => sampleReceipt(totalSen: 1400)),
+        );
+      }
+      final first = Register(api, journal);
+      await first.open();
+      await first.signIn('a');
+      first.selectShift();
+      await first.prepare();
+      final pending = first.collect();
+      await Future<void>.delayed(Duration.zero);
+      expect(api.lookups.length, post ? 0 : 1);
+      first.dispose();
+      gate.complete();
+      await pending;
+      final saved = RecordSlot.decode(journal.record!.encode());
+      expect(saved.marker, CheckoutMarker.conflict);
+      expect(saved.receipt, post ? isNull : equals(sampleReceipt()));
+      final recovery = FakeApi(Installation.a)
+        ..lookupResults.add(sampleReceipt());
+      final next = Register(recovery, FakeJournal(saved));
+      addTearDown(next.dispose);
+      await next.open();
+      await next.signIn('b');
+      expect(next.view, TillView.checking);
+      expect(next.receipt, isNull);
+      expect(recovery.posts, isEmpty);
+    });
+  }
+
   for (final saved in [true, false]) {
     test(
       'receipt write before UI resumes is exclusive (saved=$saved)',

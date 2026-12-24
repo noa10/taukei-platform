@@ -214,13 +214,13 @@ class Register extends ChangeNotifier {
       sale = post
           ? await api.post(pending.attempt)
           : await api.lookup(pending.attempt);
-      if (_disposed && !post) return;
+      // Even after disposal, validate evidence before releasing ownership.
       validateReceipt(sale);
       if (!post && pending.receipt != null && pending.receipt != sale) {
         throw Failure.conflict;
       }
+      if (_disposed && !post) return;
     } catch (error) {
-      if (_disposed) return;
       if (error == Failure.conflict || error is FormatException) {
         if (pending.marker != CheckoutMarker.conflict) {
           final hold = RecordSlot(
@@ -233,6 +233,8 @@ class Register extends ChangeNotifier {
           _slot = hold;
         }
         _note = 'Ask a manager to reconcile this payment. Conflicting receipt evidence.';
+      } else if (_disposed) {
+        return;
       } else if (error == Failure.access) {
         api.signOut();
         _view = TillView.signIn;
