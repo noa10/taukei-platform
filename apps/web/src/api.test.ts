@@ -29,7 +29,7 @@ function jsonResponse(body:unknown,status=200):Response {
   return new Response(JSON.stringify(body),{status,headers:{"Content-Type":"application/json"}})
 }
 
-function stalledJsonResponse(init?:RequestInit):Response {
+function stalledJsonResponse(init?:RequestInit,status=201):Response {
   const body=new ReadableStream<Uint8Array>({
     start(controller){
       init?.signal?.addEventListener("abort",()=>{
@@ -37,7 +37,7 @@ function stalledJsonResponse(init?:RequestInit):Response {
       },{once:true})
     },
   })
-  return new Response(body,{status:201,headers:{"Content-Type":"application/json"}})
+  return new Response(body,{status,headers:{"Content-Type":"application/json"}})
 }
 
 describe("cashier API",()=>{
@@ -135,7 +135,15 @@ describe("cashier API",()=>{
     })
   })
 
-  it("keeps the timeout active while a successful response body stalls",async()=>{
+  it("preserves a successful checkout header when the receipt body stalls",async()=>{
+    const api=createCashierApi({baseUrl:"http://till.local",timeoutMs:20,
+      fetchImpl:async(_input,init)=>stalledJsonResponse(init,200)})
+    await expect(api.getCheckout("staff-token",request.checkoutId)).rejects.toMatchObject({
+      failure:{kind:"invalid-response"},
+    })
+  })
+
+  it("preserves successful sale headers when the response body stalls",async()=>{
     let headersArrived=false
     const fetchImpl=(async(_input:RequestInfo|URL,init?:RequestInit)=>{
       headersArrived=true
@@ -144,7 +152,7 @@ describe("cashier API",()=>{
     const api=createCashierApi({baseUrl:"http://till.local",fetchImpl,timeoutMs:30})
     const startedAt=Date.now()
     await expect(api.createSale("staff-token",request,"idempotency-key-0001")).rejects.toMatchObject({
-      failure:{kind:"timeout"},
+      failure:{kind:"invalid-response"},
     })
     expect(headersArrived).toBe(true)
     expect(Date.now()-startedAt).toBeGreaterThanOrEqual(20)
@@ -205,5 +213,57 @@ describe("cashier API",()=>{
     expect(calls[0].url).toBe("http://till.local/api/v1/health/ready")
     expect(calls[0].init.credentials).toBe("omit")
     expect(calls[0].init.redirect).toBe("error")
+  })
+})
+
+describe("cashier preflight",()=>{
+  const identity={staffId:"staff-cashier-a",merchantId:"merchant-synthetic",role:"cashier",
+    outletId:"outlet-synthetic",installationId:"a",shiftId:"shift-synthetic-001"}
+  for(const key of Object.keys(identity)){
+    it("rejects an unexpected "+key,async()=>{
+      const api=createCashierApi({baseUrl:"http://till.local",fetchImpl:async()=>jsonResponse({...identity,[key]:"other"})})
+      expect(await api.verifyCashier("token","a",identity.shiftId)).toBe(false)
+    })
+  }
+  it("does not treat a checkout miss as authorization",async()=>{
+    const api=createCashierApi({baseUrl:"http://till.local",fetchImpl:async()=>jsonResponse({code:"CHECKOUT_NOT_FOUND"},404)})
+    await expect(api.verifyCashier("token","a",identity.shiftId)).rejects.toThrow()
+  })
+})
+
+describe("cash intent evidence",()=>{
+  it.each([200,202,204,206])("holds unexpected successful sale status %s",async status=>{
+    const api=createCashierApi({baseUrl:"http://till.local",fetchImpl:async()=>new Response(null,{status})})
+    await expect(api.createSale("token",request,"idempotency-key-0001")).rejects.toMatchObject({failure:{kind:"invalid-response"}})
+  })
+  it.each(["prepared","inspection"] as const)("preserves interrupted successful intent %s evidence",async mode=>{
+    const status=mode==="prepared"?201:200
+    const api=createCashierApi({baseUrl:"http://till.local",timeoutMs:20,fetchImpl:async(_input,init)=>stalledJsonResponse(init,status)})
+    const signal=new AbortController().signal
+    const result=mode==="prepared"
+      ?api.prepareIntent!("token",request,"idempotency-key-0001","site-a",signal)
+      :api.checkIntent!("token",request,"idempotency-key-0001","site-a",signal,"original")
+    await expect(result).rejects.toMatchObject({failure:{kind:"invalid-response",code:"INTENT_CONFLICT"}})
+  })
+  it.each([201,202,204,206])("holds unexpected successful lookup status %s",async status=>{
+    const api=createCashierApi({baseUrl:"http://till.local",fetchImpl:async()=>new Response(null,{status})})
+    await expect(api.getCheckout("token","checkout-1")).rejects.toMatchObject({failure:{kind:"invalid-response"}})
+  })
+  const key="idempotency-key-0001",site="site-a",signal=new AbortController().signal
+  const intent={revision:"original",checkoutId:request.checkoutId,installationId:site,cashier:"staff-cashier-a",shiftId:request.shiftId,tenderedSen:2000,state:"prepared"}
+  it.each(["prepared","released"] as const)("accepts matching %s intent",async state=>{
+    const api=createCashierApi({baseUrl:"http://till.local",fetchImpl:(async()=>jsonResponse({...intent,state})) as typeof fetch})
+    await expect(api.checkIntent!("token",request,key,site,signal,"original")).resolves.toBe(state)
+    if(state==="prepared")await expect(api.checkIntent!("token",request,key,site,signal,"other")).rejects.toMatchObject({failure:{code:"INTENT_CONFLICT"}})
+  })
+  it.each([{...intent,state:"committed"},{...intent,state:"unknown"},{...intent,cashier:"other"},{...intent,checkoutId:"wrong"},null,[]])("rejects contradictory or malformed intent %j",async body=>{
+    const api=createCashierApi({baseUrl:"http://till.local",fetchImpl:(async()=>jsonResponse(body)) as typeof fetch})
+    await expect(api.checkIntent!("token",request,key,site,signal)).rejects.toMatchObject({failure:{kind:"invalid-response",code:"INTENT_CONFLICT"}})
+  })
+  it("rejects malformed 201 prepare and malformed 200 lookup without allowing release",async()=>{
+    const api=createCashierApi({baseUrl:"http://till.local",fetchImpl:(async()=>new Response("{",{status:201})) as typeof fetch})
+    await expect(api.prepareIntent!("token",request,key,site,signal)).rejects.toMatchObject({failure:{code:"INTENT_CONFLICT"}})
+    const lookup=createCashierApi({baseUrl:"http://till.local",fetchImpl:(async()=>new Response("{",{status:200})) as typeof fetch})
+    await expect(lookup.getCheckout("token","checkout-1")).rejects.toMatchObject({failure:{kind:"invalid-response"}})
   })
 })

@@ -102,11 +102,11 @@ class FakeApi implements CashierApi {
     return this.createResult()
   }
 
+  async verifyCashier(token:string) {
+    this.probeCalls.push({token})
+    return (await this.probeResult())===null
+  }
   async getCheckout(token:string,checkoutId:string):Promise<SaleResponse|null> {
-    if(checkoutId.startsWith("auth-probe-")){
-      this.probeCalls.push({token})
-      return this.probeResult()
-    }
     this.lookupCalls.push({token,checkoutId})
     return this.checkoutResult()
   }
@@ -155,7 +155,7 @@ function pendingA():PendingSale {
       items:[{productId:"nasi-lemak-ayam",quantity:1,modifierIds:["extra-ayam"]}],
       payment:{method:"cash",tenderedSen:2000},
     },
-    phase:"checking",startedAt:"2026-12-20T02:00:00.000Z",originalReply:null,
+    awaitingCash:false,phase:"checking",startedAt:"2026-12-20T02:00:00.000Z",originalReply:null,
   }
 }
 
@@ -885,7 +885,7 @@ describe("durable failure handling and payment form",()=>{
     expect(controller.snapshot().state.receipt).toBeNull()
   })
 
-  it("keeps a hold without saved reply evidence across an unrelated receipt",async()=>{
+  it("keeps a hold with GET evidence across an unrelated receipt",async()=>{
     const api=new FakeApi()
     const storage=memoryStorage()
     const coordinator=new MemoryCoordinator()
@@ -913,7 +913,7 @@ describe("durable failure handling and payment form",()=>{
     const controller=controllerFor(api,selectiveStorage,coordinator)
     await controller.init()
     expect(controller.snapshot().receiptUnsaved).toBe(true)
-    expect(controller.snapshot().state.pending?.originalReply).toBeNull()
+    expect(controller.snapshot().state.pending?.originalReply).toEqual(sale)
 
     api.checkoutResult=async()=>null
     await controller.recoverPending()
@@ -921,7 +921,7 @@ describe("durable failure handling and payment form",()=>{
     expect(snapshot.blocked).toBe(true)
     expect(snapshot.state.receipt).toEqual(sale)
     expect(snapshot.state.pending?.phase).toBe("reconciliation")
-    expect(snapshot.state.pending?.originalReply).toBeNull()
+    expect(snapshot.state.pending?.originalReply).toEqual(sale)
     expect(snapshot.receiptUnsaved).toBe(true)
 
     const unrelated={...sale,receiptId:"receipt-other",saleId:"sale-other",orderId:"order-other",orderNumber:"42"}
@@ -969,7 +969,7 @@ describe("durable failure handling and payment form",()=>{
     await controller.init()
     expect(controller.snapshot().state.receipt).toEqual(sale)
     expect(controller.snapshot().receiptUnsaved).toBe(true)
-    expect(controller.snapshot().state.pending?.originalReply).toBeNull()
+    expect(controller.snapshot().state.pending?.originalReply).toEqual(sale)
 
     api.checkoutResult=async()=>null
     await controller.recoverPending()
@@ -989,7 +989,7 @@ describe("durable failure handling and payment form",()=>{
     expect(snapshot.state.receipt).toBeNull()
     expect(snapshot.state.pending?.phase).toBe("reconciliation")
     expect(snapshot.canRetryCreation).toBe(false)
-    expect(reloadApi.lookupCalls).toHaveLength(1)
+    expect(reloadApi.lookupCalls).toHaveLength(0) // Cannot persist the inspection hold.
     expect(reloadApi.createCalls).toHaveLength(0)
     await reloaded.retrySavedSale()
     await reloaded.submitCash("20.00")
@@ -1299,7 +1299,7 @@ describe("durable failure handling and payment form",()=>{
     expect(savedState(storage)?.receipt).toBeNull()
   })
 
-  it("holds a visible unsaved receipt when its lookup is missing, even with no saved reply",async()=>{
+  it("holds a visible unsaved receipt when its lookup is missing, even without a POST reply",async()=>{
     const api=new FakeApi()
     const storage=memoryStorage()
     let failReceiptWrite=true
@@ -1326,7 +1326,7 @@ describe("durable failure handling and payment form",()=>{
     await controller.init()
     let snapshot=controller.snapshot()
     expect(snapshot.state.receipt).toEqual(sale)
-    expect(snapshot.state.pending?.originalReply).toBeNull()
+    expect(snapshot.state.pending?.originalReply).toEqual(sale)
     expect(snapshot.receiptUnsaved).toBe(true)
     expect(snapshot.state.failure?.kind).toBe("storage")
 
@@ -1335,7 +1335,7 @@ describe("durable failure handling and payment form",()=>{
     snapshot=controller.snapshot()
     expect(snapshot.state.receipt).toEqual(sale)
     expect(snapshot.state.pending?.phase).toBe("reconciliation")
-    expect(snapshot.state.pending?.originalReply).toBeNull()
+    expect(snapshot.state.pending?.originalReply).toEqual(sale)
     expect(snapshot.state.failure?.code).toBe("RECONCILIATION_REQUIRED")
     expect(snapshot.receiptUnsaved).toBe(true)
     expect(snapshot.canRetryCreation).toBe(false)
@@ -1607,5 +1607,383 @@ describe("durable failure handling and payment form",()=>{
     await controller.submitCash("10.00")
     expect(controller.snapshot().state.failure?.message).toContain("RM15.00")
     expect(api.createCalls).toHaveLength(0)
+  })
+})
+
+class IntentFakeApi extends FakeApi {
+  intentStatus:"prepared"|"released"|"unknown"="prepared"
+  prepareResult:()=>Promise<void>=async()=>{}
+  preparedRevision:string|undefined="prepared-revision"
+  async prepareIntent(){await this.prepareResult();return this.preparedRevision}
+  async checkIntent(){return this.intentStatus}
+}
+describe("pre-cash conflicting evidence is durable",()=>{
+  it("retains a pre-lookup hold when saving the receipt conflict fails",async()=>{
+    const storage=memoryStorage()
+    const api=new IntentFakeApi()
+    const pending={...pendingA(),awaitingCash:true}
+    saveCashierState(storage,{version:3,target:TARGET,installationId:SCOPE,pending,receipt:null,receiptBrandName:null,failure:null})
+    saveStaffToken(storage,TARGET,SCOPE,"staff-token")
+    const save=storage.setItem
+    api.checkoutResult=async()=>{storage.setItem=()=>{throw Error("disk full")};return sale}
+    await controllerFor(api,storage).init()
+    storage.setItem=save
+    api.checkoutResult=async()=>null
+    api.intentStatus="released"
+    const cold=controllerFor(api,storage)
+    await cold.init()
+    expect(cold.snapshot().state.pending?.preCashConflict).toBeTruthy()
+    expect(cold.snapshot().canRetryCreation).toBe(false)
+    expect(api.createCalls).toHaveLength(0)
+  })
+  it("holds cash without posting if released during the prompt",async()=>{
+    const api=new IntentFakeApi()
+    const till=controllerFor(api,memoryStorage())
+    await till.connect("staff-token")
+    await till.submitCash("20.00",()=>{api.intentStatus="released";return true})
+    expect(api.createCalls).toHaveLength(0)
+    expect(till.snapshot().state.pending?.awaitingCash).toBe(false)
+    expect(till.snapshot().state.pending?.phase).toBe("reconciliation")
+    expect(till.snapshot().canRetryCreation).toBe(false)
+  })
+  it.each([false,true])("keeps unexpected paid evidence across transient errors and cold reload (mismatch=%s)",async mismatch=>{
+    const storage=memoryStorage()
+    const api=new IntentFakeApi()
+    const pending={...pendingA(),awaitingCash:true}
+    saveCashierState(storage,{version:3,target:TARGET,installationId:SCOPE,pending,receipt:null,receiptBrandName:null,failure:null})
+    saveStaffToken(storage,TARGET,SCOPE,"staff-token")
+    api.checkoutResult=async()=>mismatch?{...sale,totalSen:1600}:sale
+    const first=controllerFor(api,storage)
+    await first.init()
+    expect(first.snapshot().state.receipt).toBeNull()
+    expect(first.snapshot().state.pending?.phase).toBe("reconciliation")
+    expect(first.snapshot().canRetryCreation).toBe(false)
+    api.checkoutResult=async()=>{throw new CashierApiError({kind:"network",message:"temporary"})}
+    await first.recoverPending()
+    api.checkoutResult=async()=>null
+    api.intentStatus="released"
+    const reloaded=controllerFor(api,storage)
+    await reloaded.init()
+    expect(reloaded.snapshot().state.pending?.checkoutId).toBe(pending.checkoutId)
+    expect(reloaded.snapshot().state.pending?.phase).toBe("reconciliation")
+    expect(reloaded.snapshot().state.receipt).toBeNull()
+    expect(reloaded.snapshot().canRetryCreation).toBe(false)
+    await reloaded.retrySavedSale()
+    expect(api.createCalls).toHaveLength(0)
+  })
+
+  it("never displays Paid after uncertain preparation before cash confirmation",async()=>{
+    const api=new IntentFakeApi()
+    api.prepareResult=async()=>{throw new CashierApiError({kind:"network",message:"prepare response lost"})}
+    const storage=memoryStorage()
+    const till=controllerFor(api,storage)
+    await till.connect("staff-token")
+    let prompted=0
+    await till.submitCash("20.00",()=>{prompted++;return true})
+    expect(prompted).toBe(0)
+    expect(till.snapshot().state.pending?.awaitingCash).toBe(true)
+    await till.recoverPending()
+    expect(till.snapshot().state.receipt).toBeNull()
+    expect(till.snapshot().state.pending?.phase).toBe("reconciliation")
+    api.checkoutResult=async()=>null
+    api.intentStatus="released"
+    await till.recoverPending()
+    expect(till.snapshot().state.pending).not.toBeNull()
+    expect(till.snapshot().canRetryCreation).toBe(false)
+    expect(api.createCalls).toHaveLength(0)
+  })
+
+  it("holds a dismissed prompt through manager release and restart",async()=>{
+    const api=new IntentFakeApi()
+    api.checkoutResult=async()=>null
+    const storage=memoryStorage(),till=controllerFor(api,storage)
+    await till.connect("staff-token")
+    await till.submitCash("20.00",()=>false)
+    expect(till.snapshot().state.pending?.awaitingCash).toBe(true)
+    api.intentStatus="released"
+    await till.recoverPending()
+    expect(till.snapshot().state.pending?.phase).toBe("reconciliation")
+    const cold=controllerFor(api,storage)
+    await cold.init()
+    expect(cold.snapshot().state.pending?.preCashConflict).toBeTruthy()
+    expect(cold.snapshot().canRetryCreation).toBe(false)
+    expect(till.snapshot().state.receipt).toBeNull()
+    expect(api.createCalls).toHaveLength(0)
+  })
+})
+
+it("latches a malformed positive readback before cash, even after a valid manager release",async()=>{
+  const storage=memoryStorage(),api=new IntentFakeApi()
+  saveCashierState(storage,{version:3,target:TARGET,installationId:SCOPE,pending:{...pendingA(),awaitingCash:true},receipt:null,receiptBrandName:null,failure:null})
+  saveStaffToken(storage,TARGET,SCOPE,"staff-token")
+  api.checkoutResult=async()=>{throw new CashierApiError({kind:"invalid-response",message:"malformed positive receipt"})}
+  const till=controllerFor(api,storage)
+  await till.init()
+  expect(savedState(storage)?.pending?.preCashConflict?.kind).toBe("invalid-response")
+  api.checkoutResult=async()=>null;api.intentStatus="released"
+  await till.recoverPending()
+  expect(till.snapshot().state.pending?.phase).toBe("reconciliation")
+  expect(till.snapshot().state.receipt).toBeNull()
+  expect(till.snapshot().canRetryCreation).toBe(false)
+  expect(api.createCalls).toHaveLength(0)
+})
+
+it("retains a legacy generic hold across a miss and manager release",async()=>{
+  const storage=memoryStorage()
+  const api=new IntentFakeApi()
+  api.checkoutResult=async()=>null
+  api.intentStatus="released"
+  saveCashierState(storage,{version:3,target:TARGET,installationId:SCOPE,
+    pending:{...pendingA(),phase:"reconciliation",awaitingCash:true},
+    receipt:null,receiptBrandName:null,failure:{kind:"http",code:"RECONCILIATION_REQUIRED",message:"Manager review"}})
+  saveStaffToken(storage,TARGET,SCOPE,"staff-token")
+  for(let i=0;i<2;i++){
+    const cold=controllerFor(api,storage)
+    await cold.init()
+    expect(cold.snapshot().state.pending?.preCashConflict).toBeTruthy()
+    expect(cold.snapshot().canRetryCreation).toBe(false)
+  }
+  expect(api.createCalls).toHaveLength(0)
+})
+
+it("skips the cash prompt if preparation arrived after release",async()=>{
+  const api=new IntentFakeApi()
+  api.prepareResult=async()=>{api.intentStatus="released"}
+  const till=controllerFor(api)
+  await till.connect("staff-token")
+  let prompts=0
+  await till.submitCash("20.00",()=>{prompts++;return true})
+  expect(prompts).toBe(0)
+  expect(api.createCalls).toHaveLength(0)
+  expect(till.snapshot().state.pending).not.toBeNull()
+})
+
+it("consumes the sole retry before another timeout and repeated misses",async()=>{
+  const api=new FakeApi()
+  api.createResult=async()=>{throw new CashierApiError({kind:"timeout",message:"No reply"})}
+  api.checkoutResult=async()=>null
+  const storage=memoryStorage()
+  const till=controllerFor(api,storage)
+  await till.connect("staff-token")
+  await till.submitCash("20.00")
+  for(let i=0;i<3;i++){
+    await till.recoverPending()
+    await till.retrySavedSale()
+  }
+  expect(till.snapshot().canRetryCreation).toBe(false)
+  const cold=controllerFor(api,storage)
+  await cold.init()
+  expect(cold.snapshot().state.pending?.retryConsumed).toBe(true)
+  await cold.retrySavedSale()
+  expect(api.createCalls).toHaveLength(2)
+})
+
+it("does not authorize Paid from a legacy record without a custody marker",async()=>{
+  const storage=memoryStorage()
+  const api=new IntentFakeApi()
+  api.checkoutResult=async()=>sale
+  const pending=pendingA()
+  delete pending.awaitingCash
+  saveCashierState(storage,{version:3,target:TARGET,installationId:SCOPE,pending,
+    receipt:null,receiptBrandName:null,failure:null})
+  saveStaffToken(storage,TARGET,SCOPE,"staff-token")
+  const cold=controllerFor(api,storage)
+  await cold.init()
+  expect(cold.snapshot().state.receipt).toBeNull()
+  expect(cold.snapshot().state.pending?.phase).toBe("reconciliation")
+  expect(api.createCalls).toHaveLength(0)
+})
+
+it("cannot clear interrupted cash custody after a failed confirmation write",async()=>{
+  const api=new IntentFakeApi()
+  const storage=memoryStorage()
+  const till=controllerFor(api,storage)
+  await till.connect("staff-token")
+  const save=storage.setItem
+  await till.submitCash("20.00",()=>{
+    storage.setItem=()=>{throw Error("disk full")}
+    return true
+  })
+  storage.setItem=save
+  api.checkoutResult=async()=>null
+  api.intentStatus="released"
+  const cold=controllerFor(api,storage)
+  await cold.init()
+  expect(cold.snapshot().state.pending?.preCashConflict).toBeTruthy()
+  expect(api.createCalls).toHaveLength(0)
+})
+
+it("keeps a cash-confirmed contradiction held if the conflict write fails",async()=>{
+  const storage=memoryStorage(),api=new FakeApi()
+  saveCashierState(storage,{version:3,target:TARGET,installationId:SCOPE,
+    pending:{...pendingA(),awaitingCash:false,originalReply:sale},
+    receipt:null,receiptBrandName:null,failure:null})
+  saveStaffToken(storage,TARGET,SCOPE,"staff-token")
+  const save=storage.setItem
+  api.checkoutResult=async()=>{
+    storage.setItem=()=>{throw Error("out of space")}
+    return {...sale,receiptId:"different"}
+  }
+  await controllerFor(api,storage).init()
+  storage.setItem=save
+  expect(savedState(storage)?.pending?.inspectingReceipt).toBe(true)
+  api.checkoutResult=async()=>sale
+  const cold=controllerFor(api,storage)
+  await cold.init()
+  expect(cold.snapshot().state.pending?.phase).toBe("reconciliation")
+  expect(cold.snapshot().state.receipt).toBeNull()
+  expect(cold.snapshot().canRetryCreation).toBe(false)
+})
+
+it("does not overwrite a newer receipt when a stale tab loses connectivity",async()=>{
+  const storage=memoryStorage(),api=new FakeApi()
+  api.createResult=async()=>{throw new CashierApiError({kind:"timeout",message:"No reply"})}
+  const till=controllerFor(api,storage)
+  await till.connect("staff-token")
+  await till.submitCash("20.00")
+  saveCashierState(storage,{version:3,target:TARGET,installationId:SCOPE,
+    pending:null,receipt:sale,receiptBrandName:"Warung Alpha",failure:null})
+  api.healthResult=async()=>{throw new CashierApiError({kind:"network",message:"Offline"})}
+  await till.recoverPending()
+  expect(savedState(storage)?.receipt).toEqual(sale)
+  expect(savedState(storage)?.pending).toBeNull()
+})
+
+it("does not resend when receipt inspection is interrupted by a delayed storage notification",async()=>{
+  const storage=memoryStorage(),api=new IntentFakeApi(),coordinator=new MemoryCoordinator()
+  api.createResult=async()=>{throw new CashierApiError({kind:"timeout",message:"No reply"})}
+  api.checkoutResult=async()=>null
+  const till=controllerFor(api,storage,coordinator)
+  await till.connect("staff-token")
+  await till.submitCash("20.00",()=>true)
+  await till.recoverPending()
+  expect(till.snapshot().canRetryCreation).toBe(true)
+  expect(savedState(storage)?.failure?.code).toBe("CHECKOUT_NOT_FOUND")
+  const lookup=deferred<SaleResponse|null>()
+  const before=api.lookupCalls.length
+  api.checkoutResult=async()=>lookup.promise
+  const checking=till.recoverPending()
+  await waitFor(()=>api.lookupCalls.length===before+1)
+  expect(savedState(storage)?.pending?.inspectingReceipt).toBe(true)
+  // A queued same-scope storage notification reloads the durable inspection
+  // while its original owning operation is still awaiting the receipt.
+  coordinator.notify()
+  lookup.resolve(sale)
+  await checking
+  const interrupted=till.snapshot()
+  await till.retrySavedSale()
+  await till.retrySaveReceipt()
+  await till.submitCash("20.00",()=>true)
+  expect(api.createCalls).toHaveLength(1)
+  expect(interrupted.state.pending?.phase).toBe("reconciliation")
+  expect(interrupted.state.receipt).toBeNull()
+  expect(interrupted.canRetryCreation).toBe(false)
+  expect(savedState(storage)?.pending?.inspectingReceipt).toBe(true)
+  const cold=controllerFor(api,storage)
+  await cold.init()
+  expect(cold.snapshot().state.pending?.phase).toBe("reconciliation")
+  expect(cold.snapshot().state.receipt).toBeNull()
+  expect(cold.snapshot().canRetryCreation).toBe(false)
+  expect(api.createCalls).toHaveLength(1)
+})
+
+it("requires a nonempty preparation revision before prompting for cash",async()=>{
+  const storage=memoryStorage(),api=new IntentFakeApi()
+  api.preparedRevision=undefined
+  const till=controllerFor(api,storage)
+  await till.connect("staff-token")
+  let prompts=0
+  await till.submitCash("20.00",()=>{prompts++;return true})
+  expect(prompts).toBe(0)
+  expect(api.createCalls).toHaveLength(0)
+  expect(savedState(storage)?.pending?.phase).toBe("reconciliation")
+  expect(savedState(storage)?.pending?.revision).toBeUndefined()
+})
+
+it("persists the preparation revision before the handover prompt",async()=>{
+  const storage=memoryStorage(),api=new IntentFakeApi()
+  const till=controllerFor(api,storage)
+  await till.connect("staff-token")
+  let prompts=0
+  await till.submitCash("20.00",()=>{
+    prompts++
+    expect(savedState(storage)?.pending?.revision).toBe(api.preparedRevision)
+    return false
+  })
+  expect(prompts).toBe(1)
+  expect(api.createCalls).toHaveLength(0)
+})
+
+it("does not prompt for cash if the preparation revision cannot be persisted",async()=>{
+  const storage=memoryStorage(),api=new IntentFakeApi()
+  const till=controllerFor(api,storage)
+  await till.connect("staff-token")
+  const save=storage.setItem
+  api.prepareResult=async()=>{storage.setItem=()=>{throw Error("out of space")}}
+  let prompts=0
+  await till.submitCash("20.00",()=>{prompts++;return true})
+  storage.setItem=save
+  expect(prompts).toBe(0)
+  expect(api.createCalls).toHaveLength(0)
+  expect(till.snapshot().blocked).toBe(true)
+  expect(savedState(storage)?.pending?.revision).toBeUndefined()
+})
+
+describe("GET-only receipt evidence",()=>{
+  it.each(["failed save","failed save and witness","changed price"] as const)("holds a %s across restart",async mode=>{
+    const storage=memoryStorage(),api=new IntentFakeApi()
+    saveCashierState(storage,{version:3,target:TARGET,installationId:SCOPE,pending:pendingA(),receipt:null,receiptBrandName:null,failure:null})
+    saveStaffToken(storage,TARGET,SCOPE,"staff-token")
+    const save=storage.setItem
+    storage.setItem=(key,value)=>{
+      if(key.startsWith(STATE_KEY_PREFIX)){
+        const state=JSON.parse(value) as CashierState
+        if(state.receipt||(mode==="failed save and witness"&&state.pending?.originalReply))throw Error("quota")
+      }
+      save(key,value)
+    }
+    api.checkoutResult=async()=>mode==="changed price"?{
+      ...sale,lines:sale.lines.map(line=>({...line,modifiers:line.modifiers.map(modifier=>({...modifier,priceSen:250}))}))
+    }:sale
+    const first=controllerFor(api,storage)
+    await first.init()
+    storage.setItem=save
+    if(mode==="changed price"){
+      expect(first.snapshot().state.receipt).toBeNull()
+      expect(savedState(storage)?.pending?.phase).toBe("reconciliation")
+    }else{
+      expect(first.snapshot().receiptUnsaved).toBe(true)
+      expect(first.snapshot().state.pending?.originalReply).toEqual(sale)
+      if(mode==="failed save")expect(savedState(storage)?.pending?.originalReply).toEqual(sale)
+      else{
+        expect(savedState(storage)?.pending?.originalReply).toBeNull()
+        expect(savedState(storage)?.pending?.inspectingReceipt).toBe(true)
+      }
+    }
+    api.checkoutResult=async()=>({...sale,receiptId:"receipt-other"})
+    const cold=controllerFor(api,storage)
+    await cold.init()
+    expect(cold.snapshot().state.receipt).toBeNull()
+    expect(cold.snapshot().state.pending?.phase).toBe("reconciliation")
+    expect(cold.snapshot().canRetryCreation).toBe(false)
+    await cold.retrySavedSale()
+    await cold.retrySaveReceipt()
+    await cold.submitCash("20.00",()=>true)
+    expect(api.createCalls).toHaveLength(0)
+    expect(api.lookupCalls).toHaveLength(2)
+    expect(savedState(storage)?.receipt).toBeNull()
+  })
+
+  it("holds a sale reply with a changed modifier price even when the total is RM15",async()=>{
+    const api=new FakeApi()
+    api.createResult=async()=>({...sale,lines:sale.lines.map(line=>({...line,modifiers:line.modifiers.map(modifier=>({...modifier,priceSen:250}))}))})
+    const till=controllerFor(api)
+    await till.connect("staff-token")
+    await till.submitCash("20.00")
+    expect(till.snapshot().state.receipt).toBeNull()
+    expect(till.snapshot().state.pending?.phase).toBe("reconciliation")
+    expect(till.snapshot().canRetryCreation).toBe(false)
+    expect(api.lookupCalls).toHaveLength(0)
+    expect(api.createCalls).toHaveLength(1)
   })
 })

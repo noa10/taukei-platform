@@ -41,12 +41,14 @@ try {
   await shot("board")
   const checkout = randomUUID()
   const cashierContext = await browser.newContext()
-  const sale = await cashierContext.request.post(base + "/api/v1/sales", {
+  const payload = {
     headers: { Authorization: "Bearer " + cashier, "Idempotency-Key": randomUUID() },
     data: { checkoutId:checkout, shiftId:"shift-synthetic-001",
       items:[{productId:"nasi-lemak-ayam",quantity:1,modifierIds:["extra-ayam"]}],
       payment:{method:"cash",tenderedSen:2000} },
-  })
+  }
+  assert.equal((await cashierContext.request.post(base + "/api/v1/cash/intents",payload)).status(),201)
+  const sale = await cashierContext.request.post(base + "/api/v1/sales",payload)
   assert.equal(sale.status(),201)
   const {orderId,orderNumber} = await sale.json()
   await cashierContext.close()

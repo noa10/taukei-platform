@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { authChecks } from "./auth-checks.mjs";
 import { smoke } from "./smoke.mjs";
 import { token } from "./token.mjs";
+import { installPopulatedCashReview,checkPreReviewCases } from "../tests/cash-upgrade.mjs";
 
 const host = "127.0.0.1";
 const secret = () => randomBytes(32).toString("hex");
@@ -20,16 +21,18 @@ assert.ok(process.env.TAUKEI_PG_BIN,"Set TAUKEI_PG_BIN to the PostgreSQL bin dir
 const bin = realpathSync(process.env.TAUKEI_PG_BIN);
 const tool = name => join(bin,name+(process.platform==="win32"?".exe":""));
 const env = Object.fromEntries(Object.entries(process.env).filter(([name])=>!/^PG|^TAUKEI_|^AUTH_/i.test(name)));
+const restoreStrict = process.argv.includes("--restore-strict");
+if (restoreStrict) assert.ok(command==="smoke" && process.argv.includes("--strict-cash") && process.argv.includes("--intents"));
 const versions = new Set();
 console.log("Node",process.version,"PostgreSQL tools",bin);
-for (const name of ["postgres","initdb","pg_ctl","psql",...(command === "restore" ? ["pg_dump"] : [])]) {
+for (const name of ["postgres","initdb","pg_ctl","psql",...(command === "restore" || restoreStrict ? ["pg_dump"] : [])]) {
   const version = execFileSync(tool(name),["--version"],{env,encoding:"utf8"}).trim();
   console.log(version);
   versions.add(version.match(/PostgreSQL\) (\S+)/)?.[1]);
 }
 assert.equal(versions.size,1,"Mixed PostgreSQL versions");
 assert.match([...versions][0],/^(17|18|19)(\.|beta|rc)/);
-for (const port of [55431,55432,3101,3102]) {
+for (const port of [55431,55432,3101,3102,...(restoreStrict?[55433]:[])]) {
   const probe = createServer().listen(port,host);
   await once(probe,"listening");
   probe.close();
@@ -665,6 +668,11 @@ function startSite(site,port,apiPort) {
   const verified = Date.now();
   assert.equal(realpathSync(query("SHOW data_directory","postgres","postgres")),realpathSync(data));
   query("CREATE DATABASE taukei","postgres","postgres");
+  if (site === "recovery") {
+    state.query = query;
+    query("\\i db/bootstrap/00-runtime-role.sql");
+    return;
+  }
   query(`\\i db/bootstrap/00-runtime-role.sql
     ALTER ROLE taukei_app PASSWORD '${app}';
     REVOKE TEMP ON DATABASE taukei FROM PUBLIC;
@@ -681,9 +689,15 @@ function startSite(site,port,apiPort) {
     SELECT admin_bind_installation('${site}', 'merchant-synthetic', 'outlet-synthetic', '${host}:${apiPort}');`);
   query(`\\set site ${site}
     \\i db/migrations/0004_kitchen.sql
-    \\i db/seeds/0004_kitchen.sql`);
+    \\i db/migrations/0005_cash.sql
+    \\i db/migrations/0006_intents.sql`);
   state.query = query;
-  if (command === "restore" && site === "a") {
+  if (command === "smoke" && process.argv.includes("--intents")) {
+    state.preReviewCases = installPopulatedCashReview(state);
+  } else query("\\i db/migrations/0008_cash_review.sql");
+  query(`\\set site ${site}
+    \\i db/seeds/0004_kitchen.sql`);
+  if ((command === "restore" || restoreStrict) && site === "a") {
     const args = ["-h",host,"-p",String(port),"-U","postgres","-w"];
     const options = {env:{...env,PGPASSWORD:owner}};
     state.dump = () => execFileSync(tool("pg_dump"),[...args,"-d","taukei"],{
@@ -746,15 +760,71 @@ try {
     const { kitchenChecks } = await import("../tests/kitchen/live.mjs");
     await kitchenChecks(sites);
   }
+  // Run populated 0008 compatibility probes before the optional strict cutover.
+  if (command === "smoke" && process.argv.includes("--intents")) {
+    for (const site of Object.values(sites)) {
+      stop.signal.throwIfAborted();
+      await checkPreReviewCases(site,"compatibility",stop.signal);
+    }
+  }
+  if (process.argv.includes("--strict-cash") && ["up","smoke"].includes(command)) {
+    const { cutover } = await import("../tests/cash-upgrade.mjs");
+    for (const site of Object.values(sites)) {
+      stop.signal.throwIfAborted();
+      if (command === "smoke") await cutover(site,stop.signal);
+      else site.query("\\i db/migrations/0007_strict_cash.sql");
+      if (command === "smoke" && process.argv.includes("--intents")) {
+        await checkPreReviewCases(site,"strict",stop.signal);
+      }
+      stop.signal.throwIfAborted();
+    }
+    console.log("Strict synthetic register enabled on A/B");
+  }
+  if (command === "smoke" && process.argv.includes("--intents")) {
+    const { intentChecks } = await import("../tests/intents.mjs");
+    await intentChecks(sites,stop.signal);
+    if (restoreStrict) {
+      // Fence the disposable source before dumping, without starting target writers.
+      const source = sites.a;
+      source.query("ALTER ROLE taukei_app NOLOGIN; SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename='taukei_app'");
+      startSite("recovery",55433,3101);
+      const target = sites.recovery;
+      const identity = "SELECT system_identifier FROM pg_control_system()";
+      assert.notEqual(source.query(identity),target.query(identity));
+      target.query(source.dump());
+      target.query(readFileSync("tests/restored-cash.sql","utf8"));
+      for (const table of ["cash_intents","no_cash_releases","cash_resolutions","retired_idempotency_keys","checkouts","orders","payments","payment_allocations","receipts","checkout_requests","outbox_events"]) {
+        const sql = "SELECT count(*),md5(string_agg(row_to_json(t)::text,',' ORDER BY row_to_json(t)::text)) FROM "+table+" t";
+        const expected = source.query(sql);
+        assert.ok(Number(expected.split("|")[0])>0);
+        assert.equal(target.query(sql),expected,table);
+      }
+      for (const sequence of ["order_number_seq","receipt_number_seq"]) {
+        const sql = "SELECT last_value,is_called FROM "+sequence;
+        assert.equal(target.query(sql),source.query(sql),sequence);
+      }
+      assert.equal(target.query("SELECT count(*) FROM no_cash_releases r JOIN checkouts c ON c.id=r.checkout_id"),"0");
+      assert.equal(target.query("SELECT has_table_privilege('taukei_app','payments','INSERT')"),"f");
+      console.log("Distinct cluster restore passed with eleven matching tables, both sequences and release isolation");
+    }
+  }
   if (command !== "restore") console.log("Native A/B passed including job isolation, post-commit loss, SQL reconciliation and auth/role boundaries");
   if (command==="up") {
     for (const state of Object.values(sites)) {
       writeFileSync(join(state.root,"kitchen.token"),token(state.jwt,state.site,"staff-kitchen-a"),{flag:"wx",mode:0o600});
       writeFileSync(join(state.root,"cashier.token"),state.token,{flag:"wx",mode:0o600});
+      writeFileSync(join(state.root,"manager.token"),token(state.jwt,state.site,"staff-manager-a"),{flag:"wx",mode:0o600});
     }
-    console.log("Keep this terminal open. Press Ctrl+C to stop and remove both disposable installations.");
-    if (!stop.signal.aborted) await once(stop.signal,"abort");
-    if (!interrupted) throw Error("Native child exited");
+    const closeProof = process.argv.includes("--mobile-proof")
+      ? await (await import("../tests/mobile/response-loss.mjs")).serveResponseLoss(sites)
+      : undefined;
+    try {
+      console.log("Keep this terminal open. Press Ctrl+C to stop and remove both disposable installations.");
+      if (!stop.signal.aborted) await once(stop.signal,"abort");
+      if (!interrupted) throw Error("Native child exited");
+    } finally {
+      await closeProof?.();
+    }
   }
 } finally {
   await Promise.all(children.map(async child=>{

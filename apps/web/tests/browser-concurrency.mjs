@@ -7,6 +7,7 @@ if(!staffToken)throw new Error("Set TAUKEI_E2E_TOKEN to a disposable one-hour ca
 
 const browser=await chromium.launch({channel:"msedge",headless:true})
 const context=await browser.newContext({viewport:{width:1440,height:1050}})
+context.on("dialog",dialog=>dialog.message().startsWith("Checkout verified.")?dialog.accept():dialog.dismiss())
 let createRequests=0
 let receiptBody=null
 

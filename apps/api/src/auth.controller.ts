@@ -35,6 +35,19 @@ interface SessionResponse extends SessionIdentity {
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
+  @Get("identity")
+  @RequireAuth("bearer")
+  identity(
+    @Req() request: AuthenticatedRequest,
+    @Res({ passthrough: true }) response: Response,
+  ): SessionIdentity {
+    // A device can verify scope without creating a browser session or
+    // trusting claims decoded from a token it was just given.
+    const { id: staffId, role, merchantId, outletId, installationId } = request.staff!;
+    response.setHeader("Cache-Control", "no-store");
+    return { staffId, role, merchantId, outletId, installationId };
+  }
+
   @Post("session")
   @RequireAuth("bearer")
   @HttpCode(201)

@@ -2,9 +2,15 @@
 
 This is the browser slice for TK-003: one synthetic RM15 cash sale, saved before transmission, with original-receipt recovery after a lost response. It talks only to the existing API and shared contracts.
 
+## Design language
+
+The till follows the approved Tauke POS design language from the website's `design.md`, not a separate platform theme. `src/tauke-pos.css` is an unchanged copy of the website's `public/tauke-pos.css`; `src/styles.css` imports it first and adds only till layout. The page uses the shared cream, ink, pandan and mint tokens, DM Sans for register controls and Fraunces for editorial headings, with the shared 48px targets, pill actions, 8px fields, 16px tickets and reduced-motion fallbacks.
+
+Both fonts are bundled locally from `src/fonts/` so the till does not depend on a font CDN; their license texts are in `public/licenses/`. The approved receipt wordmark (`public/tauke-receipt-logo.svg`) replaces the previous seal and wordmark treatment, and the approved receipt icon (`public/tauke-receipt-icon.svg`) is the favicon. The old palette, gradients, shadows and stamp styling are removed. The restyle does not change amount validation, storage, idempotency or recovery behaviour. `src/ui-config.test.ts` pins the shared stylesheet, font and SVG hashes and checks that the HTML uses the approved assets and shared controls.
+
 ## Run against the two native installations
 
-The recorded browser evidence for this slice used the Windows launcher and PostgreSQL lifecycle from `feat/tk-001-native-windows` commit `9b7de7c25de9fadbdd6203f1a3b73a1808a41071` (PR #4) overlaid on the PR #5 base `9785fc7864b976a9ff0dedea595d5884ac0eb3d6`. The overlay changes only the API listen host and worker heartbeat path, not the sales API, migrations or contracts. That commit is the evidence fixture pin, not a claim that the latest fixture branch head is identical. For a fresh checkout of the latest fixture, use the current branch and expect launcher-only changes beyond the pin; for exact evidence reproduction, use the pinned overlay. Keep the fixture open and note the printed disposable directory paths.
+The recorded browser evidence for this slice used the Windows launcher and PostgreSQL lifecycle from `feat/tk-001-native-windows` commit `9b7de7c25de9fadbdd6203f1a3b73a1808a41071` (PR #4) overlaid on the PR #5 base `9785fc7864b976a9ff0dedea595d5884ac0eb3d6`. The overlay changes only the API listen host and worker heartbeat path, not the sales API, migrations or contracts. That commit is the evidence fixture pin, not a claim that the latest fixture branch head is identical. This is historical evidence, not the current integrated setup. For the integrated candidate use its own native launcher, migrations and cash intent/shift endpoints at the exact candidate SHA (CHECKOUT-INTENTS.md); keep the disposable fixture open and note its directory paths.
 
 ```powershell
 $env:TAUKEI_PG_BIN = '<path to the PostgreSQL 19 bin directory>'
@@ -39,7 +45,7 @@ Open the matching origin, paste that site's disposable one-hour `cashier.token` 
 
 - **Backend identity.** Every till origin must have `VITE_TAUKEI_INSTALLATION_ID`. Before loading state, `GET /api/v1/health/ready` must report that installation and brand. The first accepted health response pins that origin to the installation; later responses naming another installation are rejected, as is a missing or corrupt pin. A missing pin configuration disables the till.
 - **Scoped persistence.** Checkout, receipt, token and pin records use `taukei.cashier.v3:` keys. State and token keys include both the normalized origin and installation ID. Receipts remember the brand captured at payment time, not the brand currently returned by health. Any unresolved or corrupt v1/v2 till state blocks the till; older builds' records are never guessed into a site.
-- **Verified staff session.** A pasted token is held only in memory while a read-only authenticated `GET /api/v1/checkouts/auth-probe-*` checks it. Only a typed `CHECKOUT_NOT_FOUND` confirms acceptance, and only then is the token persisted. Rejected or storage-failed credentials cannot authorize a sale. A successful verification is rechecked against the same operation, installation, token and health before the token or checkout is persisted and again before a POST. If invalidation happens before the checkout checkpoint is saved, nothing is written or sent; if it happens after that checkpoint was saved, the intent remains stored for safe recovery but the invalidated operation sends no POST. Startup recovery transitions and Retry Save recheck operation and installation before writing. A superseded or cancelled verification never writes a pending-payment failure. The token form is hidden and inert in the HTML until its JavaScript submit handler is attached, so a non-JavaScript submit cannot put the token in the URL. The cash form is inert and the Pay button is disabled before JavaScript binds its handlers.
+- **Verified staff session.** The till checks the synthetic cashier, merchant, outlet, installation and open shift through GET /api/v1/cash/shift/shift-synthetic-001 before a fresh sale. Held receipts use GET /api/v1/auth/identity so a closed shift does not prevent historical lookup.
 - **Durable intent.** Before `POST /api/v1/sales`, the till saves the origin, installation, brand, checkout ID, idempotency key, normalized request and tendered amount. Two requests to the same form are guarded in memory; tabs sharing the origin and installation use the Web Locks API. If Web Locks is unavailable, the till reports the lock failure and disables payment and recovery. There is no storage-lease fallback.
 - **No reply is not permission to apply a receipt.** A lost, timed-out or malformed response leaves the saved payment in `Checking payment`, blocks another collection and offers an authenticated original-checkout check.
 - **Identity before receipt.** The POST reply is held as the pending intent's `originalReply`, never displayed. The till then performs `GET /api/v1/checkouts/{checkoutId}` with the same staff session. Basket, line quantities, modifiers, tendered amount, the quoted RM15 total (`totalSen === 1500`) and integer totals must match, and the POST reply and lookup must be the same receipt, sale and order before the receipt replaces the pending record. A different total or basket is a reconciliation discrepancy, not a receipt.
@@ -47,7 +53,7 @@ Open the matching origin, paste that site's disposable one-hour `cashier.token` 
 - **Crash boundary.** If a tab dies while the POST result is unknown, the persisted `sending` record cannot prove whether it was safe to apply. On reload it moves to manager reconciliation without displaying a receipt. If the original 201 reply itself was safely persisted before the crash, reload can finish the authenticated identity check and show that receipt.
 - **Unsaved receipts are recoverable.** If the final receipt write fails, the receipt stays on screen as unsaved, another sale is blocked, and the till can retry saving the receipt or check the original checkout. A storage refresh, recovery, or reconciliation transition preserves that unsaved receipt in memory and keeps New Sale blocked. If an authenticated lookup for a visible receipt returns no record, the receipt stays visible on a reconciliation hold and Retry saving receipt is disabled. If persisting that reconciliation hold fails, the till keeps the hold and the visible receipt in memory, treats storage refreshes as still locked, and refuses to clear the hold through Retry saving receipt or the receipt finalizer. An unrelated receipt-only record from another tab neither clears that hold nor unlocks New Sale; only a persisted reconciliation for the same checkout or a receipt matching its exact recorded reply resolves it. A corrupt storage read preserves any visible receipt and locks the till. Retrying the save rechecks the saved intent under the lock; a queued New Sale reset only clears the exact receipt it displayed. A failed safety transition locks the current tab in memory; if an unsaved receipt was visible, it remains visible and non-actionable while locked. A persisted `sending` checkpoint with no saved reply is never automatically promoted to a receipt, including after reload. A cold reload cannot see an in-memory unsaved receipt; the loaded pending record is lookup-only, so an empty lookup holds it for reconciliation and never re-enables POST or the cash prompt.
 
-Legacy records and unknown storage keys are not silently cleared by this slice. A manager reconciliation workflow and real authentication remain outside the browser slice.
+Legacy records and unknown storage keys are not silently cleared by this slice. The integrated manager view supports an audited no-cash release for matching pre-confirmation records only (CHECKOUT-INTENTS.md). A manager release blocks settlement on the server. Dismissing the cash prompt leaves the till held for manual reconciliation, even after release. Conflicting pre-cash evidence and cash-confirmed/legacy attempts remain held. Real authentication and physical cash handover remain outside the verified synthetic slice.
 
 ## Checks
 
@@ -107,3 +113,24 @@ For the real-browser check, keep `node scripts/native.mjs up` running and note t
 ## Deliberate gaps
 
 This slice does not open a shift, edit a menu, expose a reporting endpoint, deliver WebSockets, implement Supabase Auth/Storage, or verify Docker Compose. The menu, counter and open shift are local synthetic fixtures; the browser starts with a pre-opened shift fixture. The cashier screen and its storage are not a manager reconciliation tool. Payment authority and receipt truth come only from the running API; reporting remains a database/API concern outside this frontend slice.
+
+## Manager sales and receipt checks
+
+Open **Manager sales** from the till or visit `/manager.html`. Set
+`VITE_TAUKEI_INSTALLATION_ID` to the approved site at build time as well
+as when running the dev server. Use the matching disposable installation’s
+`manager.token` from `node scripts/native.mjs up`. Keep that file private.
+The dashboard keeps its credential in memory only and clears it on sign-out,
+when hidden, or after five minutes.
+
+Sales and CSV use the selected Kuala Lumpur business date. They are separate
+reads, so refresh if sales arrive during export. Checkout ID search spans dates.
+Use the ID shown on the interrupted till, not an order or receipt number.
+An exact receipt reference enables a separate manager or owner confirmation with a reason. POST /api/v1/cash/confirm stores one decision per paid checkout. Identical retries by the same actor succeed. Conflicting evidence stays on hold. A match does not verify
+physical cash handover or clear a device hold. A missing record may mean
+access was denied. Keep the payment on hold and investigate with the cashier.
+
+For the browser test, run the web dev server on port 5197 with the approved
+site A target. Set SITE_A and SITE_B to the two disposable directories printed
+by the native launcher. From apps/web run `node tests/manager.mjs` with Chrome
+installed. Setup makes one synthetic sale. The test also records one explicit manager confirmation.

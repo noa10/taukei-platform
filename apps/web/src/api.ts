@@ -28,7 +28,10 @@ export class CashierApiError extends Error {
 
 export interface CashierApi {
   readonly target:string
+  checkIntent?(token:string,sale:CreateSaleRequest,key:string,installation:string,signal:AbortSignal,revision?:string):Promise<"prepared"|"released"|"unknown">
+  prepareIntent?(token:string,sale:CreateSaleRequest,key:string,installation:string,signal:AbortSignal):Promise<void|string>
   createSale(staffToken:string,request:CreateSaleRequest,idempotencyKey:string,signal?:AbortSignal):Promise<SaleResponse>
+  verifyCashier(token:string,installation:string,shift:string|null,signal?:AbortSignal):Promise<boolean>
   getCheckout(staffToken:string,checkoutId:string,signal?:AbortSignal):Promise<SaleResponse|null>
   health(signal?:AbortSignal):Promise<HealthInfo>
 }
@@ -105,6 +108,7 @@ export function createCashierApi(options:ApiClientOptions={}):CashierApi {
       return result
     } catch(error) {
       if(externalSignal?.aborted)throw new CashierRequestCancelled()
+      if(error instanceof CashierApiError&&error.failure.kind==="invalid-response")throw error
       if(timedOut)throw new CashierApiError({kind:"timeout",message:TIMEOUT_MESSAGE})
       if(error instanceof CashierApiError||error instanceof CashierRequestCancelled)throw error
       throw new CashierApiError({kind:"network",message:NETWORK_MESSAGE})
@@ -128,6 +132,38 @@ export function createCashierApi(options:ApiClientOptions={}):CashierApi {
 
   return {
     target:baseUrl,
+    async checkIntent(token,sale,key,installation,signal,revision){
+      return request("/api/v1/cash/intents/"+encodeURIComponent(sale.checkoutId),{
+        method:"GET",cache:"no-store",headers:{"Idempotency-Key":key},
+      },token,signal,async response=>{
+        if(response.ok&&response.status!==200)throw new CashierApiError({kind:"invalid-response",message:"Unexpected intent status."})
+        if(response.status!==200)return "unknown"
+        const conflict=()=>new CashierApiError({kind:"invalid-response",code:"INTENT_CONFLICT",message:"Conflicting checkout intent evidence. Keep this checkout held."})
+        let data:unknown
+        try{data=await response.json()}catch{throw conflict()}
+        if(!isRecord(data)||data.checkoutId!==sale.checkoutId||data.installationId!==installation||
+          data.cashier!=="staff-cashier-a"||data.tenderedSen!==sale.payment.tenderedSen||data.shiftId!==sale.shiftId||
+          (data.state==="prepared"&&(!revision||data.revision!==revision))||
+          (data.state!=="prepared"&&data.state!=="released"))throw conflict()
+        return data.state
+      })
+    },
+    async prepareIntent(token,sale,key,installation,signal){
+      return request("/api/v1/cash/intents",{
+        method:"POST",headers:{"Content-Type":"application/json","Idempotency-Key":key},
+        body:JSON.stringify(sale),
+      },token,signal,async response=>{
+        if(response.ok&&response.status!==201)throw new CashierApiError({kind:"invalid-response",message:"Unexpected preparation status."})
+        if(response.status!==201)throw new CashierApiError(await readFailure(response))
+        const conflict=()=>new CashierApiError({kind:"invalid-response",code:"INTENT_CONFLICT",message:"Conflicting checkout preparation evidence. Keep this checkout held."})
+        let data:unknown
+        try{data=await response.json()}catch{throw conflict()}
+        if(!isRecord(data)||data.checkoutId!==sale.checkoutId||data.installationId!==installation||
+          data.cashier!=="staff-cashier-a"||data.state!=="prepared"||data.tenderedSen!==sale.payment.tenderedSen||
+          data.shiftId!==sale.shiftId||typeof data.revision!=="string"||!data.revision||data.revision.length>128)throw conflict()
+        return data.revision
+      })
+    },
     async createSale(staffToken,requestBody,idempotencyKey,signal) {
       return request("/api/v1/sales",{
         method:"POST",
@@ -135,13 +171,27 @@ export function createCashierApi(options:ApiClientOptions={}):CashierApi {
         body:JSON.stringify(requestBody),
       },staffToken,signal,async response=>{
         if(response.status===201)return readSale(response)
+        if(response.ok)throw new CashierApiError({kind:"invalid-response",message:"Unexpected sale status. Ask a manager to reconcile."})
         throw new CashierApiError(await readFailure(response))
+      })
+    },
+
+    async verifyCashier(token,installation,shift,signal) {
+      const path=shift ? `/api/v1/cash/shift/${encodeURIComponent(shift)}` : "/api/v1/auth/identity"
+      return request(path,{method:"GET",cache:"no-store"},token,signal,async response=>{
+        if(response.status!==200)throw new CashierApiError(await readFailure(response))
+        const identity:unknown=await response.json()
+        return isRecord(identity)&&identity.installationId===installation
+          &&identity.role==="cashier"&&identity.staffId==="staff-cashier-a"
+          &&identity.merchantId==="merchant-synthetic"&&identity.outletId==="outlet-synthetic"
+          &&(shift===null||identity.shiftId===shift)
       })
     },
 
     async getCheckout(staffToken,checkoutId,signal) {
       return request(`/api/v1/checkouts/${encodeURIComponent(checkoutId)}`,{method:"GET"},staffToken,signal,async response=>{
         if(response.status===200)return readSale(response)
+        if(response.ok)throw new CashierApiError({kind:"invalid-response",message:"Unexpected receipt status. Ask a manager to reconcile."})
         const failure=await readFailure(response)
         if(failure.kind==="http"&&failure.status===404&&failure.code==="CHECKOUT_NOT_FOUND")return null
         throw new CashierApiError(failure)

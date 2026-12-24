@@ -2,6 +2,8 @@
 
 Use Node 24+ and pnpm 10.33.2. Use only disposable synthetic data. Never paste tokens or environment files into evidence.
 
+The browser till uses the same Tauke POS design language as the Tauke website: the shared `tauke-pos.css` components, bundled DM Sans and Fraunces fonts, and the approved receipt wordmark and icon. See `apps/web/README.md` for the pinned design assets and checks.
+
 ## Run
 
 ### Docker Desktop (Linux containers, Compose v2)
@@ -75,6 +77,12 @@ Both routes use the business date stored at sale time. A day starts at midnight 
 
 Run `node scripts/native.mjs smoke` after the build on fresh disposable installations. The TK-007 checks set the SQL sale clock to one millisecond before local midnight, exactly midnight and one second later for the retry. They compare the original receipt, settled ledger, daily summary and CSV on both sites.
 
+### Mobile resumable checkout (TK-004)
+
+The synthetic Flutter debug client lives under `apps/mobile`. It saves the immutable checkout attempt and original idempotency key in SQLite before POST, restores the same staff scope and looks up the original checkout after restart, and requires explicit confirmation before resending only after a typed `CHECKOUT_NOT_FOUND`. See `apps/mobile/README.md` for the offline analyzer and fake-transport tests and for the virtual-device restart procedure.
+
+For a live synthetic response-loss check, `node scripts/native.mjs up --mobile-proof` adds loopback-only proxies at `127.0.0.1:3181` and `127.0.0.1:3182`. They forward to the real disposable APIs, let the sale commit, verify one order, payment, allocation, receipt, outbox event and checkout request, then drop only the successful response. The fixture is test-only and is not enabled by plain `up` or `smoke`. Signed physical-device testing and production auth storage remain separate.
+
 ## Frozen contract and scope
 
 `openapi/taukei-v1.json` and the generated TypeScript/Dart clients remain the frozen PR #1 snapshot (canonical LF SHA-256 `b60b7995871bc5b77ca58d0da1854155075debbec795c79b9ff8e89b64bd9cb6`). The new `/auth/session` and `/reports/*` routes are internal and excluded from that frozen spec and client snapshot; contract regeneration is a separate step. `/docs` continues to expose only the frozen health/sales/checkout contract. Existing generated sales/checkout callers must use a token carrying the required `inst` claim (the token printed by `site.mjs` now does); reissue existing synthetic tokens after deployment.
@@ -92,3 +100,64 @@ After the native prerequisites and build, run `node scripts/native.mjs restore` 
 The drill checks installation, host, port, database and data directory, exercises swapped-target rejection, and dumps A to memory (16 MiB fixture limit). It creates a new database named restore_a on A's cluster. It never replaces either live database. While the restore transaction is open, B must acknowledge a new RM15 sale before A commits. The drill compares restored counts, payment digest, manager export and B's previous payments. An additional A receipt committed after backup must remain visible only on the original A.
 
 The TK-008 JSON line reports milliseconds. The loss window is bounded from dump start to simulated incident just after the extra sale. Recovery runs from that incident through target verification, restore, concurrent B sale and reconciliation. This measures database recovery on an intact cluster with existing roles. It excludes host replacement, traffic cutover and production-scale backup storage. Normal native cleanup removes both disposable clusters.
+
+### Strict synthetic checkout rehearsal
+
+Use `node scripts/native.mjs smoke --kitchen --intents --strict-cash` on disposable databases.
+The legacy compatibility and kitchen probes run before cutover. The test populates both sites with
+a legacy receipt, a released intent and a pending intent, rolls back the migration transaction,
+checks the existing release, then commits migration 0007 and tests replay and rejection.
+Use `node scripts/native.mjs up --strict-cash --mobile-proof` for interactive tests.
+Native and Docker defaults apply 0006 and then 0008 in compatibility mode. The optional native
+`--strict-cash` flag adds 0007. Apply 0008 before updating clients, including installations that
+already applied 0007. Do not remove the strict guards from an upgraded database.
+
+Strict mode supports only the synthetic register basket (one RM12 Nasi Lemak Ayam with RM3 Extra Ayam).
+Prepare the exact sale with POST /api/v1/cash/intents and the same token, key and body before tender.
+Stop on any error. A manager must stop all tills and independently verify no cash changed hands before
+release. A prompt can become stale while open. After accepting cash, a failed recheck means keep cash
+separate, stop the till and reconcile. Never take payment again to clear the screen.
+
+Keep the upgraded database and local journals together. Stop writes before recovery. Preserve holds,
+releases and receipts, reconcile devices and verify replay and rejection on a restored copy before
+resuming. An application downgrade can ignore local evidence. Do not remove the guards, reset local
+storage or restore a stale snapshot over later payments. The transaction rehearsal does not qualify
+production rollback or independent cluster recovery.
+
+### Recovery checks for the fixed register
+
+Run `node scripts/native.mjs smoke --kitchen --intents --strict-cash --restore-strict`
+with matching PostgreSQL tools including pg_dump and free loopback port 55433.
+Both installations reuse the same checkout IDs and keys to test isolation. Each
+runs both forced orderings and ten concurrent settlement/release attempts.
+The additional restore step deliberately disables the disposable A application login
+and disconnects its sessions. Worker login failures are expected during this interval.
+It restores into a separate local cluster without application traffic, checks receipt
+replay, rejects released and unprepared sales, and compares selected table snapshots
+and both allocation sequences. Record exactly which tables and checks passed, including
+paid-confirmation audits and retired-key fences when verified. This does not exercise
+live failover, independent hardware or a return to the original site.
+
+Cash preparation accepts only the fixed RM15 basket, even in compatibility mode.
+Unsupported legacy pending intents require manual reconciliation; their stored fingerprint
+alone does not establish the basket shape or settlement authority. A scoped intent GET
+is a reconciliation read, not approval to take cash or settle a legacy attempt.
+Before showing a cash prompt, persist the original checkout, key, body and verified
+preparation revision. Recheck that revision and record cash custody before settlement.
+A release can still happen while a prompt is visible. Stop all tills before release.
+A dismissed or interrupted handover stays held even after release; retain the journal
+and quarantine uncertain cash for manager review. Keep a durable protective hold
+through receipt inspections and contradictory evidence. A failed write, interrupted
+inspection or uncertain custody cannot authorize Paid, change or another collection.
+An uninterrupted verified comparison can discharge a temporary inspection hold; a
+later matching receipt cannot erase contradictory evidence.
+Older clients cannot interpret the new markers. Do not downgrade or erase journals.
+A live session may offer one explicit same-key retry only after a verified typed miss
+and matching prepared revision; a restarted till is lookup-only.
+
+These are synthetic acceptance rules, not a real-cash qualification. Require populated
+0008 upgrade and rollback checks in compatibility and strict modes, actual persistence
+fault and restart coverage for malformed or conflicting responses, and observed
+physical-device handover and signed-device acceptance. A host SQLite experiment does
+not establish mobile filesystem durability. Real TLS, deployment and production
+rollback remain separate gates.

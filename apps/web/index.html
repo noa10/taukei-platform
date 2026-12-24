@@ -3,27 +3,25 @@
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#153c2d">
+    <meta name="theme-color" content="#faf7ed">
     <meta name="description" content="Taukei single-plate cash till with saved-checkout recovery.">
+    <link rel="icon" type="image/svg+xml" href="/tauke-receipt-icon.svg">
     <title>Taukei Till · Cashier</title>
   </head>
   <body>
     <a class="skip-link" href="#checkout-card">Skip to checkout</a>
     <div class="till-shell">
       <header class="topbar">
-        <div class="brand-lockup" aria-label="Taukei warung till">
-          <span class="brand-seal" aria-hidden="true">T</span>
-          <div>
-            <p class="brand-name">taukei<span aria-hidden="true">.</span></p>
-            <p class="brand-sub">Warung till</p>
-          </div>
+        <div class="brand-lockup">
+          <img class="brand-wordmark" src="/tauke-receipt-logo.svg" alt="Tauke" width="381.6" height="93.2">
         </div>
         <div class="topbar-meta">
+          <a href="/manager.html" class="pos-badge">Manager sales</a>
           <span class="shift-chip"><span class="shift-dot" aria-hidden="true"></span> Open shift · <code>shift-synthetic-001</code></span>
-          <div id="connection" class="connection" data-status="loading" role="status" aria-live="polite">
+          <div id="connection" class="connection pos-badge" data-status="loading" role="status" aria-live="polite">
             <span class="connection-dot" aria-hidden="true"></span>
             <span id="connection-label">Checking API…</span>
-            <button id="health-refresh" class="icon-btn" type="button" aria-label="Refresh API status" title="Refresh API status">↻</button>
+            <button id="health-refresh" class="icon-btn pos-button" type="button" aria-label="Refresh API status" title="Refresh API status">↻</button>
           </div>
         </div>
       </header>
@@ -32,12 +30,12 @@
         <section class="bill-panel" aria-labelledby="order-title">
           <p class="eyebrow">Single-plate counter</p>
           <h1 id="order-title">Nasi lemak,<br><em>settled simply.</em></h1>
-          <p class="lede">A focused RM15 cash slice. One plate, one payment, and a receipt that comes back even when the reply goes missing.</p>
+          <p class="lede">One RM15 plate, one cash payment, and a receipt that comes back even when the reply goes missing.</p>
 
-          <article class="order-ticket" aria-label="Order summary">
+          <article class="order-ticket pos-ticket" aria-label="Order summary">
             <div class="order-ticket-head">
-              <span>Order</span>
-              <span class="service-chip">Counter · 01</span>
+              <strong>Order</strong>
+              <span class="service-chip pos-badge">Counter · 01</span>
             </div>
             <div class="order-item">
               <div class="item-badge" aria-hidden="true">NL</div>
@@ -45,7 +43,7 @@
                 <h2>Nasi Lemak Ayam</h2>
                 <p>Extra Ayam · served hot</p>
               </div>
-              <span class="qty-badge" aria-label="Quantity 1">×1</span>
+              <span class="qty-badge pos-badge" aria-label="Quantity 1">×1</span>
             </div>
             <dl class="price-lines">
               <div><dt>Nasi Lemak Ayam</dt><dd>RM12.00</dd></div>
@@ -57,7 +55,7 @@
                 <span class="total-label">Total due</span>
                 <span class="total-caption">Priced by the API at checkout</span>
               </div>
-              <output id="order-total-value" class="total-value" aria-label="Total due RM15.00">RM15.00</output>
+              <output id="order-total-value" class="total-value pos-amount" aria-label="Total due RM15.00">RM15.00</output>
             </div>
           </article>
 
@@ -78,7 +76,7 @@
               <p class="eyebrow">Checkout</p>
               <h2 id="checkout-title">Cash desk</h2>
             </div>
-            <div id="state-stamp" class="state-stamp" data-tone="pending" role="status" aria-live="polite">
+            <div id="state-stamp" class="state-stamp pos-badge" data-tone="pending" role="status" aria-live="polite">
               <span class="stamp-dot" aria-hidden="true"></span>
               <span id="state-stamp-label">Starting till…</span>
             </div>
@@ -90,16 +88,16 @@
               <span class="lock-note">Kept on this till</span>
             </div>
             <form id="session-form" class="session-form" novalidate hidden inert aria-hidden="true">
-              <label class="visually-hidden" for="token-input">Staff token</label>
+              <label class="field-label" for="token-input">Staff token</label>
               <div class="token-row">
-                <input id="token-input" type="password" name="staff-token" placeholder="Paste one-hour staff token" autocomplete="off" spellcheck="false">
-                <button id="connect-btn" class="button button-quiet" type="submit">Connect</button>
+                <input id="token-input" class="pos-field token-input" type="password" name="staff-token" placeholder="Paste one-hour staff token" autocomplete="off" aria-describedby="session-status" spellcheck="false">
+                <button id="connect-btn" class="pos-button" type="submit">Connect</button>
               </div>
               <div class="session-meta">
                 <p id="session-status" class="session-status" role="status">No staff session yet.</p>
                 <div class="session-actions">
-                  <button id="verify-session-btn" class="text-btn" type="button" hidden>Verify session</button>
-                  <button id="disconnect-btn" class="text-btn" type="button" hidden>Sign out</button>
+                  <button id="verify-session-btn" class="pos-button" type="button" hidden>Verify session</button>
+                  <button id="disconnect-btn" class="pos-button" type="button" hidden>Sign out</button>
                 </div>
               </div>
             </form>
@@ -115,52 +113,49 @@
 
           <section id="cash-stage" class="stage" aria-labelledby="cash-heading">
             <div class="stage-copy">
-              <h3 id="cash-heading" class="stage-heading" tabindex="-1">Take cash</h3>
-              <p id="pay-hint" class="stage-copy-text">Enter the cash received. Change is worked out before the sale is committed.</p>
+              <h3 id="cash-heading" class="stage-heading" tabindex="-1">Prepare cash payment</h3>
+              <p id="pay-hint" class="stage-copy-text">Enter the amount offered. Wait for the verified cash prompt before taking money.</p>
             </div>
             <form id="cash-form" class="cash-form" novalidate inert aria-hidden="true">
-              <label for="cash-input" class="cash-label">Cash received</label>
+              <label for="cash-input" class="cash-label">Cash offered</label>
               <div class="cash-entry">
                 <span class="cash-currency" aria-hidden="true">RM</span>
                 <input id="cash-input" name="cash-received" type="text" inputmode="decimal" value="20.00" autocomplete="off" aria-describedby="cash-preview validation-error" spellcheck="false">
               </div>
               <div class="cash-preview-row">
                 <span id="cash-preview" class="cash-preview" data-tone="ok">Change due RM5.00</span>
-                <button id="use-twenty-btn" class="chip-btn" type="button">RM20 note</button>
+                <button id="use-twenty-btn" class="chip-btn pos-button" type="button">RM20 note</button>
               </div>
               <p id="validation-error" class="input-error" role="alert" hidden></p>
-              <button id="pay-btn" class="button button-primary" type="submit" disabled>
-                <span id="pay-btn-label">Charge RM15.00</span>
-                <span class="button-arrow" aria-hidden="true">→</span>
+              <button id="pay-btn" class="pos-button pos-primary" type="submit" disabled>
+                <span id="pay-btn-label">Prepare RM15.00</span>
               </button>
-              <p class="secure-note"><span aria-hidden="true">◆</span> Saved before sending. If the reply disappears, this till checks before asking for cash.</p>
+              <p class="secure-note">Saved before sending. If the reply disappears, this till checks before asking for cash.</p>
             </form>
           </section>
 
           <section id="pending-stage" class="pending-stage" aria-live="polite" hidden>
-            <div class="pending-orbit" aria-hidden="true"><span></span><span></span><span></span></div>
             <p class="eyebrow">Saved checkout</p>
             <h3 id="pending-heading" class="pending-heading" tabindex="-1">Checking payment</h3>
             <p id="pending-copy" class="pending-copy"></p>
             <p id="pending-meta" class="pending-meta"></p>
             <div class="pending-actions">
-              <button id="check-payment-btn" class="button button-primary" type="button">
+              <button id="check-payment-btn" class="pos-button pos-primary" type="button">
                 <span id="check-payment-label">Check payment</span>
-                <span class="button-arrow" aria-hidden="true">→</span>
               </button>
-              <button id="retry-saved-btn" class="button button-secondary" type="button" hidden>Retry saved sale</button>
+              <button id="retry-saved-btn" class="pos-button" type="button" hidden>Retry saved sale</button>
             </div>
             <p class="secure-note">Same checkout, same key. Never a fresh charge.</p>
           </section>
 
           <section id="receipt-stage" class="receipt-stage" aria-live="polite" hidden>
-            <div id="receipt-paper" class="receipt-paper" aria-labelledby="receipt-heading">
+            <div id="receipt-paper" class="receipt-paper pos-ticket" aria-labelledby="receipt-heading">
               <div class="receipt-top">
                 <div>
                   <p id="receipt-brand" class="receipt-brand">Taukei</p>
                   <p class="receipt-sub">Cash receipt · original copy</p>
                 </div>
-                <span class="receipt-paid">PAID</span>
+                <span class="receipt-paid pos-badge" data-tone="ready">PAID</span>
               </div>
               <div class="receipt-order-row">
                 <div>
@@ -185,14 +180,14 @@
                 <div><span>Receipt ID</span><code id="receipt-id"></code></div>
                 <div><span>Sale ID</span><code id="receipt-sale-id"></code></div>
               </div>
-              <p class="receipt-thanks">Terima kasih. Come back hungry.</p>
+              <p class="receipt-thanks">Terima kasih. See you again.</p>
             </div>
             <div id="receipt-recovery-actions" class="receipt-recovery-actions" hidden>
               <p id="receipt-recovery-copy" class="receipt-recovery-copy">Paid, but this receipt is not saved yet. Keep this screen open and retry, or check the original payment.</p>
-              <button id="retry-save-receipt-btn" class="button button-primary" type="button">Retry saving receipt</button>
-              <button id="check-original-btn" class="button button-secondary" type="button">Check original payment</button>
+              <button id="retry-save-receipt-btn" class="pos-button pos-primary" type="button">Retry saving receipt</button>
+              <button id="check-original-btn" class="pos-button" type="button">Check original payment</button>
             </div>
-            <button id="new-sale-btn" class="button button-secondary" type="button">Start another sale <span aria-hidden="true">↺</span></button>
+            <button id="new-sale-btn" class="pos-button" type="button">Start another sale</button>
           </section>
 
           <section id="blocked-stage" class="locked-stage" role="alert" hidden>

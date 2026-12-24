@@ -1,4 +1,5 @@
-import {readFileSync} from "node:fs"
+import {createHash} from "node:crypto"
+import {existsSync,readFileSync} from "node:fs"
 import {describe,expect,it} from "vitest"
 import {
   APPROVED_SYNTHETIC_TARGETS,
@@ -133,5 +134,47 @@ describe("cashier HTML before JavaScript binds",()=>{
     expect(pay?.[0]).toMatch(/\bdisabled\b/)
     const stamp=html.match(/<[a-z]+\b[^>]*\bid="state-stamp"[^>]*>/)
     expect(stamp?.[0]).toContain('data-tone="pending"')
+  })
+})
+
+describe("Tauke POS design language",()=>{
+  const sha256=(path:string):string=>createHash("sha256").update(readFileSync(new URL(path,import.meta.url))).digest("hex")
+  const sha256Text=(path:string):string=>createHash("sha256").update(readFileSync(new URL(path,import.meta.url),"utf8").replaceAll("\r\n","\n")).digest("hex")
+
+  it("keeps the shared POS stylesheet identical to the approved Tauke source",()=>{
+    // Compare the LF text from noa10/taukei@44881f1 across Git checkout modes.
+    expect(sha256Text("./tauke-pos.css")).toBe("25b66ff8da393288c0474bf58bad9427c7e81e004f48d702b212fa9123b4aa10")
+  })
+
+  it("bundles the approved fonts, licenses, wordmark and receipt icon unchanged",()=>{
+    expect(sha256("./fonts/dm-sans.woff2")).toBe("69c58d814c4a5f3e2f49e25b43e097bd52a47e14b96f82b1d7ed46630a8a6392")
+    expect(sha256("./fonts/fraunces.woff2")).toBe("47b122e30c76e38f51a28b2efc10e0d6545f53fe1d072e682cd394c3ba7084b7")
+    expect(sha256Text("../public/tauke-receipt-logo.svg")).toBe("feb415f5bf34fed91033ca215ec611674cf3c3a9f3e54c5900bd0ab8bc5a78c5")
+    expect(sha256Text("../public/tauke-receipt-icon.svg")).toBe("c3a813233e2619e87759aa1e652ad9369a48d755db70aaf1198a924e7eb898e4")
+    expect(existsSync(new URL("../public/licenses/DM-Sans.txt",import.meta.url))).toBe(true)
+    expect(existsSync(new URL("../public/licenses/Fraunces.txt",import.meta.url))).toBe(true)
+  })
+
+  it("loads the shared components and fonts before the till-specific layout",()=>{
+    const css=readFileSync(new URL("./styles.css",import.meta.url),"utf8")
+    expect(css).toMatch(/^@import "\.\/tauke-pos\.css";/)
+    expect(css).toContain("font-family: Fraunces")
+    expect(css).toContain('font-family: "DM Sans"')
+    expect(css).toContain('url("./fonts/fraunces.woff2")')
+    expect(css).toContain('url("./fonts/dm-sans.woff2")')
+    for(const oldColor of ["#153c2d","#f1e7d3","#cf4c2a","#e7b449","#211d15"]){
+      expect(css.toLowerCase()).not.toContain(oldColor)
+    }
+  })
+
+  it("uses the approved wordmark and shared register controls in the cashier",()=>{
+    const html=readFileSync(new URL("../index.html",import.meta.url),"utf8")
+    expect(html).toContain('src="/tauke-receipt-logo.svg" alt="Tauke"')
+    expect(html).toContain('<link rel="icon" type="image/svg+xml" href="/tauke-receipt-icon.svg">')
+    expect(html).toContain('<meta name="theme-color" content="#faf7ed">')
+    expect(html).not.toContain("brand-seal")
+    expect(html).not.toContain("Warung till")
+    expect(html).toMatch(/<button\b[^>]*\bid="pay-btn"[^>]*class="pos-button pos-primary"[^>]*>/)
+    expect(html).toMatch(/<div\b[^>]*\bid="receipt-paper"[^>]*class="receipt-paper pos-ticket"[^>]*>/)
   })
 })

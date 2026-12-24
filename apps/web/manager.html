@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Tauke · Manager</title>
+  <link rel="icon" href="/tauke-receipt-icon.svg">
+</head>
+<body>
+<header><img src="/tauke-receipt-logo.svg" width="148" alt="Tauke"><span id="scope">Manager access</span>
+<button hidden id="lock" type="button">Sign out</button></header>
+<main>
+  <section id="access">
+    <p class="label">Manager · Owner</p>
+    <h1>Sales overview</h1>
+    <p>Review the day’s sales and check a receipt without changing a payment.</p>
+    <form id="login" autocomplete="off">
+      <label>Staff token<input type="password" id="token" autocomplete="off" required></label>
+      <button>View sales</button>
+    </form>
+  </section>
+  <section id="workspace" hidden>
+    <div class="row"><div><p class="label">Kuala Lumpur · MYT</p><h1>Daily sales</h1></div>
+    <label>Business date<input type="date" id="day" required></label></div>
+    <div class="row"><span id="updated"></span><div class="actions"><button id="refresh">Refresh</button><button id="export">Export CSV</button></div></div>
+    <dl id="totals" aria-live="polite"></dl>
+    <article>
+      <p class="label">Manager review</p><h2>Check a receipt</h2>
+      <p>Search any business date at this outlet. A receipt cannot prove the cashier took cash or gave change.</p>
+      <form id="search" autocomplete="off">
+        <label>Checkout ID<input id="checkout" required maxlength="128" placeholder="From the till"></label>
+        <label>Expected receipt ID (required to confirm)<input id="expected" maxlength="128" placeholder="Compare with saved receipt"></label>
+        <button>Check receipt</button>
+      </form>
+      <div id="result" role="status"></div>
+      <p class="notice">Keep disputed payments on hold. Do not collect again or return change twice.</p>
+    </article>
+  </section>
+  <p id="message" role="alert"></p>
+</main>
+<script type="module" src="/src/manager.ts"></script>
+</body>
+</html>

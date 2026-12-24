@@ -84,12 +84,15 @@ function updateCashPreview():void {
   if(sen===null){
     cashPreview.textContent="Enter an amount like 20.00"
     cashPreview.dataset.tone="invalid"
+    cashInput.setAttribute("aria-invalid","true")
   }else if(sen<SLICE_TOTAL_SEN){
     cashPreview.textContent=`Short by ${formatSen(SLICE_TOTAL_SEN-sen)}`
     cashPreview.dataset.tone="invalid"
+    cashInput.setAttribute("aria-invalid","true")
   }else{
     cashPreview.textContent=`Change due ${formatSen(sen-SLICE_TOTAL_SEN)}`
     cashPreview.dataset.tone="ok"
+    cashInput.setAttribute("aria-invalid","false")
   }
 }
 
@@ -355,7 +358,7 @@ function render(snapshot:CashierSnapshot):void {
     }else{
       stateStamp.dataset.tone="ready"
       stateStampLabel.textContent="Ready to charge"
-      payHint.textContent="Enter the cash received. Change is worked out before the sale is committed."
+      payHint.textContent="Enter the amount offered. Wait for the verified cash prompt before taking money."
     }
     payBtn.disabled=snapshot.busy||!canOperate
     updateCashPreview()
@@ -413,7 +416,7 @@ useTwentyBtn.addEventListener("click",()=>{
 
 cashForm.addEventListener("submit",async event=>{
   event.preventDefault()
-  await controller.submitCash(cashInput.value)
+  await controller.submitCash(cashInput.value,amount=>window.confirm("Checkout verified. Take "+formatSen(amount)+" now. Confirm only after receiving cash. Cancel to hold for manager review."))
 })
 
 checkPaymentBtn.addEventListener("click",()=>{

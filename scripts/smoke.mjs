@@ -111,6 +111,17 @@ for (const site of ["a","b"]) {
     ('staff-cashier-b-test','outlet-synthetic','cashier',true)
     ON CONFLICT (staff_id, outlet_id) DO UPDATE SET role=EXCLUDED.role, active=EXCLUDED.active`);
   const headers = {authorization:`Bearer ${tokens[site]}`};
+  const identity = await fetch(`${url}/auth/identity`, {headers});
+  assert.equal(identity.status, 200);
+  assert.equal(identity.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await identity.json(), {
+    staffId: "staff-cashier-a", role: "cashier", merchantId: "merchant-synthetic",
+    outletId: "outlet-synthetic", installationId: site
+  });
+  const foreignIdentity = await fetch(`${url}/auth/identity`, {
+    headers: {authorization: `Bearer ${tokens[site === "a" ? "b" : "a"]}`}
+  });
+  assert.equal(foreignIdentity.status, 401);
   const lookup = () => fetch(`${url}/checkouts/${checkoutId}`,{headers});
   const fetchCheckout = (auth, id=checkoutId) => fetch(`${url}/checkouts/${id}`,{
     headers:{authorization:`Bearer ${auth}`}
@@ -156,6 +167,20 @@ for (const site of ["a","b"]) {
   assert.equal(sale.changeSen,500);
   assert.equal((await lookup()).status,200);
   assert.deepEqual(await (await lookup()).json(),sale);
+  const shift = (id, auth=headers) => fetch(`${url}/cash/shift/${id}`,{headers:auth});
+  const manager = tokenFor(site,"staff-manager-a");
+  assert.equal((await shift(body.shiftId)).status,200);
+  assert.equal((await shift("missing")).status,403);
+  assert.equal((await shift(body.shiftId,{authorization:`Bearer ${manager}`})).status,403);
+  const confirm = (token=manager,receiptId=sale.receiptId,reason="Drawer verified") =>
+    fetch(`${url}/cash/confirm`,{method:"POST",headers:{
+      authorization:`Bearer ${token}`,"content-type":"application/json"
+    },body:JSON.stringify({checkoutId,receiptId,reason})});
+  assert.equal((await confirm(tokens[site])).status,403);
+  assert.equal((await confirm(manager,randomUUID())).status,409);
+  assert.deepEqual((await Promise.all([confirm(),confirm()])).map(r=>r.status),[201,201]);
+  assert.equal((await confirm(manager,sale.receiptId,"Changed reason")).status,409);
+  assert.equal(sql(site,`SELECT count(*) FROM cash_resolutions WHERE checkout_id='${checkoutId}' AND manager_id='staff-manager-a'`),"1");
   const managerRead = await fetchCheckout(tokenFor(site,"staff-manager-a"));
   assert.equal(managerRead.status,200);
   assert.deepEqual(await managerRead.json(),sale);

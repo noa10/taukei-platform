@@ -16,6 +16,7 @@ mkdirSync(artifactDir,{recursive:true})
 
 const browser=await chromium.launch({channel:"msedge",headless:true})
 const context=await browser.newContext({viewport:{width:1440,height:1050},deviceScaleFactor:1})
+context.on("dialog",dialog=>dialog.message().startsWith("Checkout verified.")?dialog.accept():dialog.dismiss())
 const page=await context.newPage()
 const pageErrors=[]
 page.on("pageerror",error=>pageErrors.push(error.message))
@@ -24,10 +25,10 @@ let postAttempts=0
 let lookupAttempts=0
 let probeAttempts=0
 page.on("request",request=>{
+  if(request.url().includes("/cash/shift/"))probeAttempts+=1
   if(request.method()==="POST"&&request.url().includes("/api/v1/sales"))postAttempts+=1
   if(request.method()==="GET"&&request.url().includes("/api/v1/checkouts/")){
-    if(request.url().includes("/auth-probe-"))probeAttempts+=1
-    else lookupAttempts+=1
+    lookupAttempts+=1
   }
 })
 
@@ -136,7 +137,9 @@ try {
     form.requestSubmit()
   })
   await waitForText("#pending-heading","Checking payment")
-  await page.waitForTimeout(250)
+  // The pending view can appear before the session probe completes.
+  // Keep the response gated until interception, then check the final POST total too.
+  for(let i=0;i<150 && doubleSubmitRequests===0;i++) await page.waitForTimeout(100)
   assert.equal(doubleSubmitRequests,1)
   releaseDoubleSubmit()
   await waitForVisible("#receipt-stage")
