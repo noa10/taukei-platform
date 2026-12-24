@@ -111,6 +111,17 @@ for (const site of ["a","b"]) {
     ('staff-cashier-b-test','outlet-synthetic','cashier',true)
     ON CONFLICT (staff_id, outlet_id) DO UPDATE SET role=EXCLUDED.role, active=EXCLUDED.active`);
   const headers = {authorization:`Bearer ${tokens[site]}`};
+  const identity = await fetch(`${url}/auth/identity`, {headers});
+  assert.equal(identity.status, 200);
+  assert.equal(identity.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await identity.json(), {
+    staffId: "staff-cashier-a", role: "cashier", merchantId: "merchant-synthetic",
+    outletId: "outlet-synthetic", installationId: site
+  });
+  const foreignIdentity = await fetch(`${url}/auth/identity`, {
+    headers: {authorization: `Bearer ${tokens[site === "a" ? "b" : "a"]}`}
+  });
+  assert.equal(foreignIdentity.status, 401);
   const lookup = () => fetch(`${url}/checkouts/${checkoutId}`,{headers});
   const fetchCheckout = (auth, id=checkoutId) => fetch(`${url}/checkouts/${id}`,{
     headers:{authorization:`Bearer ${auth}`}

@@ -1,0 +1,309 @@
+import 'package:flutter/foundation.dart';
+import 'package:taukei_api_client/taukei_api_client.dart';
+
+import 'checkout.dart';
+
+enum TillView {
+  loading,
+  signIn,
+  shift,
+  sale,
+  handover,
+  checking,
+  paid,
+  blocked,
+}
+
+class Register extends ChangeNotifier {
+  Register(this.api, this.journal);
+
+  final RegisterApi api;
+  final Journal journal;
+  TillView _view = TillView.loading;
+  RecordSlot? _slot;
+  // All register screens run in one UI isolate. SQLite CAS still guards
+  // durable writes. Never persist a UI lock that could survive a crash.
+  static final _active = <String>{};
+  String? _owned;
+
+  bool _claim() {
+    final id = _slot!.attempt.checkoutId;
+    if (_owned == id) return true; // POST followed by its own readback.
+    if (!_active.add(id)) {
+      api.signOut();
+      _view = TillView.blocked;
+      _note =
+          'This checkout is open in another register. Do not take cash '
+          'or give change again. Close the other register before retrying.';
+      return false;
+    }
+    _owned = id;
+    return true;
+  }
+
+  void _release() {
+    if (_owned != null) _active.remove(_owned);
+    _owned = null;
+  }
+
+  bool _busy = false;
+  bool _disposed = false;
+  bool _missing = false;
+  // Retry authority belongs only to the session that created the attempt.
+  // A journal read or a new sign-in cannot restore that authority.
+  bool _resendAvailable = false;
+  String? _note;
+
+  TillView get view => _view;
+  bool get busy => _busy;
+  String? get note => _note;
+  bool get hasHeldSale => _slot != null;
+  SaleResponseDto? get receipt =>
+      _view == TillView.paid ? _slot?.receipt : null;
+  String? get checkoutId =>
+      _view == TillView.checking ? _slot?.attempt.checkoutId : null;
+  bool get canResend =>
+      !_disposed &&
+      _view == TillView.checking &&
+      _resendAvailable &&
+      _missing &&
+      _slot?.reconcile == false &&
+      !_busy;
+
+  Future<void> _run(Future<void> Function() task) async {
+    if (_busy || _disposed) return;
+    _busy = true;
+    _note = null;
+    notifyListeners();
+    try {
+      await task();
+    } catch (_) {
+      // Read/write failures (including compare-and-swap conflicts) never
+      // unlock a new collection. Re-read durable state before any action.
+      api.signOut();
+      _view = TillView.blocked;
+      _note =
+          'Could not verify the saved checkout. Do not take cash again. '
+          'Retry storage or ask a manager to reconcile this till.';
+    } finally {
+      if (_disposed || _view != TillView.paid) _release();
+      _busy = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  Future<void> open() async {
+    if (_view != TillView.loading && _view != TillView.blocked) return;
+    await _run(() async {
+      _resendAvailable = false;
+      _slot = await journal.read();
+      _view = TillView.signIn;
+      if (_slot != null && _slot!.attempt.site != api.site) {
+        _view = TillView.blocked;
+        _note =
+            'A checkout belongs to installation ${_slot!.attempt.site.name.toUpperCase()}. '
+            'Return to that installation. Do not collect again.';
+      }
+    });
+  }
+
+  Future<void> signIn(String bearer) async {
+    if (_view != TillView.signIn) return;
+    await _run(() async {
+      try {
+        await api.signIn(bearer.trim());
+        // An identity response may install a client after dispose signed out.
+        if (_disposed) {
+          api.signOut();
+          return;
+        }
+      } catch (error) {
+        api.signOut();
+        _note = error == Failure.access
+            ? 'Use the cashier token for this installation.'
+            : 'Cannot verify the cashier. Check the connection and try again.';
+        return;
+      }
+      _resendAvailable = false;
+      final saved = await journal.read();
+      if (_disposed) return;
+      _slot = saved;
+      if (_slot == null) {
+        _view = TillView.shift;
+      } else if (_slot!.attempt.site != api.site) {
+        throw StateError('Wrong installation');
+      } else {
+        await _resolve(post: false);
+      }
+    });
+  }
+
+  void signOut() {
+    if (_busy || _view == TillView.blocked || _view == TillView.loading) return;
+    _release();
+    api.signOut();
+    _view = TillView.signIn;
+    _note = null;
+    notifyListeners();
+  }
+
+  void selectShift() {
+    if (_busy || _view != TillView.shift || _slot != null) return;
+    _view = TillView.sale;
+    notifyListeners();
+  }
+
+  Future<void> prepare() async {
+    if (_view != TillView.sale || _slot != null) return;
+    await _run(() async {
+      final pending = RecordSlot(Attempt.begin(api.site));
+      await journal.replace(null, pending);
+      if (_disposed) return;
+      _slot = pending;
+      _view = TillView.handover;
+    });
+  }
+
+  Future<void> collect() async {
+    if (_view != TillView.handover || _slot == null) return;
+    await _run(() async {
+      if (!_claim()) return;
+      // Another till may have put this checkout on hold during handover.
+      final claimed = RecordSlot(
+        _slot!.attempt,
+        marker: CheckoutMarker.cashConfirmed,
+      );
+      await journal.replace(_slot, claimed);
+      _slot = claimed;
+      if (_disposed) return;
+      _resendAvailable = true;
+      await _resolve(post: true);
+    });
+  }
+
+  Future<void> check() async {
+    if (_view == TillView.checking) await _run(() => _resolve(post: false));
+  }
+
+  Future<void> resend() async {
+    if (!canResend) return;
+    await _run(() async {
+      if (!_claim()) return;
+      // Claim the retry atomically. Other instances must now use GET only.
+      final claimed = RecordSlot(_slot!.attempt, reconcile: true);
+      await journal.replace(_slot, claimed);
+      if (_disposed) return;
+      _slot = claimed;
+      _resendAvailable = false;
+      await _resolve(post: true);
+    });
+  }
+
+  Future<void> _resolve({required bool post}) async {
+    if (!_claim()) return;
+    _view = TillView.checking;
+    _missing = false;
+    if (!_disposed) notifyListeners();
+    if (_disposed) return;
+    final pending = _slot!;
+    if (pending.attempt.site != api.site || (post && pending.receipt != null)) {
+      throw StateError('Invalid held checkout');
+    }
+    late final SaleResponseDto sale;
+    try {
+      sale = post
+          ? await api.post(pending.attempt)
+          : await api.lookup(pending.attempt);
+      // Even after disposal, validate evidence before releasing ownership.
+      validateReceipt(sale);
+      if (!post && pending.receipt != null && pending.receipt != sale) {
+        throw Failure.conflict;
+      }
+      if (_disposed && !post) return;
+    } catch (error) {
+      if (error == Failure.conflict || error is FormatException) {
+        if (pending.marker != CheckoutMarker.conflict) {
+          final hold = RecordSlot(
+            pending.attempt,
+            receipt: pending.receipt,
+            reconcile: pending.receipt == null,
+            marker: CheckoutMarker.conflict,
+          );
+          await journal.replace(pending, hold);
+          _slot = hold;
+        }
+        _note = 'Ask a manager to reconcile this payment. Conflicting receipt evidence.';
+      } else if (_disposed) {
+        return;
+      } else if (error == Failure.access) {
+        api.signOut();
+        _view = TillView.signIn;
+        _note = 'Sign in again to check the original payment.';
+      } else if (pending.receipt != null) {
+        // Keep the original evidence for every later lookup, including restart.
+        _note = error == Failure.uncertain
+            ? 'Payment verification unavailable. Check again. Do not collect cash again.'
+            : 'Ask a manager to reconcile this payment. The saved receipt could not be verified.';
+      } else if (error == Failure.missing &&
+          !post &&
+          _resendAvailable &&
+          !pending.reconcile) {
+        _missing = true;
+        _note = 'No receipt found yet. Check again or resend the saved request once.';
+      } else if ((!post && error == Failure.missing) || pending.reconcile) {
+        if (!pending.reconcile) {
+          final hold = RecordSlot(pending.attempt, reconcile: true);
+          await journal.replace(pending, hold);
+          _slot = hold;
+        }
+        _note = 'Ask a manager to reconcile this payment. Only a receipt lookup is allowed.';
+      } else {
+        _note =
+            'No confirmed reply. Check the original payment when connected.';
+      }
+      return;
+    }
+    if (pending.marker == CheckoutMarker.conflict) {
+      _note = 'Ask a manager to reconcile this payment. A later lookup cannot resolve conflicting evidence.';
+      return;
+    }
+    // A valid POST response is evidence, never authority to display Paid.
+    // Store it before the GET so a restart cannot discard a mismatch.
+    _resendAvailable = false;
+    if (pending.receipt == null) {
+      final saved = RecordSlot(pending.attempt, receipt: sale);
+      await journal.replace(pending, saved);
+      if (_disposed) return;
+      _slot = saved;
+    }
+    if (_disposed) return;
+    if (post) {
+      await _resolve(post: false);
+      return;
+    }
+    if (pending.receipt != null) {
+      // Reject a stale readback if a different register changed the evidence.
+      await journal.replace(pending, pending);
+      if (_disposed) return;
+    }
+    _view = TillView.paid;
+  }
+
+  Future<void> nextSale() async {
+    if (_view != TillView.paid || receipt == null) return;
+    await _run(() async {
+      await journal.replace(_slot, null);
+      _slot = null;
+      _view = TillView.sale;
+    });
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    // An in-flight write still owns the slot until _run finishes.
+    if (!_busy) _release();
+    api.signOut();
+    super.dispose();
+  }
+}

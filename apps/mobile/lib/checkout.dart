@@ -1,0 +1,185 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:taukei_api_client/taukei_api_client.dart';
+import 'package:uuid/uuid.dart';
+
+const shiftId = 'shift-synthetic-001';
+const cashier = 'staff-cashier-a';
+const outlet = 'outlet-synthetic';
+const merchant = 'merchant-synthetic';
+const itemPrice = 1200;
+const extraPrice = 300;
+const total = itemPrice + extraPrice;
+const tendered = 2000;
+
+enum Installation {
+  a(3101),
+  b(3102);
+
+  const Installation(this.port);
+  final int port;
+  String get origin => 'http://127.0.0.1:$port';
+}
+
+final _uuid = RegExp(
+  r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+);
+
+void _check(bool ok) {
+  if (!ok) throw const FormatException('Invalid checkout record');
+}
+
+/// A single durable slot spans installations. Switching targets must never
+/// make an unresolved checkout disappear.
+@immutable
+class Attempt {
+  const Attempt._(this.site, this.checkoutId, this.key);
+
+  factory Attempt.begin(Installation site) =>
+      Attempt._(site, const Uuid().v4(), const Uuid().v4());
+
+  final Installation site;
+  final String checkoutId;
+  final String key;
+
+  Map<String, dynamic> get body => {
+    'checkoutId': checkoutId,
+    'shiftId': shiftId,
+    'items': [
+      {
+        'productId': 'nasi-lemak-ayam',
+        'quantity': 1,
+        'modifierIds': ['extra-ayam'],
+      },
+    ],
+    'payment': {'method': 'cash', 'tenderedSen': tendered},
+  };
+
+  Map<String, dynamic> toJson() => {
+    'v': 1,
+    'site': site.name,
+    'origin': site.origin,
+    'merchant': merchant,
+    'outlet': outlet,
+    'staff': cashier,
+    'checkoutId': checkoutId,
+    'key': key,
+    'body': body,
+  };
+
+  factory Attempt.decode(Map<String, dynamic> data) {
+    final attempt = Attempt._(
+      Installation.values.byName(data['site']),
+      data['checkoutId'],
+      data['key'],
+    );
+    _check(
+      _uuid.hasMatch(attempt.checkoutId) &&
+          _uuid.hasMatch(attempt.key) &&
+          attempt.checkoutId != attempt.key,
+    );
+    // Exact, versioned canonical payload. Never silently repair a damaged
+    // body or submit a different menu/shift after an app upgrade.
+    _check(jsonEncode(data) == jsonEncode(attempt.toJson()));
+    return attempt;
+  }
+}
+
+void validateReceipt(SaleResponseDto sale) {
+  final day = sale.businessDate;
+  _check(
+    sale.status == SaleResponseDtoStatusEnum.paid &&
+        _uuid.hasMatch(sale.orderId) &&
+        _uuid.hasMatch(sale.receiptId) &&
+        _uuid.hasMatch(sale.saleId) &&
+        RegExp(r'^[1-9][0-9]*$').hasMatch(sale.orderNumber) &&
+        day.toDateTime(utc: true).toDate() == day &&
+        sale.totalSen == total &&
+        sale.tenderedSen == tendered &&
+        sale.changeSen == tendered - total &&
+        sale.lines.length == 1,
+  );
+  final line = sale.lines.single;
+  _check(
+    line.lineNumber == 1 &&
+        line.quantity == 1 &&
+        line.productId == 'nasi-lemak-ayam' &&
+        line.unitPriceSen == total &&
+        line.lineTotalSen == total &&
+        line.modifiers.length == 1 &&
+        line.modifiers.single.id == 'extra-ayam' &&
+        line.modifiers.single.priceSen == extraPrice,
+  );
+}
+
+enum CheckoutMarker { cashConfirmed, conflict }
+
+@immutable
+class RecordSlot {
+  const RecordSlot(
+    this.attempt, {
+    this.receipt,
+    this.marker,
+    this.reconcile = false,
+  });
+  final Attempt attempt;
+  final SaleResponseDto? receipt;
+  final bool reconcile;
+  final CheckoutMarker? marker;
+
+  String encode() => jsonEncode({
+    'attempt': attempt.toJson(),
+    // Omit absent markers to preserve byte-for-byte CAS on existing journals.
+    if (marker != null) 'marker': marker!.name,
+    'reconcile': reconcile,
+    'receipt': receipt == null
+        ? null
+        : standardSerializers.serializeWith(
+            SaleResponseDto.serializer,
+            receipt,
+          ),
+  });
+
+  factory RecordSlot.decode(String encoded) {
+    final data = jsonDecode(encoded) as Map<String, dynamic>;
+    final receipt = standardSerializers.deserializeWith(
+      SaleResponseDto.serializer,
+      data['receipt'],
+    );
+    if (receipt != null) validateReceipt(receipt);
+    final record = RecordSlot(
+      Attempt.decode(data['attempt']),
+      marker: data['marker'] == null
+          ? null
+          : CheckoutMarker.values.byName(data['marker']),
+      reconcile: data['reconcile'],
+      receipt: receipt,
+    );
+    _check(
+      record.encode() == encoded &&
+          !(record.reconcile && receipt != null) &&
+          (record.marker != CheckoutMarker.cashConfirmed ||
+              (!record.reconcile && receipt == null)) &&
+          (record.marker != CheckoutMarker.conflict ||
+              record.reconcile ||
+              receipt != null),
+    );
+    return record;
+  }
+}
+
+abstract interface class Journal {
+  Future<RecordSlot?> read();
+  Future<void> replace(RecordSlot? previous, RecordSlot? next);
+}
+
+abstract interface class RegisterApi {
+  Installation get site;
+  Future<void> signIn(String bearer);
+  void signOut();
+  Future<SaleResponseDto> post(Attempt attempt);
+  Future<SaleResponseDto> lookup(Attempt attempt);
+}
+
+enum Failure implements Exception { access, missing, conflict, uncertain }

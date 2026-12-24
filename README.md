@@ -77,6 +77,12 @@ Both routes use the business date stored at sale time. A day starts at midnight 
 
 Run `node scripts/native.mjs smoke` after the build on fresh disposable installations. The TK-007 checks set the SQL sale clock to one millisecond before local midnight, exactly midnight and one second later for the retry. They compare the original receipt, settled ledger, daily summary and CSV on both sites.
 
+### Mobile resumable checkout (TK-004)
+
+The synthetic Flutter debug client lives under `apps/mobile`. It saves the immutable checkout attempt and original idempotency key in SQLite before POST, restores the same staff scope and looks up the original checkout after restart, and requires explicit confirmation before resending only after a typed `CHECKOUT_NOT_FOUND`. See `apps/mobile/README.md` for the offline analyzer and fake-transport tests and for the virtual-device restart procedure.
+
+For a live synthetic response-loss check, `node scripts/native.mjs up --mobile-proof` adds loopback-only proxies at `127.0.0.1:3181` and `127.0.0.1:3182`. They forward to the real disposable APIs, let the sale commit, verify one order, payment, allocation, receipt, outbox event and checkout request, then drop only the successful response. The fixture is test-only and is not enabled by plain `up` or `smoke`. Signed physical-device testing and production auth storage remain separate.
+
 ## Frozen contract and scope
 
 `openapi/taukei-v1.json` and the generated TypeScript/Dart clients remain the frozen PR #1 snapshot (canonical LF SHA-256 `b60b7995871bc5b77ca58d0da1854155075debbec795c79b9ff8e89b64bd9cb6`). The new `/auth/session` and `/reports/*` routes are internal and excluded from that frozen spec and client snapshot; contract regeneration is a separate step. `/docs` continues to expose only the frozen health/sales/checkout contract. Existing generated sales/checkout callers must use a token carrying the required `inst` claim (the token printed by `site.mjs` now does); reissue existing synthetic tokens after deployment.
