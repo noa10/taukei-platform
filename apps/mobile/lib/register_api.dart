@@ -152,11 +152,20 @@ class MerchantApi implements RegisterApi {
               )!,
             );
       if (result.statusCode != (lookup ? 200 : 201) || result.data == null) {
+        final status = result.statusCode;
+        if (lookup && status != null && status >= 200 && status < 300) {
+          // A positive but empty/invalid receipt response contradicts a missing
+          // receipt. Preserve it as conflict evidence, not release authority.
+          throw Failure.conflict;
+        }
         throw Failure.uncertain;
       }
       return result.data!;
     } on DioException catch (e) {
-      if (lookup && e.response?.statusCode == 200) throw Failure.conflict;
+      final status = e.response?.statusCode;
+      if (lookup && status != null && status >= 200 && status < 300) {
+        throw Failure.conflict;
+      }
       if (lookup && _failure(e) == Failure.missing) {
         try {
           final state = await _intent(attempt, false);
