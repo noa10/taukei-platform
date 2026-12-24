@@ -277,7 +277,7 @@ class Register extends ChangeNotifier {
     final legacyInspection = !post && pending.marker == CheckoutMarker.awaitingCash;
     final inspecting = legacyInspection ||
         (pending.cashAcknowledged && pending.marker != CheckoutMarker.conflict);
-    var disk = inspecting
+    final disk = inspecting
         ? RecordSlot(
             pending.attempt,
             receipt: pending.receipt,
@@ -304,14 +304,8 @@ class Register extends ChangeNotifier {
           throw Failure.conflict;
         }
         if (_disposed) return;
-        // Restore the confirmed attempt only after the recheck passes.
-        // A lost POST reply can then be recovered by GET after a restart.
-        if (inspecting) {
-          await journal.replace(disk, pending);
-          disk = pending;
-          _slot = pending;
-          if (_disposed) return;
-        }
+        // Keep the durable hold through POST and receipt validation. If
+        // conflict persistence fails, a restart must still see the hold.
       }
       sale = post
           ? await api.post(pending.attempt)
@@ -333,7 +327,7 @@ class Register extends ChangeNotifier {
         _note = 'Earlier handover may have started. Ask a manager to reconcile. Do not collect again.';
         return;
       }
-      if (inspecting && disk != pending && error != Failure.released && error != Failure.conflict && error is! FormatException) {
+      if (inspecting && (error == Failure.uncertain || error == Failure.missing || error == Failure.access)) {
         await journal.replace(disk, pending);
         _slot = pending;
       }

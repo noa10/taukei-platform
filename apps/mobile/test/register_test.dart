@@ -575,8 +575,9 @@ void main() {
       expect(sent, isNotNull);
       expect(
         RecordSlot.decode(journal.record!.encode()).marker,
-        CheckoutMarker.cashConfirmed,
+        CheckoutMarker.conflict,
       );
+      expect(journal.record!.cashAcknowledged, isTrue);
       expect(journal.record!.receipt, isNull);
       expect(register.view, TillView.checking);
 
@@ -631,15 +632,15 @@ void main() {
         await Future.wait([first, second]);
 
         expect(api.posts, hasLength(1));
-        expect(journal.writes, 8);
+        expect(journal.writes, 7);
         expect(register.view, TillView.paid);
       },
     );
 
     test(
-      'save failure after a confirmed receipt remains recoverable',
+      'failed receipt persistence leaves an inspection hold',
       () async {
-        final journal = FakeJournal()..failReplaceAt = 6;
+        final journal = FakeJournal()..failReplaceAt = 5;
         final api = FakeApi(Installation.a);
         final receipt = sampleReceipt();
         api.postResults.add(receipt);
@@ -663,9 +664,10 @@ void main() {
         await reopened.open();
         await reopened.signIn('fresh-cashier-token');
 
-        expect(reopened.view, TillView.paid);
-        expect(reopened.receipt!.receiptId, receipt.receiptId);
-        expect(restartedJournal.record!.receipt!.receiptId, receipt.receiptId);
+        expect(reopened.view, TillView.checking);
+        expect(reopened.receipt, isNull);
+        expect(restartedJournal.record!.marker, CheckoutMarker.conflict);
+        expect(reopened.canResend, isFalse);
         expect(restartedApi.posts, isEmpty);
         expect(restartedApi.lookups, hasLength(1));
         expect(
