@@ -108,7 +108,9 @@ The legacy compatibility and kitchen probes run before cutover. The test populat
 a legacy receipt, a released intent and a pending intent, rolls back the migration transaction,
 checks the existing release, then commits migration 0007 and tests replay and rejection.
 Use `node scripts/native.mjs up --strict-cash --mobile-proof` for interactive tests.
-Without the strict flag the native fixture retains 0006 compatibility. Docker init also stays at 0006.
+Native and Docker defaults apply 0006 and then 0008 in compatibility mode. The optional native
+`--strict-cash` flag adds 0007. Apply 0008 before updating clients, including installations that
+already applied 0007. Do not remove the strict guards from an upgraded database.
 
 Strict mode supports only the synthetic register basket (one RM12 Nasi Lemak Ayam with RM3 Extra Ayam).
 Prepare the exact sale with POST /api/v1/cash/intents and the same token, key and body before tender.
@@ -131,13 +133,31 @@ runs both forced orderings and ten concurrent settlement/release attempts.
 The additional restore step deliberately disables the disposable A application login
 and disconnects its sessions. Worker login failures are expected during this interval.
 It restores into a separate local cluster without application traffic, checks receipt
-replay, rejects released and unprepared sales, and compares nine tables. It does
-not exercise live failover, independent hardware or a return to the original site.
+replay, rejects released and unprepared sales, and compares selected table snapshots
+and both allocation sequences. Record exactly which tables and checks passed, including
+paid-confirmation audits and retired-key fences when verified. This does not exercise
+live failover, independent hardware or a return to the original site.
 
 Cash preparation accepts only the fixed RM15 basket, even in compatibility mode.
-The client rechecks preparation before showing a cash prompt. A release can still
-happen while a prompt is visible. Stop all tills before release. If interrupted,
-retain the original journal and quarantine uncertain cash for manager review.
-Older clients cannot interpret the new mobile handover marker. Do not downgrade
-or erase journals. Web permits one explicit retry in the live session. Missing
-custody evidence cannot authorize Paid or change.
+Unsupported legacy pending intents require manual reconciliation; their stored fingerprint
+alone does not establish the basket shape or settlement authority. A scoped intent GET
+is a reconciliation read, not approval to take cash or settle a legacy attempt.
+Before showing a cash prompt, persist the original checkout, key, body and verified
+preparation revision. Recheck that revision and record cash custody before settlement.
+A release can still happen while a prompt is visible. Stop all tills before release.
+A dismissed or interrupted handover stays held even after release; retain the journal
+and quarantine uncertain cash for manager review. Keep a durable protective hold
+through receipt inspections and contradictory evidence. A failed write, interrupted
+inspection or uncertain custody cannot authorize Paid, change or another collection.
+An uninterrupted verified comparison can discharge a temporary inspection hold; a
+later matching receipt cannot erase contradictory evidence.
+Older clients cannot interpret the new markers. Do not downgrade or erase journals.
+A live session may offer one explicit same-key retry only after a verified typed miss
+and matching prepared revision; a restarted till is lookup-only.
+
+These are synthetic acceptance rules, not a real-cash qualification. Require populated
+0008 upgrade and rollback checks in compatibility and strict modes, actual persistence
+fault and restart coverage for malformed or conflicting responses, and observed
+physical-device handover and signed-device acceptance. A host SQLite experiment does
+not establish mobile filesystem durability. Real TLS, deployment and production
+rollback remain separate gates.

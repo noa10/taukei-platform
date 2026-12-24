@@ -26,6 +26,7 @@ const UNSAVED_RECEIPT_NOT_FOUND_MESSAGE="A receipt is visible on this till, but 
 const RECONCILIATION_FOUND_MESSAGE="A payment record was found for this checkout, but this saved sale previously conflicted or was rejected. Its receipt cannot be applied automatically. Do not collect cash again; a manager must reconcile the original sale."
 const COLD_LOOKUP_MESSAGE="This saved checkout was loaded from browser storage. Its authenticated lookup found no payment record, so it cannot be retried from this reloaded till. Do not collect cash again until a manager reconciles the saved checkout."
 const STORAGE_TRANSITION_MESSAGE="The till could not save a safe payment state. Keep this screen open, do not collect cash again, and ask a manager to reconcile the saved checkout."
+const INTERRUPTED_INSPECTION_MESSAGE="Interrupted receipt inspection. Manager review required."
 
 
 export interface CashierControllerOptions {
@@ -234,6 +235,7 @@ export class CashierController {
     return Boolean(
       pending
       &&!pending.retryConsumed
+      &&!pending.inspectingReceipt
       &&pending.phase==="checking"
       &&pending.originalReply===null
       &&!pending.awaitingCash
@@ -281,6 +283,7 @@ export class CashierController {
       reply
       &&!held.pending.awaitingCash
       &&!held.pending.preCashConflict
+      &&!held.pending.inspectingReceipt
       &&brandName===held.pending.brandName
       &&matchesPendingSale(held.pending,receipt)
       &&receiptsEqual(reply,receipt),
@@ -366,7 +369,13 @@ export class CashierController {
       const loadedPending=this.state.pending
       if(loadedPending){
         const key=this.pendingKey(loadedPending)
-        this.lookupOnlyPending=samePendingKey(this.sessionPending,key)?null:key
+        // An inspection marker is durable evidence of an interrupted read.
+        // Do not persist here: storage notifications can load during another lock holder's work.
+        if(loadedPending.inspectingReceipt){
+          this.state={...this.state,pending:{...loadedPending,phase:"reconciliation"},
+            failure:{kind:"invalid-response",code:"RECONCILIATION_REQUIRED",message:INTERRUPTED_INSPECTION_MESSAGE}}
+          this.lookupOnlyPending=key
+        }else this.lookupOnlyPending=samePendingKey(this.sessionPending,key)?null:key
       }else{
         this.lookupOnlyPending=null
       }
@@ -381,8 +390,10 @@ export class CashierController {
         }
       }
       if(heldHere){
-        const diskPending=this.state.pending
-        const diskReceipt=this.state.receipt
+        // A loaded marker is normalized for display, not rewritten on disk.
+        // Preserve unwritten conflict evidence until the raw saved record resolves it.
+        const diskPending=inspected.state.pending
+        const diskReceipt=inspected.state.receipt
         const durableHold=Boolean(
           diskPending
           &&diskPending.phase==="reconciliation"
@@ -392,7 +403,7 @@ export class CashierController {
         const verifiedReceipt=Boolean(
           !diskPending
           &&diskReceipt
-          &&this.receiptResolvesHeldCheckout(diskReceipt,this.state.receiptBrandName,heldHere),
+          &&this.receiptResolvesHeldCheckout(diskReceipt,inspected.state.receiptBrandName,heldHere),
         )
         if(durableHold||verifiedReceipt){
           this.unwrittenReconciliation=null
@@ -953,9 +964,9 @@ export class CashierController {
     const statePending=this.state.pending
     if(!installationId||this.blocked||!this.verifiedSessionMatches(op,installationId,token)
       ||installationId!==pending.installationId||pending.target!==this.target
-      ||pending.phase!=="sending"||pending.originalReply!==null
+      ||pending.inspectingReceipt||pending.phase!=="sending"||pending.originalReply!==null
       ||!statePending||!samePendingIdentity(statePending,pending)
-      ||statePending.phase!=="sending"||statePending.originalReply!==null)return
+      ||statePending.inspectingReceipt||statePending.phase!=="sending"||statePending.originalReply!==null)return
     let currentPending=pending
     try {
       if(pending.retryConsumed){
@@ -964,8 +975,11 @@ export class CashierController {
       }else{
         const revision=await this.api.prepareIntent?.(token,pending.request,pending.idempotencyKey,installationId,op.signal)
         if(!this.verifiedSessionMatches(op,installationId,token))return
-        if(revision){
-          pending={...pending,revision}
+        const verifiedRevision=typeof revision==="string"&&revision.trim().length>0&&revision.length<=128?revision:null
+        if(pending.awaitingCash&&!verifiedRevision)
+          throw new CashierApiError({kind:"invalid-response",code:"INTENT_CONFLICT",message:"Checkout preparation revision unavailable. Do not collect cash."})
+        if(verifiedRevision){
+          pending={...pending,revision:verifiedRevision}
           currentPending=pending
           if(!this.commitPendingState(this.pendingStateForDisk(pending,null))){
             this.blockInMemory(STORAGE_TRANSITION_MESSAGE)
@@ -978,7 +992,7 @@ export class CashierController {
         if(await this.api.checkIntent?.(token,pending.request,pending.idempotencyKey,installationId,op.signal,pending.revision)!=="prepared")
           throw new CashierApiError({kind:"invalid-response",message:"Checkout no longer prepared. Do not collect cash."})
         if(!this.verifiedSessionMatches(op,installationId,token))return
-        if(!this.api.prepareIntent||!confirmCash)throw new Error("Missing preparation or prompt")
+        if(!this.api.prepareIntent||!pending.revision||!confirmCash)throw new Error("Missing preparation revision or prompt")
         if(!confirmCash(pending.request.payment.tenderedSen)){
           this.failRecoveryLocked(pending,new CashierApiError({kind:"invalid-response",
             code:"RECONCILIATION_REQUIRED",message:"Cash not confirmed. Ask a manager to verify the drawer."}))
@@ -1048,7 +1062,7 @@ export class CashierController {
 
   private finishWithReceiptLocked(pending:PendingSale,sale:SaleResponse):void {
     const held=this.unwrittenReconciliation
-    if(this.blocked||pending.awaitingCash||pending.preCashConflict||pending.phase==="reconciliation"||(pending.phase==="sending"&&pending.originalReply===null)
+    if(this.blocked||pending.inspectingReceipt||pending.awaitingCash||pending.preCashConflict||pending.phase==="reconciliation"||(pending.phase==="sending"&&pending.originalReply===null)
       ||Boolean(held&&held.installationId===pending.installationId&&samePendingIdentity(held.pending,pending))){
       this.emit()
       return
@@ -1368,7 +1382,7 @@ export class CashierController {
     const receipt=this.state.receipt
     const intent=this.state.pending
     const brand=this.state.receiptBrandName
-    if(!installationId||!receipt||!intent||!brand)return
+    if(!installationId||!receipt||!intent||intent.inspectingReceipt||!brand)return
     const op=this.beginOperation()
     this.busy=true
     this.emit()
@@ -1405,7 +1419,7 @@ export class CashierController {
         }
         if(diskPending.inspectingReceipt){
           this.failRecoveryLocked(diskPending,new CashierApiError({
-            kind:"invalid-response",code:"RECONCILIATION_REQUIRED",message:"Interrupted receipt inspection. Manager review required.",
+            kind:"invalid-response",code:"RECONCILIATION_REQUIRED",message:INTERRUPTED_INSPECTION_MESSAGE,
           }))
           return
         }

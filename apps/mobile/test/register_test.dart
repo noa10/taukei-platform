@@ -173,6 +173,71 @@ Future<Register> _readyRegister({
 }
 
 void main() {
+  for (final retry in [false, true]) {
+    for (final malformed in <Object>[
+      Failure.conflict, // MerchantApi's malformed-success classification.
+      sampleReceipt(tenderedSen: 3000, changeSen: 1500),
+    ]) {
+      test('POST conflict survives failed hold write and cold receipt: $retry/$malformed', () async {
+        final journal = FakeJournal();
+        final api = FakeApi(Installation.a);
+        final till = await _readyRegister(journal: journal, api: api);
+        if (retry) {
+          api.postResults.add(Failure.uncertain);
+          await till.collect();
+          api.lookupResults.add(Failure.missing);
+          await till.check();
+          expect(till.canResend, isTrue);
+        }
+        api.postResults.add(malformed);
+        api.onPost = (_) => journal.failNextReplace = true;
+        if (retry) {
+          await till.resend();
+        } else {
+          await till.collect();
+        }
+        expect(till.view, TillView.blocked);
+        expect(api.posts, hasLength(retry ? 2 : 1));
+        final persisted = RecordSlot.decode(journal.record!.encode());
+        expect(persisted.marker, CheckoutMarker.conflict);
+        expect(persisted.cashAcknowledged, isTrue);
+        till.dispose();
+
+        final coldJournal = FakeJournal(persisted);
+        final recovery = FakeApi(Installation.a)..lookupResults.add(sampleReceipt());
+        final cold = Register(recovery, coldJournal);
+        addTearDown(cold.dispose);
+        await cold.open();
+        await cold.signIn('test');
+        expect(cold.view, TillView.checking);
+        expect(cold.receipt, isNull);
+        expect(cold.canResend, isFalse);
+        await cold.acknowledgeChange();
+        await cold.nextSale();
+        await cold.resend();
+        expect(coldJournal.record!.encode(), persisted.encode());
+        expect(recovery.posts, isEmpty);
+      });
+    }
+  }
+
+  test('cold cash-confirmed lookup miss persists hold against actual journal state', () async {
+    final attempt = Attempt.begin(Installation.a).bind('original');
+    final journal = FakeJournal(RecordSlot(attempt, marker: CheckoutMarker.cashConfirmed));
+    final api = FakeApi(Installation.a)..lookupResults.add(Failure.missing);
+    final till = Register(api, journal);
+    addTearDown(till.dispose);
+    await till.open();
+    await till.signIn('test');
+    expect(till.view, TillView.checking);
+    expect(till.canResend, isFalse);
+    final saved = RecordSlot.decode(journal.record!.encode());
+    expect(saved.cashAcknowledged, isTrue);
+    expect(saved.reconcile, isTrue);
+    expect(saved.attempt.toJson(), attempt.toJson());
+    expect(api.posts, isEmpty);
+  });
+
   test('conflicting receipt survives failed write and matching cold read', () async {
     final journal = FakeJournal(RecordSlot(
       Attempt.begin(Installation.a).bind('original'),
@@ -575,8 +640,9 @@ void main() {
       expect(sent, isNotNull);
       expect(
         RecordSlot.decode(journal.record!.encode()).marker,
-        CheckoutMarker.cashConfirmed,
+        CheckoutMarker.conflict,
       );
+      expect(journal.record!.cashAcknowledged, isTrue);
       expect(journal.record!.receipt, isNull);
       expect(register.view, TillView.checking);
 
@@ -631,18 +697,19 @@ void main() {
         await Future.wait([first, second]);
 
         expect(api.posts, hasLength(1));
-        expect(journal.writes, 8);
+        expect(journal.writes, 7);
         expect(register.view, TillView.paid);
       },
     );
 
     test(
-      'save failure after a confirmed receipt remains recoverable',
+      'save failure after a valid receipt leaves an unclassified hold',
       () async {
-        final journal = FakeJournal()..failReplaceAt = 6;
+        final journal = FakeJournal();
         final api = FakeApi(Installation.a);
         final receipt = sampleReceipt();
         api.postResults.add(receipt);
+        api.onPost = (_) => journal.failNextReplace = true;
         final register = await _readyRegister(journal: journal, api: api);
 
         await register.collect();
@@ -653,7 +720,10 @@ void main() {
         expect(journal.record!.receipt, isNull);
         expect(journal.record!.attempt.checkoutId, api.posts.single.checkoutId);
 
-        // A fresh app instance restores that pending attempt and uses GET.
+        // No durable candidate exists. The same marker could mean that a
+        // conflict write failed; a later GET cannot safely clear it.
+        expect(journal.record!.marker, CheckoutMarker.conflict);
+        expect(journal.record!.cashAcknowledged, isTrue);
         final restartedJournal = FakeJournal(
           RecordSlot.decode(journal.record!.encode()),
         );
@@ -663,9 +733,11 @@ void main() {
         await reopened.open();
         await reopened.signIn('fresh-cashier-token');
 
-        expect(reopened.view, TillView.paid);
-        expect(reopened.receipt!.receiptId, receipt.receiptId);
-        expect(restartedJournal.record!.receipt!.receiptId, receipt.receiptId);
+        expect(reopened.view, TillView.checking);
+        expect(reopened.receipt, isNull);
+        expect(reopened.canResend, isFalse);
+        expect(restartedJournal.record!.marker, CheckoutMarker.conflict);
+        expect(restartedJournal.record!.cashAcknowledged, isTrue);
         expect(restartedApi.posts, isEmpty);
         expect(restartedApi.lookups, hasLength(1));
         expect(

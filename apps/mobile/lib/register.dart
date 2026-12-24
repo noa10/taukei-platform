@@ -304,14 +304,8 @@ class Register extends ChangeNotifier {
           throw Failure.conflict;
         }
         if (_disposed) return;
-        // Restore the confirmed attempt only after the recheck passes.
-        // A lost POST reply can then be recovered by GET after a restart.
-        if (inspecting) {
-          await journal.replace(disk, pending);
-          disk = pending;
-          _slot = pending;
-          if (_disposed) return;
-        }
+        // Keep the protective marker through the sale response. A restart
+        // before classifying that response must not discard possible conflict.
       }
       sale = post
           ? await api.post(pending.attempt)
@@ -321,10 +315,6 @@ class Register extends ChangeNotifier {
       if (!post && pending.receipt != null && pending.receipt != sale) {
         throw Failure.conflict;
       }
-      if (_disposed && !post && pending.marker != CheckoutMarker.awaitingCash) {
-        if (inspecting) await journal.replace(disk, pending);
-        return;
-      }
     } catch (error) {
       // Older awaitingCash journals also covered visible handover prompts.
       // Manager release cannot prove that no cash changed hands. Keep the
@@ -333,13 +323,20 @@ class Register extends ChangeNotifier {
         _note = 'Earlier handover may have started. Ask a manager to reconcile. Do not collect again.';
         return;
       }
-      if (inspecting && disk != pending && error != Failure.released && error != Failure.conflict && error is! FormatException) {
+      // Classified uncertainty, denied access or a typed miss supplies no
+      // contradictory receipt. A POST-side miss is not resend authority: only
+      // the later verified GET branch can grant that. Unexpected errors,
+      // malformed successes and release/conflict evidence keep the marker.
+      final recoverable = error == Failure.uncertain ||
+          error == Failure.access ||
+          error == Failure.missing;
+      if (inspecting && disk != pending && recoverable) {
         await journal.replace(disk, pending);
+        disk = pending;
         _slot = pending;
       }
-      if (error == Failure.released ||
-          error == Failure.conflict ||
-          error is FormatException) {
+      if (!recoverable) {
+        _resendAvailable = false;
         if (pending.marker != CheckoutMarker.conflict) {
           final hold = RecordSlot(
             pending.attempt,
@@ -381,7 +378,7 @@ class Register extends ChangeNotifier {
                 ? pending.marker
                 : null,
           );
-          await journal.replace(pending, hold);
+          await journal.replace(disk, hold);
           _slot = hold;
         }
         _note = 'Ask a manager to reconcile this payment. Only a receipt lookup is allowed.';
@@ -419,12 +416,15 @@ class Register extends ChangeNotifier {
         receipt: sale,
         cashRecorded: pending.cashAcknowledged,
       );
+      // The old owner must persist valid evidence even if its UI is gone.
+      // A new owner can then compare the receipt, rather than accepting a
+      // different reply as its first candidate.
       await journal.replace(disk, saved);
-      if (_disposed) return;
       _slot = saved;
+      if (_disposed) return;
     }
-    if (_disposed) return;
     if (post) {
+      if (_disposed) return;
       await _resolve(post: false);
       return;
     }
@@ -432,8 +432,8 @@ class Register extends ChangeNotifier {
       // Reject a stale readback if a different register changed the evidence.
       await journal.replace(disk, pending);
       _slot = pending;
-      if (_disposed) return;
     }
+    if (_disposed) return;
     _view = TillView.paid;
   }
 

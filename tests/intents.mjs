@@ -2,27 +2,32 @@
 import assert from "node:assert/strict"
 import {randomUUID} from "node:crypto"
 import {token} from "../scripts/token.mjs"
-export async function intentChecks(sites){
+export async function intentChecks(sites,signal){
+const reviews=new Map()
+const timeout=()=>signal?AbortSignal.any([signal,AbortSignal.timeout(12000)]):AbortSignal.timeout(12000)
 const cases=Array.from({length:12},()=>({checkoutId:randomUUID(),key:randomUUID()}))
 for(const site of [sites.a,sites.b]){
 const other=site===sites.a?sites.b:sites.a
 const cashier=site.token,manager=token(site.jwt,site.site,"staff-manager-a")
 const ledger=()=>site.query("SELECT "+["checkouts","orders","payments","receipts","payment_allocations","checkout_requests","outbox_events"].map(t=>"(SELECT count(*) FROM "+t+")").join(",")).split("|").map(Number)
 const base="/cash/intents"
+const numbers=()=>site.query("SELECT last_value,is_called FROM order_number_seq; SELECT last_value,is_called FROM receipt_number_seq")
 for(let i=0;i<12;i++){
   const before=ledger()
   const {checkoutId,key}=cases[i],path=base+"/"+checkoutId
   const sale={checkoutId,shiftId:"shift-synthetic-001",items:[{productId:"nasi-lemak-ayam",quantity:1,modifierIds:["extra-ayam"]}],payment:{method:"cash",tenderedSen:2000}}
   const call=async(route,auth,body,k=key)=>{
     const r=await fetch("http://127.0.0.1:"+site.apiPort+"/api/v1"+route,{method:body?"POST":"GET",
-      headers:{"Content-Type":"application/json",Authorization:"Bearer "+auth,...(k?{"Idempotency-Key":k}:{})},body:JSON.stringify(body)})
+      headers:{"Content-Type":"application/json",Authorization:"Bearer "+auth,...(k?{"Idempotency-Key":k}:{})},body:JSON.stringify(body),signal:timeout()})
     const data=await r.json()
     return [r.status,data]
   }
   const strict=process.argv.includes("--strict-cash")
   if(strict){
+    const beforeUnprepared=numbers()
     assert.equal((await call("/sales",cashier,sale))[0],409)
     assert.deepEqual(ledger(),before)
+    assert.equal(numbers(),beforeUnprepared)
   }
   if(i===0){
     assert.equal((await call(base,cashier,{...sale,items:[{...sale.items[0],quantity:2}],payment:{method:"cash",tenderedSen:3000}}))[0],409)
@@ -44,7 +49,6 @@ for(let i=0;i<12;i++){
   assert.equal((await release(cashier))[0],403)
   assert.equal((await release(manager,{...decision,revision:randomUUID()}))[0],409)
   assert.equal((await release(manager,{...decision,cashCollected:true}))[0],400)
-  const numbers=()=>site.query("SELECT last_value,is_called FROM order_number_seq; SELECT last_value,is_called FROM receipt_number_seq")
   const original=numbers()
   assert.equal((await call("/sales",cashier,sale,randomUUID()))[0],409)
   assert.equal((await call("/cash/reviews/"+checkoutId,cashier))[0],403)
@@ -80,7 +84,9 @@ for(let i=0;i<12;i++){
     site.query("SELECT api_retire_idempotency_key('"+retiredKey+"')")
     assert.equal((await call(retiredPath,cashier,undefined,retiredKey))[0],409)
     assert.equal((await call(retiredPath,manager,undefined,null))[0],200)
-    assert.equal((await call("/sales",cashier,retired,retiredKey))[0],409)
+    const [retiredStatus,retiredError]=await call("/sales",cashier,retired,retiredKey)
+    assert.equal(retiredStatus,409)
+    assert.equal(retiredError.code,"IDEMPOTENCY_KEY_RETIRED")
     assert.equal(numbers(),original)
   }
   const [a,b]=i===0?[await release(),await pay()]:i===1?[await pay(),await release()]:await Promise.all([release(),pay()])
@@ -91,11 +97,23 @@ for(let i=0;i<12;i++){
     assert.deepEqual(await call(review,manager),[200,{review:null}])
     assert.equal((await call("/cash/confirm",manager,{checkoutId,receiptId,reason}))[0],201)
     const record=(await call(review,manager))[1].review
+    assert.equal(record.checkoutId,checkoutId)
     assert.equal(record.receiptId,receiptId)
+    assert.equal(record.manager,"staff-manager-a")
+    assert.ok(typeof record.resolvedAt==="string" && Number.isFinite(Date.parse(record.resolvedAt)))
     assert.equal(record.reason,reason)
     assert.equal((await call("/cash/confirm",manager,{checkoutId,receiptId,reason:"Contradictory review"}))[0],409)
     assert.deepEqual((await call(review,manager))[1].review,record)
     assert.equal(record.installationId,site.site)
+    assert.equal((await call(review,cashier,undefined,null))[0],403)
+    const otherManager=token(other.jwt,other.site,"staff-manager-a")
+    assert.equal((await call(review,otherManager,undefined,null))[0],401)
+    const opposite=await fetch("http://127.0.0.1:"+other.apiPort+"/api/v1"+review,{
+      headers:{Authorization:"Bearer "+otherManager},signal:timeout()})
+    assert.equal(opposite.status,200)
+    assert.deepEqual(await opposite.json(),{review:reviews.get(other.site)??null})
+    if(reviews.has(other.site))assert.notEqual(record.receiptId,reviews.get(other.site).receiptId)
+    reviews.set(site.site,record)
   }
   const settledNumbers=numbers()
   const state=(await call(path,cashier))[1].state

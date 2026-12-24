@@ -1613,7 +1613,8 @@ describe("durable failure handling and payment form",()=>{
 class IntentFakeApi extends FakeApi {
   intentStatus:"prepared"|"released"|"unknown"="prepared"
   prepareResult:()=>Promise<void>=async()=>{}
-  async prepareIntent(){await this.prepareResult()}
+  preparedRevision:string|undefined="prepared-revision"
+  async prepareIntent(){await this.prepareResult();return this.preparedRevision}
   async checkIntent(){return this.intentStatus}
 }
 describe("pre-cash conflicting evidence is durable",()=>{
@@ -1846,4 +1847,84 @@ it("does not overwrite a newer receipt when a stale tab loses connectivity",asyn
   await till.recoverPending()
   expect(savedState(storage)?.receipt).toEqual(sale)
   expect(savedState(storage)?.pending).toBeNull()
+})
+
+it("does not resend when receipt inspection is interrupted by a delayed storage notification",async()=>{
+  const storage=memoryStorage(),api=new IntentFakeApi(),coordinator=new MemoryCoordinator()
+  api.createResult=async()=>{throw new CashierApiError({kind:"timeout",message:"No reply"})}
+  api.checkoutResult=async()=>null
+  const till=controllerFor(api,storage,coordinator)
+  await till.connect("staff-token")
+  await till.submitCash("20.00",()=>true)
+  await till.recoverPending()
+  expect(till.snapshot().canRetryCreation).toBe(true)
+  expect(savedState(storage)?.failure?.code).toBe("CHECKOUT_NOT_FOUND")
+  const lookup=deferred<SaleResponse|null>()
+  const before=api.lookupCalls.length
+  api.checkoutResult=async()=>lookup.promise
+  const checking=till.recoverPending()
+  await waitFor(()=>api.lookupCalls.length===before+1)
+  expect(savedState(storage)?.pending?.inspectingReceipt).toBe(true)
+  // A queued same-scope storage notification reloads the durable inspection
+  // while its original owning operation is still awaiting the receipt.
+  coordinator.notify()
+  lookup.resolve(sale)
+  await checking
+  const interrupted=till.snapshot()
+  await till.retrySavedSale()
+  await till.retrySaveReceipt()
+  await till.submitCash("20.00",()=>true)
+  expect(api.createCalls).toHaveLength(1)
+  expect(interrupted.state.pending?.phase).toBe("reconciliation")
+  expect(interrupted.state.receipt).toBeNull()
+  expect(interrupted.canRetryCreation).toBe(false)
+  expect(savedState(storage)?.pending?.inspectingReceipt).toBe(true)
+  const cold=controllerFor(api,storage)
+  await cold.init()
+  expect(cold.snapshot().state.pending?.phase).toBe("reconciliation")
+  expect(cold.snapshot().state.receipt).toBeNull()
+  expect(cold.snapshot().canRetryCreation).toBe(false)
+  expect(api.createCalls).toHaveLength(1)
+})
+
+it("requires a nonempty preparation revision before prompting for cash",async()=>{
+  const storage=memoryStorage(),api=new IntentFakeApi()
+  api.preparedRevision=undefined
+  const till=controllerFor(api,storage)
+  await till.connect("staff-token")
+  let prompts=0
+  await till.submitCash("20.00",()=>{prompts++;return true})
+  expect(prompts).toBe(0)
+  expect(api.createCalls).toHaveLength(0)
+  expect(savedState(storage)?.pending?.phase).toBe("reconciliation")
+  expect(savedState(storage)?.pending?.revision).toBeUndefined()
+})
+
+it("persists the preparation revision before the handover prompt",async()=>{
+  const storage=memoryStorage(),api=new IntentFakeApi()
+  const till=controllerFor(api,storage)
+  await till.connect("staff-token")
+  let prompts=0
+  await till.submitCash("20.00",()=>{
+    prompts++
+    expect(savedState(storage)?.pending?.revision).toBe(api.preparedRevision)
+    return false
+  })
+  expect(prompts).toBe(1)
+  expect(api.createCalls).toHaveLength(0)
+})
+
+it("does not prompt for cash if the preparation revision cannot be persisted",async()=>{
+  const storage=memoryStorage(),api=new IntentFakeApi()
+  const till=controllerFor(api,storage)
+  await till.connect("staff-token")
+  const save=storage.setItem
+  api.prepareResult=async()=>{storage.setItem=()=>{throw Error("out of space")}}
+  let prompts=0
+  await till.submitCash("20.00",()=>{prompts++;return true})
+  storage.setItem=save
+  expect(prompts).toBe(0)
+  expect(api.createCalls).toHaveLength(0)
+  expect(till.snapshot().blocked).toBe(true)
+  expect(savedState(storage)?.pending?.revision).toBeUndefined()
 })

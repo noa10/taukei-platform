@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { authChecks } from "./auth-checks.mjs";
 import { smoke } from "./smoke.mjs";
 import { token } from "./token.mjs";
+import { installPopulatedCashReview,checkPreReviewCases } from "../tests/cash-upgrade.mjs";
 
 const host = "127.0.0.1";
 const secret = () => randomBytes(32).toString("hex");
@@ -689,10 +690,13 @@ function startSite(site,port,apiPort) {
   query(`\\set site ${site}
     \\i db/migrations/0004_kitchen.sql
     \\i db/migrations/0005_cash.sql
-    \\i db/migrations/0006_intents.sql
-    \\i db/migrations/0008_cash_review.sql
-    \\i db/seeds/0004_kitchen.sql`);
+    \\i db/migrations/0006_intents.sql`);
   state.query = query;
+  if (command === "smoke" && process.argv.includes("--intents")) {
+    state.preReviewCases = installPopulatedCashReview(state);
+  } else query("\\i db/migrations/0008_cash_review.sql");
+  query(`\\set site ${site}
+    \\i db/seeds/0004_kitchen.sql`);
   if ((command === "restore" || restoreStrict) && site === "a") {
     const args = ["-h",host,"-p",String(port),"-U","postgres","-w"];
     const options = {env:{...env,PGPASSWORD:owner}};
@@ -756,18 +760,29 @@ try {
     const { kitchenChecks } = await import("../tests/kitchen/live.mjs");
     await kitchenChecks(sites);
   }
-  // Run legacy compatibility probes before the strict synthetic cutover.
+  // Run populated 0008 compatibility probes before the optional strict cutover.
+  if (command === "smoke" && process.argv.includes("--intents")) {
+    for (const site of Object.values(sites)) {
+      stop.signal.throwIfAborted();
+      await checkPreReviewCases(site,"compatibility",stop.signal);
+    }
+  }
   if (process.argv.includes("--strict-cash") && ["up","smoke"].includes(command)) {
     const { cutover } = await import("../tests/cash-upgrade.mjs");
     for (const site of Object.values(sites)) {
-      if (command === "smoke") await cutover(site);
+      stop.signal.throwIfAborted();
+      if (command === "smoke") await cutover(site,stop.signal);
       else site.query("\\i db/migrations/0007_strict_cash.sql");
+      if (command === "smoke" && process.argv.includes("--intents")) {
+        await checkPreReviewCases(site,"strict",stop.signal);
+      }
+      stop.signal.throwIfAborted();
     }
     console.log("Strict synthetic register enabled on A/B");
   }
   if (command === "smoke" && process.argv.includes("--intents")) {
     const { intentChecks } = await import("../tests/intents.mjs");
-    await intentChecks(sites);
+    await intentChecks(sites,stop.signal);
     if (restoreStrict) {
       // Fence the disposable source before dumping, without starting target writers.
       const source = sites.a;
@@ -778,7 +793,7 @@ try {
       assert.notEqual(source.query(identity),target.query(identity));
       target.query(source.dump());
       target.query(readFileSync("tests/restored-cash.sql","utf8"));
-      for (const table of ["cash_intents","no_cash_releases","checkouts","orders","payments","payment_allocations","receipts","checkout_requests","outbox_events"]) {
+      for (const table of ["cash_intents","no_cash_releases","cash_resolutions","retired_idempotency_keys","checkouts","orders","payments","payment_allocations","receipts","checkout_requests","outbox_events"]) {
         const sql = "SELECT count(*),md5(string_agg(row_to_json(t)::text,',' ORDER BY row_to_json(t)::text)) FROM "+table+" t";
         const expected = source.query(sql);
         assert.ok(Number(expected.split("|")[0])>0);
@@ -790,7 +805,7 @@ try {
       }
       assert.equal(target.query("SELECT count(*) FROM no_cash_releases r JOIN checkouts c ON c.id=r.checkout_id"),"0");
       assert.equal(target.query("SELECT has_table_privilege('taukei_app','payments','INSERT')"),"f");
-      console.log("Distinct cluster restore passed with nine matching tables and release isolation");
+      console.log("Distinct cluster restore passed with eleven matching tables, both sequences and release isolation");
     }
   }
   if (command !== "restore") console.log("Native A/B passed including job isolation, post-commit loss, SQL reconciliation and auth/role boundaries");
