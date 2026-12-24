@@ -26,6 +26,13 @@ again for the original receipt but cannot resend or collect a new payment.
 Wrong installation, corrupt or missing storage,
 conflicts and mismatched receipts fail closed.
 
+Within the app’s single UI isolate, only one register can resolve a checkout
+or show its paid receipt at a time. A competing register must reopen the
+journal and sign in again. An outstanding request keeps ownership through
+disposal until it finishes. The guard is in memory so a crash cannot leave a
+permanent lock. It cannot coordinate separate processes or devices, or tell
+whether a cashier already handed over change.
+
 ## Offline checks
 
 From `apps/mobile`:

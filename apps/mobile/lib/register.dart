@@ -21,6 +21,31 @@ class Register extends ChangeNotifier {
   final Journal journal;
   TillView _view = TillView.loading;
   RecordSlot? _slot;
+  // All register screens run in one UI isolate. SQLite CAS still guards
+  // durable writes. Never persist a UI lock that could survive a crash.
+  static final _active = <String>{};
+  String? _owned;
+
+  bool _claim() {
+    final id = _slot!.attempt.checkoutId;
+    if (_owned == id) return true; // POST followed by its own readback.
+    if (!_active.add(id)) {
+      api.signOut();
+      _view = TillView.blocked;
+      _note =
+          'This checkout is open in another register. Do not take cash '
+          'or give change again. Close the other register before retrying.';
+      return false;
+    }
+    _owned = id;
+    return true;
+  }
+
+  void _release() {
+    if (_owned != null) _active.remove(_owned);
+    _owned = null;
+  }
+
   bool _busy = false;
   bool _disposed = false;
   bool _missing = false;
@@ -61,6 +86,7 @@ class Register extends ChangeNotifier {
           'Could not verify the saved checkout. Do not take cash again. '
           'Retry storage or ask a manager to reconcile this till.';
     } finally {
+      if (_disposed || _view != TillView.paid) _release();
       _busy = false;
       if (!_disposed) notifyListeners();
     }
@@ -114,6 +140,7 @@ class Register extends ChangeNotifier {
 
   void signOut() {
     if (_busy || _view == TillView.blocked || _view == TillView.loading) return;
+    _release();
     api.signOut();
     _view = TillView.signIn;
     _note = null;
@@ -140,6 +167,7 @@ class Register extends ChangeNotifier {
   Future<void> collect() async {
     if (_view != TillView.handover || _slot == null) return;
     await _run(() async {
+      if (!_claim()) return;
       // Another till may have put this checkout on hold during handover.
       final claimed = RecordSlot(
         _slot!.attempt,
@@ -160,6 +188,7 @@ class Register extends ChangeNotifier {
   Future<void> resend() async {
     if (!canResend) return;
     await _run(() async {
+      if (!_claim()) return;
       // Claim the retry atomically. Other instances must now use GET only.
       final claimed = RecordSlot(_slot!.attempt, reconcile: true);
       await journal.replace(_slot, claimed);
@@ -171,6 +200,7 @@ class Register extends ChangeNotifier {
   }
 
   Future<void> _resolve({required bool post}) async {
+    if (!_claim()) return;
     _view = TillView.checking;
     _missing = false;
     if (!_disposed) notifyListeners();
@@ -269,6 +299,8 @@ class Register extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    // An in-flight write still owns the slot until _run finishes.
+    if (!_busy) _release();
     api.signOut();
     super.dispose();
   }
