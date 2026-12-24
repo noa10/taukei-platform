@@ -681,6 +681,7 @@ function startSite(site,port,apiPort) {
     SELECT admin_bind_installation('${site}', 'merchant-synthetic', 'outlet-synthetic', '${host}:${apiPort}');`);
   query(`\\set site ${site}
     \\i db/migrations/0004_kitchen.sql
+    \\i db/migrations/0005_cash.sql
     \\i db/seeds/0004_kitchen.sql`);
   state.query = query;
   if (command === "restore" && site === "a") {

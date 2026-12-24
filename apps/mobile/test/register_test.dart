@@ -89,6 +89,12 @@ class FakeJournal implements Journal {
 }
 
 class FakeApi implements RegisterApi {
+  bool shiftOpen = true;
+  @override
+  Future<void> verifyShift() async {
+    if (!shiftOpen) throw Failure.access;
+  }
+
   FakeApi(this.site);
 
   @override
@@ -157,6 +163,15 @@ Future<Register> _readyRegister({
 }
 
 void main() {
+  test('closed shift prevents handover and leaves no attempt', () async {
+    final journal = FakeJournal();
+    final api = FakeApi(Installation.a)..shiftOpen = false;
+    final till = await _readyRegister(journal: journal, api: api);
+    addTearDown(till.dispose);
+    expect(till.view, TillView.signIn);
+    expect(journal.record, isNull);
+    expect(api.posts, isEmpty);
+  });
   test(
     'cash claim invalidates a stale prepared hold before POST completes',
     () async {

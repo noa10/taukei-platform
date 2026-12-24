@@ -207,3 +207,18 @@ describe("cashier API",()=>{
     expect(calls[0].init.redirect).toBe("error")
   })
 })
+
+describe("cashier preflight",()=>{
+  const identity={staffId:"staff-cashier-a",merchantId:"merchant-synthetic",role:"cashier",
+    outletId:"outlet-synthetic",installationId:"a",shiftId:"shift-synthetic-001"}
+  for(const key of Object.keys(identity)){
+    it("rejects an unexpected "+key,async()=>{
+      const api=createCashierApi({baseUrl:"http://till.local",fetchImpl:async()=>jsonResponse({...identity,[key]:"other"})})
+      expect(await api.verifyCashier("token","a",identity.shiftId)).toBe(false)
+    })
+  }
+  it("does not treat a checkout miss as authorization",async()=>{
+    const api=createCashierApi({baseUrl:"http://till.local",fetchImpl:async()=>jsonResponse({code:"CHECKOUT_NOT_FOUND"},404)})
+    await expect(api.verifyCashier("token","a",identity.shiftId)).rejects.toThrow()
+  })
+})

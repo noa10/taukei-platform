@@ -29,9 +29,16 @@ conflicts and mismatched receipts fail closed.
 Within the app’s single UI isolate, only one register can resolve a checkout
 or show its paid receipt at a time. A competing register must reopen the
 journal and sign in again. An outstanding request keeps ownership through
-disposal until it finishes. The guard is in memory so a crash cannot leave a
-permanent lock. It cannot coordinate separate processes or devices, or tell
-whether a cashier already handed over change.
+disposal until it finishes. A nonblocking file lock also excludes other
+processes opening the same journal until close or process exit. Other devices
+have separate journals. Use one UI isolate per process.
+
+Preparing a sale checks the signed-in cashier’s open shift before showing cash
+instructions. After payment, record change only after verifying handover. The
+receipt and acknowledgement survive restart until New sale clears the slot.
+Missing acknowledgement is uncertain. Never give change twice. If the shift
+closes after preparation, the server still checks authority at sale creation.
+Manager confirmation does not override conflicting local evidence.
 
 ## Offline checks
 

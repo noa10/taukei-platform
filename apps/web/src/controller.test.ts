@@ -102,11 +102,11 @@ class FakeApi implements CashierApi {
     return this.createResult()
   }
 
+  async verifyCashier(token:string) {
+    this.probeCalls.push({token})
+    return (await this.probeResult())===null
+  }
   async getCheckout(token:string,checkoutId:string):Promise<SaleResponse|null> {
-    if(checkoutId.startsWith("auth-probe-")){
-      this.probeCalls.push({token})
-      return this.probeResult()
-    }
     this.lookupCalls.push({token,checkoutId})
     return this.checkoutResult()
   }

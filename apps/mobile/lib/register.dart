@@ -156,6 +156,15 @@ class Register extends ChangeNotifier {
   Future<void> prepare() async {
     if (_view != TillView.sale || _slot != null) return;
     await _run(() async {
+      try {
+        await api.verifyShift();
+      } catch (_) {
+        api.signOut();
+        _view = TillView.signIn;
+        _note = 'Cannot verify an open cashier shift. Do not take cash.';
+        return;
+      }
+      if (_disposed) return;
       final pending = RecordSlot(Attempt.begin(api.site));
       await journal.replace(null, pending);
       if (_disposed) return;
@@ -289,8 +298,19 @@ class Register extends ChangeNotifier {
     _view = TillView.paid;
   }
 
+  bool get changeGiven => _slot?.marker == CheckoutMarker.changeGiven;
+
+  Future<void> acknowledgeChange() async {
+    if (_view != TillView.paid || receipt == null || changeGiven) return;
+    await _run(() async {
+      final saved = RecordSlot(_slot!.attempt, receipt: receipt, marker: CheckoutMarker.changeGiven);
+      await journal.replace(_slot, saved);
+      _slot = saved;
+    });
+  }
+
   Future<void> nextSale() async {
-    if (_view != TillView.paid || receipt == null) return;
+    if (_view != TillView.paid || receipt == null || !changeGiven) return;
     await _run(() async {
       await journal.replace(_slot, null);
       _slot = null;

@@ -26,7 +26,7 @@ const UNSAVED_RECEIPT_NOT_FOUND_MESSAGE="A receipt is visible on this till, but 
 const RECONCILIATION_FOUND_MESSAGE="A payment record was found for this checkout, but this saved sale previously conflicted or was rejected. Its receipt cannot be applied automatically. Do not collect cash again; a manager must reconcile the original sale."
 const COLD_LOOKUP_MESSAGE="This saved checkout was loaded from browser storage. Its authenticated lookup found no payment record, so it cannot be retried from this reloaded till. Do not collect cash again until a manager reconciles the saved checkout."
 const STORAGE_TRANSITION_MESSAGE="The till could not save a safe payment state. Keep this screen open, do not collect cash again, and ask a manager to reconcile the saved checkout."
-const PROBE_PREFIX="auth-probe-"
+
 
 export interface CashierControllerOptions {
   storage:KeyValueStore
@@ -572,11 +572,10 @@ export class CashierController {
     this.tokenStatus="verifying"
     this.sessionError=null
     this.emit()
-    const probeId=`${PROBE_PREFIX}${globalThis.crypto?.randomUUID?.()??Date.now()}`
     try {
-      const probe=await this.api.getCheckout(token,probeId,op.signal)
+      const probe=await this.api.verifyCashier(token,installationId,this.state.pending||this.state.receipt?null:SHIFT_ID,op.signal)
       if(!this.isCurrent(op.id)||this.installationId!==installationId||this.token!==token)return false
-      if(probe!==null){
+      if(!probe){
         this.tokenStatus="unavailable"
         this.sessionError=`The staff session probe for installation ${installationId} returned unexpected data. No payment can be taken.`
         this.emit()
@@ -864,7 +863,7 @@ export class CashierController {
           return
         }
         const token=this.token
-        if(this.tokenStatus!=="verified"){
+        {
           const verified=await this.verifyTokenLocked(op)
           if(!verified){
             if(!this.isCurrent(op.id)||this.installationId!==installationId)return

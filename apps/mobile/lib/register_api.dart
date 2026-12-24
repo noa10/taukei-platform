@@ -42,6 +42,7 @@ class MerchantApi implements RegisterApi {
       }
       client.setBearerAuth('staffSession', bearer);
       _client = client;
+      _token = bearer;
     } on DioException catch (e) {
       throw _failure(e);
     } finally {
@@ -52,8 +53,32 @@ class MerchantApi implements RegisterApi {
     }
   }
 
+  String? _token;
+  @override
+  Future<void> verifyShift() async {
+    final client = _client;
+    if (client == null) throw Failure.access;
+    final response = await client.dio.get<Map<String, dynamic>>(
+      '/api/v1/cash/shift/$shiftId',
+      options: Options(headers: {'Authorization': 'Bearer $_token'}),
+    );
+    final data = response.data;
+    if (!identical(client, _client) ||
+        response.statusCode != 200 ||
+        data == null ||
+        data['role'] != 'cashier' ||
+        data['staffId'] != cashier ||
+        data['shiftId'] != shiftId ||
+        data['installationId'] != site.name ||
+        data['merchantId'] != merchant ||
+        data['outletId'] != outlet) {
+      throw Failure.access;
+    }
+  }
+
   @override
   void signOut() {
+    _token = null;
     _signingIn?.dio.close(force: true);
     _signingIn = null;
     _client?.dio.close(force: true);

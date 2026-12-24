@@ -10,10 +10,28 @@ class SqliteJournal implements Journal {
   SqliteJournal({this.filename = 'tauke-checkout.db'});
   final String filename;
   Database? _db;
+  RandomAccessFile? _lease;
+  // POSIX locks protect against other processes. A single UI isolate
+  // must also prevent a second local handle from releasing the lock.
+  static final _owners = <String>{};
 
   Future<Database> _open() async {
     if (_db case final open?) return open;
     final path = '${await getDatabasesPath()}/$filename';
+    if (_lease == null) {
+      if (!_owners.add(path)) throw StateError('Register already in use');
+      RandomAccessFile? file;
+      try {
+        await Directory(path).parent.create(recursive: true);
+        file = await File('$path.lock').open(mode: FileMode.append);
+        await file.lock(FileLock.exclusive);
+        _lease = file;
+      } catch (_) {
+        await file?.close();
+        _owners.remove(path);
+        rethrow;
+      }
+    }
     final initialized = File('$path.initialized');
     if (await initialized.exists() && !await File(path).exists()) {
       throw StateError('Checkout database is missing');
@@ -62,5 +80,11 @@ class SqliteJournal implements Journal {
   Future<void> close() async {
     await _db?.close();
     _db = null;
+    final lease = _lease;
+    if (lease != null) {
+      await lease.close();
+      _lease = null;
+      _owners.remove('${await getDatabasesPath()}/$filename');
+    }
   }
 }

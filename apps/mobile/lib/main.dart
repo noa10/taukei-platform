@@ -401,7 +401,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
             ),
           ]),
           gap,
-          primary('New sale', till.nextSale),
+          if (till.changeGiven) ...[
+            const Text('Change recorded. Do not give change again.'),
+            primary('New sale', till.nextSale),
+          ] else ...[
+            const Text('Verify change with the customer. If uncertain, stop and ask a manager.'),
+            primary('I already gave change', till.acknowledgeChange),
+          ],
         ];
       case TillView.blocked:
         return [

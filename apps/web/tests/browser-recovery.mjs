@@ -24,10 +24,10 @@ let postAttempts=0
 let lookupAttempts=0
 let probeAttempts=0
 page.on("request",request=>{
+  if(request.url().includes("/cash/shift/"))probeAttempts+=1
   if(request.method()==="POST"&&request.url().includes("/api/v1/sales"))postAttempts+=1
   if(request.method()==="GET"&&request.url().includes("/api/v1/checkouts/")){
-    if(request.url().includes("/auth-probe-"))probeAttempts+=1
-    else lookupAttempts+=1
+    lookupAttempts+=1
   }
 })
 

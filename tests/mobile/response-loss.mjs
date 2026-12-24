@@ -31,7 +31,7 @@ function handler(site, { apiPort, query }) {
   return async (request, response) => {
     const { method, url, headers } = request;
     const submit = method === "POST" && url === "/api/v1/sales";
-    const identity = method === "GET" && url === "/api/v1/auth/identity";
+    const identity = method === "GET" && ["/api/v1/auth/identity", "/api/v1/cash/shift/shift-synthetic-001"].includes(url);
     const lookup = method === "GET" && url.startsWith("/api/v1/checkouts/")
       && uuid.test(url.slice("/api/v1/checkouts/".length));
     if (!(submit || identity || lookup)) return response.writeHead(404).end();

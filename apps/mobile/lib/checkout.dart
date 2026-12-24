@@ -113,7 +113,7 @@ void validateReceipt(SaleResponseDto sale) {
   );
 }
 
-enum CheckoutMarker { cashConfirmed, conflict }
+enum CheckoutMarker { cashConfirmed, conflict, changeGiven }
 
 @immutable
 class RecordSlot {
@@ -158,6 +158,7 @@ class RecordSlot {
     );
     _check(
       record.encode() == encoded &&
+          (record.marker != CheckoutMarker.changeGiven || receipt != null) &&
           !(record.reconcile && receipt != null) &&
           (record.marker != CheckoutMarker.cashConfirmed ||
               (!record.reconcile && receipt == null)) &&
@@ -176,6 +177,7 @@ abstract interface class Journal {
 
 abstract interface class RegisterApi {
   Installation get site;
+  Future<void> verifyShift();
   Future<void> signIn(String bearer);
   void signOut();
   Future<SaleResponseDto> post(Attempt attempt);

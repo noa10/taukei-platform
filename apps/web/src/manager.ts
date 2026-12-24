@@ -54,6 +54,46 @@ function entries(list:HTMLElement, values:Record<string,string>){
   }
 }
 
+function offerConfirmation(checkoutId:string,receiptId:string){
+  const form=document.createElement("form")
+  const label=document.createElement("label")
+  label.textContent="After checking the drawer and customer handover, record how you verified payment. Omit personal details."
+  const reason=document.createElement("input")
+  reason.required=true
+  reason.minLength=8
+  reason.maxLength=240
+  reason.autocomplete="off"
+  label.append(reason)
+  const button=document.createElement("button")
+  button.textContent="Record paid confirmation"
+  form.append(label,button)
+  result.append(form)
+  form.onsubmit=async event=>{
+    event.preventDefault()
+    if(active||!bearer||!form.isConnected||reason.value.trim().length<8)return
+    const run=new AbortController()
+    active=run
+    const timeout=setTimeout(()=>run.abort(),12000)
+    busy(true)
+    try {
+      const response=await fetch("/api/v1/cash/confirm",{
+        method:"POST",credentials:"omit",redirect:"error",signal:run.signal,
+        headers:{Authorization:"Bearer "+bearer,"Content-Type":"application/json"},
+        body:JSON.stringify({checkoutId,receiptId,reason:reason.value.trim()}),
+      })
+      const data=await response.json()
+      if(response.status!==201||data.checkoutId!==checkoutId||data.receiptId!==receiptId
+        ||data.decision!=="confirmed_paid")throw Error()
+      if(active===run)form.replaceWith("Paid confirmation recorded. No money moved. The till still requires its own checks.")
+    } catch {
+      if(active===run)lock("Confirmation uncertain. Keep the hold and check the audit record.")
+    } finally {
+      clearTimeout(timeout)
+      if(active===run){active=undefined;busy(false)}
+    }
+  }
+}
+
 async function review(action:"refresh"|"export"|"lookup"){
   if(active||!bearer)return
   const date=day.value
@@ -113,6 +153,7 @@ async function review(action:"refresh"|"export"|"lookup"){
           "Business date":receipt.businessDate,"Sale":formatSen(receipt.totalSen),
           "Cash received":formatSen(receipt.tenderedSen),"Change":formatSen(receipt.changeSen)})
         result.append(list)
+        if(expected===receipt.receiptId)offerConfirmation(id,expected)
       }
     }
     if(file){

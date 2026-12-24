@@ -7,9 +7,15 @@ import 'package:flutter_driver/flutter_driver.dart';
 
 Future<void> main(List<String> args) async {
   if (args.length != 2 ||
-      !['submit', 'recover', 'receipt'].contains(args.last)) {
+      ![
+        'submit',
+        'recover',
+        'receipt',
+        'change',
+        'reboot',
+      ].contains(args.last)) {
     throw ArgumentError(
-      'Pass the local VM service URL and submit, recover or receipt.',
+      'Pass the local VM service URL and submit, recover, receipt, change or reboot.',
     );
   }
   final url = Uri.parse(args.first);
@@ -52,6 +58,15 @@ Future<void> main(List<String> args) async {
       await driver.waitFor(find.text('RM5.00'), timeout: timeout);
       await driver.waitFor(find.text('RM15.00'), timeout: timeout);
       await driver.waitFor(find.text('RM20.00'), timeout: timeout);
+      if (args.last == 'change') {
+        await tap(find.text('I already gave change'));
+      }
+      if (args.last == 'change' || args.last == 'reboot') {
+        await driver.waitFor(
+          find.text('Change recorded. Do not give change again.'),
+          timeout: timeout,
+        );
+      }
       final receipt = await driver.getText(
         find.byValueKey('receipt-id'),
         timeout: timeout,

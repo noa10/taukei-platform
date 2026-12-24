@@ -119,7 +119,13 @@ void main() {
       expect(api.lookups, isEmpty);
       expect(second.note, contains('another register'));
       if (release == 'sign out') first.signOut();
-      if (release == 'new sale') await first.nextSale();
+      if (release == 'new sale') {
+        await first.nextSale();
+        expect(first.view, TillView.paid);
+        await first.acknowledgeChange();
+        expect(RecordSlot.decode(journal.record!.encode()).marker, CheckoutMarker.changeGiven);
+        await first.nextSale();
+      }
       if (release == 'dispose') first.dispose();
       await second.open();
       await second.signIn('b');

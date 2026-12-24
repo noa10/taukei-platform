@@ -1,3 +1,4 @@
+import { CashController } from "./cash.controller";
 import { Module } from "@nestjs/common";
 import { APP_GUARD } from "@nestjs/core";
 import { AuthController } from "./auth.controller";
@@ -13,7 +14,7 @@ import { SalesController } from "./sales.controller";
 import { SalesService } from "./sales.service";
 
 @Module({
-  controllers: [HealthController, KitchenController, AuthController, SalesController, ReportsController],
+  controllers: [CashController, HealthController, KitchenController, AuthController, SalesController, ReportsController],
   providers: [
     { provide: APP_CONFIG, useFactory: loadConfig },
     { provide: APP_GUARD, useClass: AuthGuard },

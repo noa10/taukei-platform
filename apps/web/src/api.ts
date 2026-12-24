@@ -29,6 +29,7 @@ export class CashierApiError extends Error {
 export interface CashierApi {
   readonly target:string
   createSale(staffToken:string,request:CreateSaleRequest,idempotencyKey:string,signal?:AbortSignal):Promise<SaleResponse>
+  verifyCashier(token:string,installation:string,shift:string|null,signal?:AbortSignal):Promise<boolean>
   getCheckout(staffToken:string,checkoutId:string,signal?:AbortSignal):Promise<SaleResponse|null>
   health(signal?:AbortSignal):Promise<HealthInfo>
 }
@@ -136,6 +137,18 @@ export function createCashierApi(options:ApiClientOptions={}):CashierApi {
       },staffToken,signal,async response=>{
         if(response.status===201)return readSale(response)
         throw new CashierApiError(await readFailure(response))
+      })
+    },
+
+    async verifyCashier(token,installation,shift,signal) {
+      const path=shift ? `/api/v1/cash/shift/${encodeURIComponent(shift)}` : "/api/v1/auth/identity"
+      return request(path,{method:"GET",cache:"no-store"},token,signal,async response=>{
+        if(response.status!==200)throw new CashierApiError(await readFailure(response))
+        const identity:unknown=await response.json()
+        return isRecord(identity)&&identity.installationId===installation
+          &&identity.role==="cashier"&&identity.staffId==="staff-cashier-a"
+          &&identity.merchantId==="merchant-synthetic"&&identity.outletId==="outlet-synthetic"
+          &&(shift===null||identity.shiftId===shift)
       })
     },
 

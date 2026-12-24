@@ -15,3 +15,4 @@ SELECT admin_bind_installation(:'site', 'merchant-synthetic', 'outlet-synthetic'
 \i /fixtures/migrations/0004_kitchen.sql
 \i /fixtures/seeds/0004_kitchen.sql
 COMMIT;
+\i /fixtures/migrations/0005_cash.sql
