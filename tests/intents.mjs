@@ -84,9 +84,28 @@ for(let i=0;i<12;i++){
     site.query("SELECT api_retire_idempotency_key('"+retiredKey+"')")
     assert.equal((await call(retiredPath,cashier,undefined,retiredKey))[0],409)
     assert.equal((await call(retiredPath,manager,undefined,null))[0],200)
-    const [retiredStatus,retiredError]=await call("/sales",cashier,retired,retiredKey)
-    assert.equal(retiredStatus,409)
-    assert.equal(retiredError.code,"IDEMPOTENCY_KEY_RETIRED")
+    for(const tenderedSen of [2000,2100]){
+      const [retiredStatus,retiredError]=await call("/sales",cashier,{...retired,payment:{method:"cash",tenderedSen}},retiredKey)
+      assert.equal(retiredStatus,409)
+      assert.equal(retiredError.code,"IDEMPOTENCY_KEY_RETIRED")
+      assert.equal(numbers(),original)
+    }
+    // Existing unpaid bound checkout from an owner-controlled legacy caller.
+    // The nested exception block rolls the disposable pending row back too.
+    site.query(`DO $$ DECLARE i cash_intents%ROWTYPE; inserted boolean := false; BEGIN
+      SELECT * INTO STRICT i FROM cash_intents WHERE checkout_id='${checkoutId}';
+      BEGIN
+        INSERT INTO checkouts(id,staff_id,shift_id,status,business_date,created_at)
+          VALUES(i.checkout_id,i.cashier,i.shift_id,'pending',taukei_business_date(now()),now());
+        inserted := true;
+        PERFORM api_create_sale(i.checkout_id,i.shift_id,i.cashier,i.request_key,i.fingerprint,
+          '[{"productId":"nasi-lemak-ayam","quantity":1,"modifierIds":[]}]'::jsonb,'cash',i.tendered_sen,now());
+        RAISE EXCEPTION 'unexpected legacy sale';
+      EXCEPTION WHEN SQLSTATE 'P0001' THEN
+        IF NOT inserted OR SQLERRM <> 'IDEMPOTENCY_CONFLICT' THEN RAISE; END IF;
+      END;
+    END $$;`)
+    assert.deepEqual(ledger(),before)
     assert.equal(numbers(),original)
   }
   const [a,b]=i===0?[await release(),await pay()]:i===1?[await pay(),await release()]:await Promise.all([release(),pay()])

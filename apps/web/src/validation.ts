@@ -89,6 +89,7 @@ export function matchesPendingSale(pending:PendingSale,sale:SaleResponse):boolea
   return pending.request.items.every((item,index)=>{
     const line=sale.lines[index]
     if(!line||line.productId!==item.productId||line.quantity!==item.quantity)return false
+    if(line.unitPriceSen!==SLICE_TOTAL_SEN||line.modifiers.some(m=>m.priceSen!==300))return false
     const expected=[...(item.modifierIds??[])].sort()
     const actual=line.modifiers.map(modifier=>modifier.id).sort()
     return expected.length===actual.length&&expected.every((id,modifierIndex)=>id===actual[modifierIndex])

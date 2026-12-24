@@ -885,7 +885,7 @@ describe("durable failure handling and payment form",()=>{
     expect(controller.snapshot().state.receipt).toBeNull()
   })
 
-  it("keeps a hold without saved reply evidence across an unrelated receipt",async()=>{
+  it("keeps a hold with GET evidence across an unrelated receipt",async()=>{
     const api=new FakeApi()
     const storage=memoryStorage()
     const coordinator=new MemoryCoordinator()
@@ -913,7 +913,7 @@ describe("durable failure handling and payment form",()=>{
     const controller=controllerFor(api,selectiveStorage,coordinator)
     await controller.init()
     expect(controller.snapshot().receiptUnsaved).toBe(true)
-    expect(controller.snapshot().state.pending?.originalReply).toBeNull()
+    expect(controller.snapshot().state.pending?.originalReply).toEqual(sale)
 
     api.checkoutResult=async()=>null
     await controller.recoverPending()
@@ -921,7 +921,7 @@ describe("durable failure handling and payment form",()=>{
     expect(snapshot.blocked).toBe(true)
     expect(snapshot.state.receipt).toEqual(sale)
     expect(snapshot.state.pending?.phase).toBe("reconciliation")
-    expect(snapshot.state.pending?.originalReply).toBeNull()
+    expect(snapshot.state.pending?.originalReply).toEqual(sale)
     expect(snapshot.receiptUnsaved).toBe(true)
 
     const unrelated={...sale,receiptId:"receipt-other",saleId:"sale-other",orderId:"order-other",orderNumber:"42"}
@@ -969,7 +969,7 @@ describe("durable failure handling and payment form",()=>{
     await controller.init()
     expect(controller.snapshot().state.receipt).toEqual(sale)
     expect(controller.snapshot().receiptUnsaved).toBe(true)
-    expect(controller.snapshot().state.pending?.originalReply).toBeNull()
+    expect(controller.snapshot().state.pending?.originalReply).toEqual(sale)
 
     api.checkoutResult=async()=>null
     await controller.recoverPending()
@@ -1299,7 +1299,7 @@ describe("durable failure handling and payment form",()=>{
     expect(savedState(storage)?.receipt).toBeNull()
   })
 
-  it("holds a visible unsaved receipt when its lookup is missing, even with no saved reply",async()=>{
+  it("holds a visible unsaved receipt when its lookup is missing, even without a POST reply",async()=>{
     const api=new FakeApi()
     const storage=memoryStorage()
     let failReceiptWrite=true
@@ -1326,7 +1326,7 @@ describe("durable failure handling and payment form",()=>{
     await controller.init()
     let snapshot=controller.snapshot()
     expect(snapshot.state.receipt).toEqual(sale)
-    expect(snapshot.state.pending?.originalReply).toBeNull()
+    expect(snapshot.state.pending?.originalReply).toEqual(sale)
     expect(snapshot.receiptUnsaved).toBe(true)
     expect(snapshot.state.failure?.kind).toBe("storage")
 
@@ -1335,7 +1335,7 @@ describe("durable failure handling and payment form",()=>{
     snapshot=controller.snapshot()
     expect(snapshot.state.receipt).toEqual(sale)
     expect(snapshot.state.pending?.phase).toBe("reconciliation")
-    expect(snapshot.state.pending?.originalReply).toBeNull()
+    expect(snapshot.state.pending?.originalReply).toEqual(sale)
     expect(snapshot.state.failure?.code).toBe("RECONCILIATION_REQUIRED")
     expect(snapshot.receiptUnsaved).toBe(true)
     expect(snapshot.canRetryCreation).toBe(false)
@@ -1927,4 +1927,63 @@ it("does not prompt for cash if the preparation revision cannot be persisted",as
   expect(api.createCalls).toHaveLength(0)
   expect(till.snapshot().blocked).toBe(true)
   expect(savedState(storage)?.pending?.revision).toBeUndefined()
+})
+
+describe("GET-only receipt evidence",()=>{
+  it.each(["failed save","failed save and witness","changed price"] as const)("holds a %s across restart",async mode=>{
+    const storage=memoryStorage(),api=new IntentFakeApi()
+    saveCashierState(storage,{version:3,target:TARGET,installationId:SCOPE,pending:pendingA(),receipt:null,receiptBrandName:null,failure:null})
+    saveStaffToken(storage,TARGET,SCOPE,"staff-token")
+    const save=storage.setItem
+    storage.setItem=(key,value)=>{
+      if(key.startsWith(STATE_KEY_PREFIX)){
+        const state=JSON.parse(value) as CashierState
+        if(state.receipt||(mode==="failed save and witness"&&state.pending?.originalReply))throw Error("quota")
+      }
+      save(key,value)
+    }
+    api.checkoutResult=async()=>mode==="changed price"?{
+      ...sale,lines:sale.lines.map(line=>({...line,modifiers:line.modifiers.map(modifier=>({...modifier,priceSen:250}))}))
+    }:sale
+    const first=controllerFor(api,storage)
+    await first.init()
+    storage.setItem=save
+    if(mode==="changed price"){
+      expect(first.snapshot().state.receipt).toBeNull()
+      expect(savedState(storage)?.pending?.phase).toBe("reconciliation")
+    }else{
+      expect(first.snapshot().receiptUnsaved).toBe(true)
+      expect(first.snapshot().state.pending?.originalReply).toEqual(sale)
+      if(mode==="failed save")expect(savedState(storage)?.pending?.originalReply).toEqual(sale)
+      else{
+        expect(savedState(storage)?.pending?.originalReply).toBeNull()
+        expect(savedState(storage)?.pending?.inspectingReceipt).toBe(true)
+      }
+    }
+    api.checkoutResult=async()=>({...sale,receiptId:"receipt-other"})
+    const cold=controllerFor(api,storage)
+    await cold.init()
+    expect(cold.snapshot().state.receipt).toBeNull()
+    expect(cold.snapshot().state.pending?.phase).toBe("reconciliation")
+    expect(cold.snapshot().canRetryCreation).toBe(false)
+    await cold.retrySavedSale()
+    await cold.retrySaveReceipt()
+    await cold.submitCash("20.00",()=>true)
+    expect(api.createCalls).toHaveLength(0)
+    expect(api.lookupCalls).toHaveLength(2)
+    expect(savedState(storage)?.receipt).toBeNull()
+  })
+
+  it("holds a sale reply with a changed modifier price even when the total is RM15",async()=>{
+    const api=new FakeApi()
+    api.createResult=async()=>({...sale,lines:sale.lines.map(line=>({...line,modifiers:line.modifiers.map(modifier=>({...modifier,priceSen:250}))}))})
+    const till=controllerFor(api)
+    await till.connect("staff-token")
+    await till.submitCash("20.00")
+    expect(till.snapshot().state.receipt).toBeNull()
+    expect(till.snapshot().state.pending?.phase).toBe("reconciliation")
+    expect(till.snapshot().canRetryCreation).toBe(false)
+    expect(api.lookupCalls).toHaveLength(0)
+    expect(api.createCalls).toHaveLength(1)
+  })
 })

@@ -1078,11 +1078,12 @@ export class CashierController {
       this.sessionPending=null
       this.lookupOnlyPending=null
     }else{
-      // The comparison succeeded. Release only this inspection under the
-      // same lock. If storage is still unavailable the durable guard wins.
-      this.persist(this.pendingStateForDisk(pending,null))
+      // Preserve GET-only evidence as well. If both writes fail the
+      // durable inspection guard still wins on restart.
+      const witnessed={...pending,originalReply:pending.originalReply??sale}
+      this.persist(this.pendingStateForDisk(witnessed,null))
       this.state={
-        ...receiptState,pending,
+        ...receiptState,pending:witnessed,
         failure:{kind:"storage",message:STORAGE_RECEIPT_MESSAGE},
       }
     }
