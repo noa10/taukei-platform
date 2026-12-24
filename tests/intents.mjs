@@ -80,7 +80,25 @@ for(let i=0;i<12;i++){
     site.query("SELECT api_retire_idempotency_key('"+retiredKey+"')")
     assert.equal((await call(retiredPath,cashier,undefined,retiredKey))[0],409)
     assert.equal((await call(retiredPath,manager,undefined,null))[0],200)
-    assert.equal((await call("/sales",cashier,retired,retiredKey))[0],409)
+    for(const tenderedSen of [2000,2100]){
+      const [status,error]=await call("/sales",cashier,{...retired,payment:{method:"cash",tenderedSen}},retiredKey)
+      assert.equal(status,409)
+      assert.equal(error.code,"IDEMPOTENCY_KEY_RETIRED")
+    }
+    // Simulate the owner-side legacy caller with the stored fingerprint.
+    site.query(`DO $$ DECLARE i cash_intents%ROWTYPE; BEGIN
+      SELECT * INTO STRICT i FROM cash_intents WHERE checkout_id='${checkoutId}';
+      INSERT INTO checkouts(id,staff_id,shift_id,status,business_date,created_at)
+        VALUES(i.checkout_id,i.cashier,i.shift_id,'pending',taukei_business_date(now()),now());
+      BEGIN
+        PERFORM api_create_sale(i.checkout_id,i.shift_id,i.cashier,i.request_key,i.fingerprint,
+          '[{"productId":"nasi-lemak-ayam","quantity":1,"modifierIds":[]}]'::jsonb,'cash',i.tendered_sen,now());
+        RAISE EXCEPTION 'unexpected legacy sale';
+      EXCEPTION WHEN SQLSTATE 'P0001' THEN
+        IF SQLERRM <> 'IDEMPOTENCY_CONFLICT' THEN RAISE; END IF;
+        DELETE FROM checkouts WHERE id=i.checkout_id;
+      END;
+    END $$;`)
     assert.equal(numbers(),original)
   }
   const [a,b]=i===0?[await release(),await pay()]:i===1?[await pay(),await release()]:await Promise.all([release(),pay()])

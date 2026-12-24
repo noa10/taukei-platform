@@ -108,7 +108,7 @@ export function createCashierApi(options:ApiClientOptions={}):CashierApi {
       return result
     } catch(error) {
       if(externalSignal?.aborted)throw new CashierRequestCancelled()
-      if(path.startsWith("/api/v1/checkouts/")&&error instanceof CashierApiError&&error.failure.kind==="invalid-response")throw error
+      if(error instanceof CashierApiError&&error.failure.kind==="invalid-response")throw error
       if(timedOut)throw new CashierApiError({kind:"timeout",message:TIMEOUT_MESSAGE})
       if(error instanceof CashierApiError||error instanceof CashierRequestCancelled)throw error
       throw new CashierApiError({kind:"network",message:NETWORK_MESSAGE})
@@ -171,6 +171,7 @@ export function createCashierApi(options:ApiClientOptions={}):CashierApi {
         body:JSON.stringify(requestBody),
       },staffToken,signal,async response=>{
         if(response.status===201)return readSale(response)
+        if(response.ok)throw new CashierApiError({kind:"invalid-response",message:"Unexpected sale status. Ask a manager to reconcile."})
         throw new CashierApiError(await readFailure(response))
       })
     },

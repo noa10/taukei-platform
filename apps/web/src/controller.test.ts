@@ -885,7 +885,7 @@ describe("durable failure handling and payment form",()=>{
     expect(controller.snapshot().state.receipt).toBeNull()
   })
 
-  it("keeps a hold without saved reply evidence across an unrelated receipt",async()=>{
+  it("keeps a hold with GET evidence across an unrelated receipt",async()=>{
     const api=new FakeApi()
     const storage=memoryStorage()
     const coordinator=new MemoryCoordinator()
@@ -913,7 +913,7 @@ describe("durable failure handling and payment form",()=>{
     const controller=controllerFor(api,selectiveStorage,coordinator)
     await controller.init()
     expect(controller.snapshot().receiptUnsaved).toBe(true)
-    expect(controller.snapshot().state.pending?.originalReply).toBeNull()
+    expect(controller.snapshot().state.pending?.originalReply).toEqual(sale)
 
     api.checkoutResult=async()=>null
     await controller.recoverPending()
@@ -921,7 +921,7 @@ describe("durable failure handling and payment form",()=>{
     expect(snapshot.blocked).toBe(true)
     expect(snapshot.state.receipt).toEqual(sale)
     expect(snapshot.state.pending?.phase).toBe("reconciliation")
-    expect(snapshot.state.pending?.originalReply).toBeNull()
+    expect(snapshot.state.pending?.originalReply).toEqual(sale)
     expect(snapshot.receiptUnsaved).toBe(true)
 
     const unrelated={...sale,receiptId:"receipt-other",saleId:"sale-other",orderId:"order-other",orderNumber:"42"}
@@ -969,7 +969,7 @@ describe("durable failure handling and payment form",()=>{
     await controller.init()
     expect(controller.snapshot().state.receipt).toEqual(sale)
     expect(controller.snapshot().receiptUnsaved).toBe(true)
-    expect(controller.snapshot().state.pending?.originalReply).toBeNull()
+    expect(controller.snapshot().state.pending?.originalReply).toEqual(sale)
 
     api.checkoutResult=async()=>null
     await controller.recoverPending()
@@ -1299,7 +1299,7 @@ describe("durable failure handling and payment form",()=>{
     expect(savedState(storage)?.receipt).toBeNull()
   })
 
-  it("holds a visible unsaved receipt when its lookup is missing, even with no saved reply",async()=>{
+  it("holds a visible unsaved receipt when its lookup is missing, even without a POST reply",async()=>{
     const api=new FakeApi()
     const storage=memoryStorage()
     let failReceiptWrite=true
@@ -1326,7 +1326,7 @@ describe("durable failure handling and payment form",()=>{
     await controller.init()
     let snapshot=controller.snapshot()
     expect(snapshot.state.receipt).toEqual(sale)
-    expect(snapshot.state.pending?.originalReply).toBeNull()
+    expect(snapshot.state.pending?.originalReply).toEqual(sale)
     expect(snapshot.receiptUnsaved).toBe(true)
     expect(snapshot.state.failure?.kind).toBe("storage")
 
@@ -1335,7 +1335,7 @@ describe("durable failure handling and payment form",()=>{
     snapshot=controller.snapshot()
     expect(snapshot.state.receipt).toEqual(sale)
     expect(snapshot.state.pending?.phase).toBe("reconciliation")
-    expect(snapshot.state.pending?.originalReply).toBeNull()
+    expect(snapshot.state.pending?.originalReply).toEqual(sale)
     expect(snapshot.state.failure?.code).toBe("RECONCILIATION_REQUIRED")
     expect(snapshot.receiptUnsaved).toBe(true)
     expect(snapshot.canRetryCreation).toBe(false)
@@ -1846,4 +1846,31 @@ it("does not overwrite a newer receipt when a stale tab loses connectivity",asyn
   await till.recoverPending()
   expect(savedState(storage)?.receipt).toEqual(sale)
   expect(savedState(storage)?.pending).toBeNull()
+})
+
+describe("GET-only receipt evidence",()=>{
+  it.each(["failed save","changed price"])("holds a %s across restart",async mode=>{
+    const storage=memoryStorage()
+    const api=new IntentFakeApi()
+    saveCashierState(storage,{version:3,target:TARGET,installationId:SCOPE,pending:pendingA(),receipt:null,receiptBrandName:null,failure:null})
+    saveStaffToken(storage,TARGET,SCOPE,"staff-token")
+    const save=storage.setItem
+    storage.setItem=(k,v)=>{
+      if(k.startsWith(STATE_KEY_PREFIX)&&JSON.parse(v).receipt)throw Error("quota")
+      save(k,v)
+    }
+    api.checkoutResult=async()=>mode==="failed save"?sale:{
+      ...sale,lines:sale.lines.map(l=>({...l,modifiers:l.modifiers.map(m=>({...m,priceSen:250}))}))
+    }
+    await controllerFor(api,storage).init()
+    storage.setItem=save
+    if(mode==="failed save")expect(savedState(storage)?.pending?.originalReply).toEqual(sale)
+    else expect(savedState(storage)?.pending?.phase).toBe("reconciliation")
+    api.checkoutResult=async()=>({...sale,receiptId:"receipt-other"})
+    const cold=controllerFor(api,storage)
+    await cold.init()
+    expect(cold.snapshot().state.receipt).toBeNull()
+    expect(cold.snapshot().canRetryCreation).toBe(false)
+    expect(api.createCalls).toHaveLength(0)
+  })
 })

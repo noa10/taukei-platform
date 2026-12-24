@@ -152,7 +152,7 @@ describe("cashier API",()=>{
     const api=createCashierApi({baseUrl:"http://till.local",fetchImpl,timeoutMs:30})
     const startedAt=Date.now()
     await expect(api.createSale("staff-token",request,"idempotency-key-0001")).rejects.toMatchObject({
-      failure:{kind:"timeout"},
+      failure:{kind:"invalid-response"},
     })
     expect(headersArrived).toBe(true)
     expect(Date.now()-startedAt).toBeGreaterThanOrEqual(20)
@@ -232,6 +232,10 @@ describe("cashier preflight",()=>{
 })
 
 describe("cash intent evidence",()=>{
+  it.each([200,202,204,206])("holds unexpected successful sale status %s",async status=>{
+    const api=createCashierApi({baseUrl:"http://till.local",fetchImpl:async()=>new Response(null,{status})})
+    await expect(api.createSale("token",request,"idempotency-key-0001")).rejects.toMatchObject({failure:{kind:"invalid-response"}})
+  })
   it.each([201,202,204,206])("holds unexpected successful lookup status %s",async status=>{
     const api=createCashierApi({baseUrl:"http://till.local",fetchImpl:async()=>new Response(null,{status})})
     await expect(api.getCheckout("token","checkout-1")).rejects.toMatchObject({failure:{kind:"invalid-response"}})

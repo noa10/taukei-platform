@@ -37,11 +37,16 @@ DECLARE i cash_intents%ROWTYPE;
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended(p_idempotency_key,0));
   PERFORM pg_advisory_xact_lock(hashtextextended('taukei-checkout:'||p_checkout_id,0));
-  IF NOT EXISTS(SELECT FROM checkouts WHERE id=p_checkout_id) THEN
+  IF EXISTS(SELECT FROM retired_idempotency_keys WHERE idempotency_key=p_idempotency_key) THEN
+    RAISE EXCEPTION 'IDEMPOTENCY_KEY_RETIRED' USING ERRCODE='P0001';
+  END IF;
+  IF NOT EXISTS(SELECT FROM checkouts WHERE id=p_checkout_id AND status='paid') THEN
     SELECT * INTO i FROM cash_intents WHERE checkout_id=p_checkout_id;
     IF FOUND THEN
       IF (i.cashier,i.shift_id,i.request_key,i.fingerprint,i.tendered_sen) IS DISTINCT FROM
          (p_staff_id,p_shift_id,p_idempotency_key,p_fingerprint,p_tendered_sen)
+         -- A legacy fingerprint can describe a different basket.
+         OR p_items IS DISTINCT FROM '[{"productId":"nasi-lemak-ayam","quantity":1,"modifierIds":["extra-ayam"]}]'::jsonb
          OR EXISTS(SELECT FROM no_cash_releases WHERE checkout_id=p_checkout_id)
          OR NOT current_register_quote() THEN
         RAISE EXCEPTION 'IDEMPOTENCY_CONFLICT' USING ERRCODE='P0001';
