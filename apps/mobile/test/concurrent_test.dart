@@ -6,7 +6,57 @@ import 'package:tauke_merchant/register.dart';
 
 import 'register_test.dart' show FakeApi, FakeJournal, sampleReceipt;
 
+class PausedJournal extends FakeJournal {
+  PausedJournal(super.record);
+  final committed = Completer<void>();
+  final resume = Completer<void>();
+
+  @override
+  Future<void> replace(RecordSlot? previous, RecordSlot? next) async {
+    await super.replace(previous, next);
+    if (!committed.isCompleted) {
+      committed.complete();
+      await resume.future;
+    }
+  }
+}
+
 void main() {
+  for (final saved in [true, false]) {
+    test(
+      'receipt write before UI resumes is exclusive (saved=$saved)',
+      () async {
+        final journal = PausedJournal(
+          RecordSlot(
+            Attempt.begin(Installation.a),
+            receipt: saved ? sampleReceipt() : null,
+          ),
+        );
+        final first = Register(
+          FakeApi(Installation.a)..lookupResults.add(sampleReceipt()),
+          journal,
+        );
+        final api = FakeApi(Installation.a)..lookupResults.add(sampleReceipt());
+        final second = Register(api, journal);
+        addTearDown(first.dispose);
+        addTearDown(second.dispose);
+        await first.open();
+        final pending = first.signIn('a');
+        await journal.committed.future;
+        await second.open();
+        await second.signIn('b');
+        await second.nextSale();
+        journal.resume.complete();
+        await pending;
+        expect(second.view, TillView.blocked);
+        expect(api.lookups, isEmpty);
+        expect(api.posts, isEmpty);
+        expect(first.view, TillView.paid);
+        expect(journal.record!.receipt, first.receipt);
+      },
+    );
+  }
+
   for (final release in ['sign out', 'dispose', 'new sale']) {
     test('one live receipt display until $release', () async {
       final slot = RecordSlot(
