@@ -113,7 +113,7 @@ void validateReceipt(SaleResponseDto sale) {
   );
 }
 
-enum CheckoutMarker { cashConfirmed, conflict, changeGiven }
+enum CheckoutMarker { awaitingCash, cashConfirmed, conflict, changeGiven }
 
 @immutable
 class RecordSlot {
@@ -121,17 +121,27 @@ class RecordSlot {
     this.attempt, {
     this.receipt,
     this.marker,
+    this.cashRecorded = false,
+    this.changeRecorded = false,
     this.reconcile = false,
   });
   final Attempt attempt;
   final SaleResponseDto? receipt;
   final bool reconcile;
   final CheckoutMarker? marker;
+  final bool cashRecorded;
+  final bool changeRecorded;
+  bool get cashAcknowledged =>
+      cashRecorded || marker == CheckoutMarker.cashConfirmed;
+  bool get changeAcknowledged =>
+      changeRecorded || marker == CheckoutMarker.changeGiven;
 
   String encode() => jsonEncode({
     'attempt': attempt.toJson(),
     // Omit absent markers to preserve byte-for-byte CAS on existing journals.
     if (marker != null) 'marker': marker!.name,
+    if (cashRecorded) 'cashRecorded': true,
+    if (changeRecorded) 'changeRecorded': true,
     'reconcile': reconcile,
     'receipt': receipt == null
         ? null
@@ -153,12 +163,18 @@ class RecordSlot {
       marker: data['marker'] == null
           ? null
           : CheckoutMarker.values.byName(data['marker']),
+      cashRecorded: data['cashRecorded'] ?? false,
+      changeRecorded: data['changeRecorded'] ?? false,
       reconcile: data['reconcile'],
       receipt: receipt,
     );
     _check(
       record.encode() == encoded &&
-          (record.marker != CheckoutMarker.changeGiven || receipt != null) &&
+          (record.marker != CheckoutMarker.awaitingCash ||
+              (receipt == null &&
+                  !record.cashAcknowledged &&
+                  !record.changeAcknowledged)) &&
+          (!record.changeAcknowledged || receipt != null) &&
           !(record.reconcile && receipt != null) &&
           (record.marker != CheckoutMarker.cashConfirmed ||
               (!record.reconcile && receipt == null)) &&
@@ -175,7 +191,11 @@ abstract interface class Journal {
   Future<void> replace(RecordSlot? previous, RecordSlot? next);
 }
 
-abstract interface class RegisterApi {
+abstract interface class IntentApi {
+  Future<void> prepareIntent(Attempt attempt);
+}
+
+abstract interface class RegisterApi implements IntentApi {
   Installation get site;
   Future<void> verifyShift();
   Future<void> signIn(String bearer);
@@ -184,4 +204,10 @@ abstract interface class RegisterApi {
   Future<SaleResponseDto> lookup(Attempt attempt);
 }
 
-enum Failure implements Exception { access, missing, conflict, uncertain }
+enum Failure implements Exception {
+  access,
+  released,
+  missing,
+  conflict,
+  uncertain,
+}

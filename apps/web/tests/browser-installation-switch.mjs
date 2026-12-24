@@ -9,6 +9,7 @@ if(!tokenA||!tokenB)throw new Error("Set TAUKEI_E2E_TOKEN_A and TAUKEI_E2E_TOKEN
 
 const browser=await chromium.launch({channel:"msedge",headless:true})
 const context=await browser.newContext({viewport:{width:1440,height:1050}})
+context.on("dialog",dialog=>dialog.message().startsWith("Checkout verified.")?dialog.accept():dialog.dismiss())
 const page=await context.newPage()
 const pageErrors=[]
 page.on("pageerror",error=>pageErrors.push(error.message))

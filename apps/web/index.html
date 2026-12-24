@@ -113,11 +113,11 @@
 
           <section id="cash-stage" class="stage" aria-labelledby="cash-heading">
             <div class="stage-copy">
-              <h3 id="cash-heading" class="stage-heading" tabindex="-1">Take cash</h3>
-              <p id="pay-hint" class="stage-copy-text">Enter the cash received. Change is worked out before the sale is committed.</p>
+              <h3 id="cash-heading" class="stage-heading" tabindex="-1">Prepare cash payment</h3>
+              <p id="pay-hint" class="stage-copy-text">Enter the amount offered. Wait for the verified cash prompt before taking money.</p>
             </div>
             <form id="cash-form" class="cash-form" novalidate inert aria-hidden="true">
-              <label for="cash-input" class="cash-label">Cash received</label>
+              <label for="cash-input" class="cash-label">Cash offered</label>
               <div class="cash-entry">
                 <span class="cash-currency" aria-hidden="true">RM</span>
                 <input id="cash-input" name="cash-received" type="text" inputmode="decimal" value="20.00" autocomplete="off" aria-describedby="cash-preview validation-error" spellcheck="false">
@@ -128,7 +128,7 @@
               </div>
               <p id="validation-error" class="input-error" role="alert" hidden></p>
               <button id="pay-btn" class="pos-button pos-primary" type="submit" disabled>
-                <span id="pay-btn-label">Charge RM15.00</span>
+                <span id="pay-btn-label">Prepare RM15.00</span>
               </button>
               <p class="secure-note">Saved before sending. If the reply disappears, this till checks before asking for cash.</p>
             </form>

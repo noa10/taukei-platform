@@ -1,10 +1,13 @@
-import { Body, Controller, Get, Header, Inject, Param, Post, Req } from "@nestjs/common";
+import { Body, Headers, Controller, Get, Header, Inject, Param, Post, Req } from "@nestjs/common";
 import { ApiExcludeController } from "@nestjs/swagger";
 import { RequireAuth } from "./auth.decorators";
 import { AuthenticatedRequest } from "./auth.guard";
 import { APP_CONFIG, AppConfig } from "./config";
 import { DatabaseService } from "./database.service";
 import { ApiProblem } from "./errors";
+
+import { CreateSaleDto } from "./sales.dto";
+import { saleFingerprint } from "./sales.service";
 
 @ApiExcludeController()
 @Controller("cash")
@@ -29,6 +32,48 @@ export class CashController {
     if (!row?.ok) throw new ApiProblem("SHIFT_UNAVAILABLE", "Open cashier shift required", 403);
     const { id: staffId, role, merchantId, outletId, installationId } = request.staff!;
     return { staffId, role, merchantId, outletId, installationId, shiftId };
+  }
+
+  private async intent(req: AuthenticatedRequest, action: string, id: string, key?: string,
+    sale?: CreateSaleDto, revision?: string, reason?: string) {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(id) || (key && (key.length < 16 || key.length > 200))) {
+      throw new ApiProblem("VALIDATION_ERROR", "Invalid checkout or key", 400);
+    }
+    const [row] = await this.db.query<{result:object}>(
+      "SELECT api_cash_intent($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) AS result",
+      [...this.context(req), action, id, sale?.shiftId, key,
+        sale && saleFingerprint(req.staff!.id, sale), sale?.payment.tenderedSen, revision, reason]);
+    if (!row?.result) throw new ApiProblem("CASH_CONFLICT", "Keep checkout on hold", 409);
+    return row.result;
+  }
+
+  @Post("intents")
+  @Header("Cache-Control", "no-store")
+  prepare(@Req() req: AuthenticatedRequest, @Headers("idempotency-key") key: string,
+    @Body() sale: CreateSaleDto) {
+    if (!key) throw new ApiProblem("INVALID_IDEMPOTENCY_KEY", "Key required", 400);
+    return this.intent(req, "prepare", sale.checkoutId, key, sale);
+  }
+
+  @Get("intents/:id")
+  @Header("Cache-Control", "no-store")
+  inspect(@Req() req: AuthenticatedRequest, @Param("id") id: string,
+    @Headers("idempotency-key") key?: string) {
+    return this.intent(req, "inspect", id, key);
+  }
+
+  @Post("intents/:id/release")
+  @Header("Cache-Control", "no-store")
+  release(@Req() req: AuthenticatedRequest, @Param("id") id: string,
+    @Body() body: Record<string, unknown>) {
+    if (!["manager","owner"].includes(req.staff!.role))
+      throw new ApiProblem("ROLE_FORBIDDEN", "Manager required", 403);
+    const {revision, reason, cashCollected, installationId} = body ?? {};
+    if (cashCollected !== false || installationId !== req.staff!.installationId ||
+        typeof revision !== "string" || revision.length !== 36 ||
+        typeof reason !== "string" || reason.trim().length < 8 || reason.length > 240 || reason.includes("\0"))
+      throw new ApiProblem("VALIDATION_ERROR", "Verify site, revision and no cash collected", 400);
+    return this.intent(req, "release", id, undefined, undefined, revision, reason.trim());
   }
 
   @Post("confirm")

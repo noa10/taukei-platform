@@ -54,10 +54,10 @@ function entries(list:HTMLElement, values:Record<string,string>){
   }
 }
 
-function offerConfirmation(checkoutId:string,receiptId:string){
+function offerConfirmation(checkoutId:string,receiptId:string,revision?:string){
   const form=document.createElement("form")
   const label=document.createElement("label")
-  label.textContent="After checking the drawer and customer handover, record how you verified payment. Omit personal details."
+  label.textContent=revision?"Stop all tills. Confirm with cashier and customer that no cash was collected. Record evidence without personal details.":"After checking the drawer and customer handover, record how you verified payment. Omit personal details."
   const reason=document.createElement("input")
   reason.required=true
   reason.minLength=8
@@ -65,26 +65,28 @@ function offerConfirmation(checkoutId:string,receiptId:string){
   reason.autocomplete="off"
   label.append(reason)
   const button=document.createElement("button")
-  button.textContent="Record paid confirmation"
+  button.textContent=revision?"Confirm no cash and permanently block payment":"Record paid confirmation"
   form.append(label,button)
   result.append(form)
   form.onsubmit=async event=>{
     event.preventDefault()
     if(active||!bearer||!form.isConnected||reason.value.trim().length<8)return
+    if(revision && (input("checkout").value.trim()!==checkoutId || input("expected").value.trim() ||
+      !window.confirm("Permanently block "+checkoutId+"? Confirm no cash was taken.")))return
     const run=new AbortController()
     active=run
     const timeout=setTimeout(()=>run.abort(),12000)
     busy(true)
     try {
-      const response=await fetch("/api/v1/cash/confirm",{
+      const response=await fetch(revision?"/api/v1/cash/intents/"+checkoutId+"/release":"/api/v1/cash/confirm",{
         method:"POST",credentials:"omit",redirect:"error",signal:run.signal,
         headers:{Authorization:"Bearer "+bearer,"Content-Type":"application/json"},
-        body:JSON.stringify({checkoutId,receiptId,reason:reason.value.trim()}),
+        body:JSON.stringify(revision?{installationId:installation,cashCollected:false,revision,reason:reason.value.trim()}:{checkoutId,receiptId,reason:reason.value.trim()}),
       })
       const data=await response.json()
-      if(response.status!==201||data.checkoutId!==checkoutId||data.receiptId!==receiptId
-        ||data.decision!=="confirmed_paid")throw Error()
-      if(active===run)form.replaceWith("Paid confirmation recorded. No money moved. The till still requires its own checks.")
+      if(response.status!==201||data.checkoutId!==checkoutId||(revision?data.state!=="released"||data.revision!==revision||data.installationId!==installation:data.receiptId!==receiptId
+        ||data.decision!=="confirmed_paid"))throw Error()
+      if(active===run)form.replaceWith(revision?"Released. Late payments are blocked. Check the original till.":"Paid confirmation recorded. No money moved. The till still requires its own checks.")
     } catch {
       if(active===run)lock("Confirmation uncertain. Keep the hold and check the audit record.")
     } finally {
@@ -129,6 +131,16 @@ async function review(action:"refresh"|"export"|"lookup"){
     const totals=summary(await (await get("")).json(),date)
     run.signal.throwIfAborted()
     const receipt=action==="lookup"?await api.getCheckout(bearer,id,run.signal):null
+    let intent
+    if(action==="lookup"&&!receipt&&!expected){
+      const response=await fetch("/api/v1/cash/intents/"+id,{credentials:"omit",cache:"no-store",
+        redirect:"error",signal:run.signal,headers:{Authorization:"Bearer "+bearer}})
+      if(response.status===200){
+        intent=await response.json()
+        if(intent?.checkoutId!==id||intent.installationId!==installation||
+          typeof intent.revision!=="string"||intent.revision.length!==36)throw Error()
+      }else if(response.status!==409)throw Error()
+    }
     const csv=action==="export"?await get(".csv"):null
     if(csv&&!csv.headers.get("content-type")?.startsWith("text/csv"))throw Error("Invalid CSV")
     const file=await csv?.blob()
@@ -143,7 +155,18 @@ async function review(action:"refresh"|"export"|"lookup"){
     el("access").hidden=true
     el("workspace").hidden=el("lock").hidden=false
     if(action==="lookup"){
-      if(!receipt)result.textContent="Unresolved. No matching receipt is available to this account."
+      if(intent?.state==="prepared"){
+        result.textContent="Pending "+id+" · "+intent.cashier+" · "+intent.shiftId+" · "+intent.preparedAt+" · tender "+formatSen(intent.tenderedSen)
+        offerConfirmation(id,"",intent.revision)
+      }else if(intent?.state==="released"){
+        result.textContent="No cash release recorded. Late payments blocked."
+        if(intent.audit){
+          const details=document.createElement("dl")
+          entries(details,{"Manager":intent.audit.manager,"Released":intent.audit.releasedAt,"Evidence":intent.audit.reason})
+          result.append(details)
+        }
+      }
+      else if(!receipt)result.textContent="Unresolved. No matching receipt is available to this account."
       else {
         result.textContent=expected && receipt.receiptId!==expected
           ?"Unresolved. The receipt ID differs from the saved reference."

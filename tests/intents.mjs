@@ -1,0 +1,53 @@
+// Disposable native fixtures only. Creates synthetic settlements.
+import assert from "node:assert/strict"
+import {randomUUID} from "node:crypto"
+import {token} from "../scripts/token.mjs"
+export async function intentChecks(sites){
+const cashier=sites.a.token,manager=token(sites.a.jwt,"a","staff-manager-a")
+const ledger=()=>sites.a.query("SELECT "+["checkouts","orders","payments","receipts","payment_allocations","checkout_requests","outbox_events"].map(t=>"(SELECT count(*) FROM "+t+")").join(",")).split("|").map(Number)
+const base="/cash/intents"
+for(let i=0;i<12;i++){
+  const before=ledger()
+  const checkoutId=randomUUID(),key=randomUUID(),path=base+"/"+checkoutId
+  const sale={checkoutId,shiftId:"shift-synthetic-001",items:[{productId:"nasi-lemak-ayam",quantity:1,modifierIds:["extra-ayam"]}],payment:{method:"cash",tenderedSen:2000}}
+  const call=async(route,auth,body,k=key)=>{
+    const r=await fetch("http://127.0.0.1:3101/api/v1"+route,{method:body?"POST":"GET",
+      headers:{"Content-Type":"application/json",Authorization:"Bearer "+auth,...(k?{"Idempotency-Key":k}:{})},body:JSON.stringify(body)})
+    const data=await r.json()
+    return [r.status,data]
+  }
+  const [status,intent]=await call(base,cashier,sale)
+  assert.equal(status,201,JSON.stringify(intent))
+  assert.deepEqual(await call(base,cashier,sale),[201,intent])
+  assert.deepEqual(await call(path,manager,undefined,null),[200,intent])
+  assert.equal((await call(path,cashier,undefined,randomUUID()))[0],409)
+  assert.equal((await call(path,token(sites.b.jwt,"b","staff-manager-a")))[0],401)
+  const decision={revision:intent.revision,cashCollected:false,installationId:"a",reason:"Synthetic drawer and customer checked"}
+  const release=(who=manager,body=decision)=>call(path+"/release",who,body,null)
+  assert.equal((await release(cashier))[0],403)
+  assert.equal((await release(manager,{...decision,revision:randomUUID()}))[0],409)
+  assert.equal((await release(manager,{...decision,cashCollected:true}))[0],400)
+  const pay=()=>call("/sales",cashier,sale)
+  assert.equal((await call("/sales",cashier,{...sale,payment:{method:"cash",tenderedSen:2100}}))[0],409)
+  const [a,b]=i===0?[await release(),await pay()]:i===1?[await pay(),await release()]:await Promise.all([release(),pay()])
+  assert.deepEqual([a[0],b[0]].sort(),[201,409])
+  const state=(await call(path,cashier))[1].state
+  assert.equal(state,(await call(path,manager,undefined,null))[1].state)
+  if(state==="released"){
+    assert.equal((await release())[0],201)
+    assert.equal((await release(manager,{...decision,reason:"Different evidence"}))[0],409)
+    assert.equal((await pay())[0],409)
+    assert.equal((await call("/sales",cashier,sale,randomUUID()))[0],409)
+    assert.equal((await call("/checkouts/"+checkoutId,cashier))[0],404)
+  }else{
+    assert.equal(state,"committed")
+    assert.equal((await release())[0],409)
+    assert.deepEqual((await pay())[1],(await call("/checkouts/"+checkoutId,cashier))[1])
+  }
+  assert.deepEqual(ledger(),before.map(n=>state==="released"?n:n+1))
+  assert.equal(sites.a.query("SELECT count(*) FROM no_cash_releases WHERE checkout_id='"+checkoutId+"' AND manager='staff-manager-a' AND evidence='Synthetic drawer and customer checked'"),state==="released"?"1":"0")
+  assert.equal((await call(path,cashier))[1].audit,undefined)
+  if(state==="released")assert.equal((await call(path,manager))[1].audit.reason,decision.reason)
+}
+console.log("Intent audit, both orderings, ten races and seven ledger counts passed")
+}

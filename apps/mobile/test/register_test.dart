@@ -89,6 +89,8 @@ class FakeJournal implements Journal {
 }
 
 class FakeApi implements RegisterApi {
+  @override
+  Future<void> prepareIntent(Attempt attempt) async {}
   bool shiftOpen = true;
   @override
   Future<void> verifyShift() async {
@@ -163,6 +165,26 @@ Future<Register> _readyRegister({
 }
 
 void main() {
+  for (final marker in [
+    CheckoutMarker.awaitingCash,
+    CheckoutMarker.cashConfirmed,
+    null,
+  ]) {
+    test('release requires explicit pre-cash journal: $marker', () async {
+      final journal = FakeJournal();
+      final api = FakeApi(Installation.a)..lookupResults.add(Failure.released);
+      await journal.replace(
+        null,
+        RecordSlot(Attempt.begin(Installation.a), marker: marker),
+      );
+      final till = Register(api, journal);
+      addTearDown(till.dispose);
+      await till.open();
+      await till.signIn('test');
+      expect(journal.record == null, marker == CheckoutMarker.awaitingCash);
+      expect(api.posts, isEmpty);
+    });
+  }
   test('closed shift prevents handover and leaves no attempt', () async {
     final journal = FakeJournal();
     final api = FakeApi(Installation.a)..shiftOpen = false;
@@ -353,7 +375,7 @@ void main() {
       };
       final register = await _readyRegister(journal: journal, api: api);
 
-      expect(journal.record!.marker, isNull);
+      expect(journal.record!.marker, CheckoutMarker.awaitingCash);
       final pending = register.collect();
       await Future<void>.delayed(Duration.zero);
 
@@ -576,11 +598,19 @@ void main() {
       await till.check();
       expect(till.canResend, isFalse);
       expect(journal.record!.reconcile, isTrue);
+      expect(
+        RecordSlot.decode(journal.record!.encode()).cashAcknowledged,
+        isTrue,
+      );
       await till.resend();
       expect(api.posts, hasLength(2));
       expect(api.posts.last.key, api.posts.first.key);
       await till.check();
       expect(till.view, TillView.paid);
+      await till.acknowledgeChange();
+      final saved = RecordSlot.decode(journal.record!.encode());
+      expect(saved.cashAcknowledged, isTrue);
+      expect(saved.changeAcknowledged, isTrue);
     });
 
     test(

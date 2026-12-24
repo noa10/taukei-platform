@@ -28,6 +28,8 @@ export class CashierApiError extends Error {
 
 export interface CashierApi {
   readonly target:string
+  checkIntent?(token:string,sale:CreateSaleRequest,key:string,installation:string,signal:AbortSignal):Promise<"prepared"|"released"|"unknown">
+  prepareIntent?(token:string,sale:CreateSaleRequest,key:string,installation:string,signal:AbortSignal):Promise<void>
   createSale(staffToken:string,request:CreateSaleRequest,idempotencyKey:string,signal?:AbortSignal):Promise<SaleResponse>
   verifyCashier(token:string,installation:string,shift:string|null,signal?:AbortSignal):Promise<boolean>
   getCheckout(staffToken:string,checkoutId:string,signal?:AbortSignal):Promise<SaleResponse|null>
@@ -129,6 +131,29 @@ export function createCashierApi(options:ApiClientOptions={}):CashierApi {
 
   return {
     target:baseUrl,
+    async checkIntent(token,sale,key,installation,signal){
+      return request("/api/v1/cash/intents/"+encodeURIComponent(sale.checkoutId),{
+        method:"GET",cache:"no-store",headers:{"Idempotency-Key":key},
+      },token,signal,async response=>{
+        if(response.status!==200)return "unknown"
+        const data=await response.json()
+        return data?.checkoutId===sale.checkoutId&&data.installationId===installation&&
+          data.tenderedSen===sale.payment.tenderedSen&&data.shiftId===sale.shiftId&&
+          (data.state==="prepared"||data.state==="released")?data.state:"unknown"
+      })
+    },
+    async prepareIntent(token,sale,key,installation,signal){
+      await request("/api/v1/cash/intents",{
+        method:"POST",headers:{"Content-Type":"application/json","Idempotency-Key":key},
+        body:JSON.stringify(sale),
+      },token,signal,async response=>{
+        if(response.status!==201)throw new CashierApiError(await readFailure(response))
+        const data=await response.json()
+        if(data?.checkoutId!==sale.checkoutId||data.installationId!==installation||
+          data.state!=="prepared"||data.tenderedSen!==sale.payment.tenderedSen||
+          data.shiftId!==sale.shiftId)throw Error("Invalid intent")
+      })
+    },
     async createSale(staffToken,requestBody,idempotencyKey,signal) {
       return request("/api/v1/sales",{
         method:"POST",

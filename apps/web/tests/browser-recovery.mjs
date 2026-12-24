@@ -16,6 +16,7 @@ mkdirSync(artifactDir,{recursive:true})
 
 const browser=await chromium.launch({channel:"msedge",headless:true})
 const context=await browser.newContext({viewport:{width:1440,height:1050},deviceScaleFactor:1})
+context.on("dialog",dialog=>dialog.message().startsWith("Checkout verified.")?dialog.accept():dialog.dismiss())
 const page=await context.newPage()
 const pageErrors=[]
 page.on("pageerror",error=>pageErrors.push(error.message))

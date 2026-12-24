@@ -165,10 +165,21 @@ class Register extends ChangeNotifier {
         return;
       }
       if (_disposed) return;
-      final pending = RecordSlot(Attempt.begin(api.site));
+      final pending = RecordSlot(
+        Attempt.begin(api.site),
+        marker: CheckoutMarker.awaitingCash,
+      );
       await journal.replace(null, pending);
       if (_disposed) return;
       _slot = pending;
+      try {
+        await api.prepareIntent(pending.attempt);
+      } catch (_) {
+        _view = TillView.checking;
+        _note = 'Preparation uncertain. Do not take cash. Ask a manager.';
+        return;
+      }
+      if (_disposed) return;
       _view = TillView.handover;
     });
   }
@@ -199,7 +210,11 @@ class Register extends ChangeNotifier {
     await _run(() async {
       if (!_claim()) return;
       // Claim the retry atomically. Other instances must now use GET only.
-      final claimed = RecordSlot(_slot!.attempt, reconcile: true);
+      final claimed = RecordSlot(
+        _slot!.attempt,
+        reconcile: true,
+        cashRecorded: _slot!.cashAcknowledged,
+      );
       await journal.replace(_slot, claimed);
       if (_disposed) return;
       _slot = claimed;
@@ -230,10 +245,25 @@ class Register extends ChangeNotifier {
       }
       if (_disposed && !post) return;
     } catch (error) {
-      if (error == Failure.conflict || error is FormatException) {
+      if (error == Failure.released &&
+          !post &&
+          !_disposed &&
+          pending.marker == CheckoutMarker.awaitingCash &&
+          pending.receipt == null) {
+        await journal.replace(pending, null);
+        _slot = null;
+        _view = TillView.shift;
+        _note = 'Manager recorded no cash. Checkout released.';
+        return;
+      }
+      if (error == Failure.released ||
+          error == Failure.conflict ||
+          error is FormatException) {
         if (pending.marker != CheckoutMarker.conflict) {
           final hold = RecordSlot(
             pending.attempt,
+            cashRecorded: pending.cashAcknowledged,
+            changeRecorded: pending.changeAcknowledged,
             receipt: pending.receipt,
             reconcile: pending.receipt == null,
             marker: CheckoutMarker.conflict,
@@ -261,7 +291,15 @@ class Register extends ChangeNotifier {
         _note = 'No receipt found yet. Check again or resend the saved request once.';
       } else if ((!post && error == Failure.missing) || pending.reconcile) {
         if (!pending.reconcile) {
-          final hold = RecordSlot(pending.attempt, reconcile: true);
+          final hold = RecordSlot(
+            pending.attempt,
+            cashRecorded: pending.cashAcknowledged,
+            changeRecorded: pending.changeAcknowledged,
+            reconcile: true,
+            marker: pending.marker == CheckoutMarker.awaitingCash
+                ? pending.marker
+                : null,
+          );
           await journal.replace(pending, hold);
           _slot = hold;
         }
@@ -280,7 +318,11 @@ class Register extends ChangeNotifier {
     // Store it before the GET so a restart cannot discard a mismatch.
     _resendAvailable = false;
     if (pending.receipt == null) {
-      final saved = RecordSlot(pending.attempt, receipt: sale);
+      final saved = RecordSlot(
+        pending.attempt,
+        receipt: sale,
+        cashRecorded: pending.cashAcknowledged,
+      );
       await journal.replace(pending, saved);
       if (_disposed) return;
       _slot = saved;
@@ -298,12 +340,17 @@ class Register extends ChangeNotifier {
     _view = TillView.paid;
   }
 
-  bool get changeGiven => _slot?.marker == CheckoutMarker.changeGiven;
+  bool get changeGiven => _slot?.changeAcknowledged == true;
 
   Future<void> acknowledgeChange() async {
     if (_view != TillView.paid || receipt == null || changeGiven) return;
     await _run(() async {
-      final saved = RecordSlot(_slot!.attempt, receipt: receipt, marker: CheckoutMarker.changeGiven);
+      final saved = RecordSlot(
+        _slot!.attempt,
+        receipt: receipt,
+        marker: CheckoutMarker.changeGiven,
+        cashRecorded: _slot!.cashAcknowledged,
+      );
       await journal.replace(_slot, saved);
       _slot = saved;
     });

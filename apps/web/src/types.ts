@@ -31,6 +31,7 @@ export interface PendingSale {
   checkoutId:string
   idempotencyKey:string
   request:CreateSaleRequest
+  awaitingCash?:boolean
   phase:PendingPhase
   startedAt:string
   originalReply:SaleResponse|null

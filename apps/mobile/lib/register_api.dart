@@ -85,6 +85,36 @@ class MerchantApi implements RegisterApi {
     _client = null;
   }
 
+  Future<String> _intent(Attempt a, bool prepare) async {
+    final client = _client;
+    if (client == null || a.site != site) throw Failure.access;
+    final response = await client.dio.request<Map<String, dynamic>>(
+      prepare ? '/api/v1/cash/intents' : '/api/v1/cash/intents/${a.checkoutId}',
+      data: prepare ? a.body : null,
+      options: Options(
+        method: prepare ? 'POST' : 'GET',
+        headers: {'Authorization': 'Bearer $_token', 'Idempotency-Key': a.key},
+      ),
+    );
+    final d = response.data;
+    if (client != _client ||
+        response.statusCode != (prepare ? 201 : 200) ||
+        d == null ||
+        d['checkoutId'] != a.checkoutId ||
+        d['installationId'] != site.name ||
+        d['shiftId'] != shiftId ||
+        d['cashier'] != cashier ||
+        d['tenderedSen'] != tendered) {
+      throw Failure.uncertain;
+    }
+    return d['state'] as String;
+  }
+
+  @override
+  Future<void> prepareIntent(Attempt a) async {
+    if (await _intent(a, true) != 'prepared') throw Failure.conflict;
+  }
+
   Failure _failure(DioException error) {
     final status = error.response?.statusCode;
     final data = error.response?.data;
@@ -116,6 +146,15 @@ class MerchantApi implements RegisterApi {
       }
       return result.data!;
     } on DioException catch (e) {
+      if (lookup && _failure(e) == Failure.missing) {
+        try {
+          if (await _intent(attempt, false) == 'released') {
+            throw Failure.released;
+          }
+        } on DioException {
+          throw Failure.uncertain;
+        }
+      }
       throw _failure(e);
     }
   }

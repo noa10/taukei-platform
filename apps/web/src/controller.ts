@@ -821,7 +821,7 @@ export class CashierController {
     this.emit()
   }
 
-  async submitCash(input:string):Promise<void> {
+  async submitCash(input:string,confirmCash?:(amount:number)=>boolean):Promise<void> {
     if(this.blocked||this.busy||this.state.pending||this.state.receipt)return
     const tenderedSen=parseCashToSen(input)
     if(tenderedSen===null){
@@ -896,6 +896,7 @@ export class CashierController {
           idempotencyKey,
           request,
           phase:"sending",
+          ...(confirmCash?{awaitingCash:true}:{}),
           startedAt:this.now().toISOString(),
           originalReply:null,
         }
@@ -912,7 +913,7 @@ export class CashierController {
         this.lookupOnlyPending=null
         this.emit()
         if(!this.verifiedSessionMatches(op,installationId,token))return
-        await this.sendPendingLocked(op,pending)
+        await this.sendPendingLocked(op,pending,confirmCash)
       })
     }finally{
       this.finishOperation(op)
@@ -921,7 +922,7 @@ export class CashierController {
     }
   }
 
-  private async sendPendingLocked(op:Operation,pending:PendingSale):Promise<void> {
+  private async sendPendingLocked(op:Operation,pending:PendingSale,confirmCash?:(amount:number)=>boolean):Promise<void> {
     const installationId=this.installationId
     const token=this.token
     const statePending=this.state.pending
@@ -932,6 +933,21 @@ export class CashierController {
       ||statePending.phase!=="sending"||statePending.originalReply!==null)return
     let currentPending=pending
     try {
+      await this.api.prepareIntent?.(token,pending.request,pending.idempotencyKey,installationId,op.signal)
+      if(!this.verifiedSessionMatches(op,installationId,token))return
+      if(pending.awaitingCash){
+        if(!this.api.prepareIntent||!confirmCash?.(pending.request.payment.tenderedSen)){
+          this.failRecoveryLocked(pending,new CashierApiError({kind:"invalid-response",
+            code:"RECONCILIATION_REQUIRED",message:"Cash not confirmed. Ask a manager to verify the drawer."}))
+          return
+        }
+        pending={...pending,awaitingCash:false}
+        currentPending=pending
+        if(!this.commitPendingState(this.pendingStateForDisk(pending,null))){
+          this.blockInMemory(STORAGE_TRANSITION_MESSAGE)
+          return
+        }
+      }
       const posted=await this.api.createSale(token,pending.request,pending.idempotencyKey,op.signal)
       if(!this.verifiedSessionMatches(op,installationId,token))return
       if(!matchesPendingSale(pending,posted)){
@@ -1127,6 +1143,22 @@ export class CashierController {
         this.finishWithReceiptLocked(working,sale)
         return
       }
+      if(working.awaitingCash&&!working.originalReply&&!existingReceipt){
+        const status=await this.api.checkIntent?.(token,working.request,working.idempotencyKey,installationId,op.signal)
+        if(!this.verifiedSessionMatches(op,installationId,token))return
+        if(status==="released"){
+          const empty=emptyCashierState(this.target,installationId)
+          if(!this.persist(empty)){this.blockInMemory(STORAGE_TRANSITION_MESSAGE);return}
+          this.state=empty
+          this.sessionPending=null
+          this.lookupOnlyPending=null
+          this.emit()
+          return
+        }
+        this.failRecoveryLocked(working,new CashierApiError({kind:"invalid-response",
+          code:"RECONCILIATION_REQUIRED",message:"No cash confirmed. Manager review required."}))
+        return
+      }
       if(phase==="reconciliation"){
         const prior=this.state.failure
         const failure:CashierFailure=prior&&prior.code!=="CHECKOUT_NOT_FOUND"&&prior.code!=="RECEIPT_NOT_FOUND"
@@ -1159,6 +1191,17 @@ export class CashierController {
           kind:"invalid-response",code:"RECONCILIATION_REQUIRED",message:COLD_LOOKUP_MESSAGE,
         }))
         return
+      }
+      if(this.api.checkIntent){
+        const prepared=await this.api.checkIntent(token,working.request,working.idempotencyKey,installationId,op.signal)
+        if(!this.verifiedSessionMatches(op,installationId,token))return
+        if(prepared!=="prepared"){
+          this.failRecoveryLocked(working,new CashierApiError({
+            kind:"invalid-response",code:"RECONCILIATION_REQUIRED",
+            message:"Checkout no longer available for payment. Keep cash on hold and ask a manager.",
+          }))
+          return
+        }
       }
       const notFound:CashierFailure={
         kind:"http",status:404,code:"CHECKOUT_NOT_FOUND",

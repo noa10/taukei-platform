@@ -34,7 +34,9 @@ function handler(site, { apiPort, query }) {
     const identity = method === "GET" && ["/api/v1/auth/identity", "/api/v1/cash/shift/shift-synthetic-001"].includes(url);
     const lookup = method === "GET" && url.startsWith("/api/v1/checkouts/")
       && uuid.test(url.slice("/api/v1/checkouts/".length));
-    if (!(submit || identity || lookup)) return response.writeHead(404).end();
+    const intent = (method === "POST" && url === "/api/v1/cash/intents") ||
+      (method === "GET" && url.startsWith("/api/v1/cash/intents/") && uuid.test(url.split("/").at(-1)));
+    if (!(submit || intent || identity || lookup)) return response.writeHead(404).end();
     let body = "";
     for await (const chunk of request) {
       body += chunk;
@@ -44,9 +46,9 @@ function handler(site, { apiPort, query }) {
       method, redirect: "error", signal: AbortSignal.timeout(10_000),
       headers: {
         authorization: headers.authorization ?? "",
-        ...(submit && { "content-type": "application/json", "idempotency-key": headers["idempotency-key"] ?? "" }),
+        ...((submit || intent) && { "content-type": "application/json", "idempotency-key": headers["idempotency-key"] ?? "" }),
       },
-      body: submit ? body : undefined,
+      body: method === "POST" ? body : undefined,
     });
     const result = await upstream.text();
     if (submit && upstream.status === 201) {

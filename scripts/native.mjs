@@ -682,6 +682,7 @@ function startSite(site,port,apiPort) {
   query(`\\set site ${site}
     \\i db/migrations/0004_kitchen.sql
     \\i db/migrations/0005_cash.sql
+    \\i db/migrations/0006_intents.sql
     \\i db/seeds/0004_kitchen.sql`);
   state.query = query;
   if (command === "restore" && site === "a") {
@@ -743,6 +744,10 @@ try {
     jwtKeys:{a:sites.a.jwt,b:sites.b.jwt},
   });
   await Promise.all(["a","b"].map(ready));
+  if (command === "smoke" && process.argv.includes("--intents")) {
+    const { intentChecks } = await import("../tests/intents.mjs");
+    await intentChecks(sites);
+  }
   if (command === "smoke" && process.argv.includes("--kitchen")) {
     const { kitchenChecks } = await import("../tests/kitchen/live.mjs");
     await kitchenChecks(sites);
