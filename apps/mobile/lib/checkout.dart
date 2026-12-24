@@ -113,7 +113,7 @@ void validateReceipt(SaleResponseDto sale) {
   );
 }
 
-enum CheckoutMarker { awaitingCash, cashConfirmed, conflict, changeGiven }
+enum CheckoutMarker { handoverOpen, awaitingCash, cashConfirmed, conflict, changeGiven }
 
 @immutable
 class RecordSlot {
@@ -170,6 +170,8 @@ class RecordSlot {
     );
     _check(
       record.encode() == encoded &&
+          (record.marker != CheckoutMarker.handoverOpen ||
+              (record.reconcile && receipt == null && !record.cashAcknowledged)) &&
           (record.marker != CheckoutMarker.awaitingCash ||
               (receipt == null &&
                   !record.cashAcknowledged &&
@@ -192,6 +194,7 @@ abstract interface class Journal {
 }
 
 abstract interface class IntentApi {
+  Future<void> verifyPrepared(Attempt attempt);
   Future<void> prepareIntent(Attempt attempt);
 }
 

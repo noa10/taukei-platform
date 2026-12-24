@@ -121,3 +121,23 @@ releases and receipts, reconcile devices and verify replay and rejection on a re
 resuming. An application downgrade can ignore local evidence. Do not remove the guards, reset local
 storage or restore a stale snapshot over later payments. The transaction rehearsal does not qualify
 production rollback or independent cluster recovery.
+
+### Recovery checks for the fixed register
+
+Run `node scripts/native.mjs smoke --kitchen --intents --strict-cash --restore-strict`
+with matching PostgreSQL tools including pg_dump and free loopback port 55433.
+Both installations reuse the same checkout IDs and keys to test isolation. Each
+runs both forced orderings and ten concurrent settlement/release attempts.
+The additional restore step deliberately disables the disposable A application login
+and disconnects its sessions. Worker login failures are expected during this interval.
+It restores into a separate local cluster without application traffic, checks receipt
+replay, rejects released and unprepared sales, and compares nine tables. It does
+not exercise live failover, independent hardware or a return to the original site.
+
+Cash preparation accepts only the fixed RM15 basket, even in compatibility mode.
+The client rechecks preparation before showing a cash prompt. A release can still
+happen while a prompt is visible. Stop all tills before release. If interrupted,
+retain the original journal and quarantine uncertain cash for manager review.
+Older clients cannot interpret the new mobile handover marker. Do not downgrade
+or erase journals. Web permits one explicit retry in the live session. Missing
+custody evidence cannot authorize Paid or change.

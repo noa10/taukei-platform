@@ -155,7 +155,7 @@ function pendingA():PendingSale {
       items:[{productId:"nasi-lemak-ayam",quantity:1,modifierIds:["extra-ayam"]}],
       payment:{method:"cash",tenderedSen:2000},
     },
-    phase:"checking",startedAt:"2026-12-20T02:00:00.000Z",originalReply:null,
+    awaitingCash:false,phase:"checking",startedAt:"2026-12-20T02:00:00.000Z",originalReply:null,
   }
 }
 
@@ -1720,5 +1720,90 @@ it("latches a malformed positive readback before cash, even after a valid manage
   expect(till.snapshot().state.pending?.phase).toBe("reconciliation")
   expect(till.snapshot().state.receipt).toBeNull()
   expect(till.snapshot().canRetryCreation).toBe(false)
+  expect(api.createCalls).toHaveLength(0)
+})
+
+it("retains a legacy generic hold across a miss and manager release",async()=>{
+  const storage=memoryStorage()
+  const api=new IntentFakeApi()
+  api.checkoutResult=async()=>null
+  api.intentStatus="released"
+  saveCashierState(storage,{version:3,target:TARGET,installationId:SCOPE,
+    pending:{...pendingA(),phase:"reconciliation",awaitingCash:true},
+    receipt:null,receiptBrandName:null,failure:{kind:"http",code:"RECONCILIATION_REQUIRED",message:"Manager review"}})
+  saveStaffToken(storage,TARGET,SCOPE,"staff-token")
+  for(let i=0;i<2;i++){
+    const cold=controllerFor(api,storage)
+    await cold.init()
+    expect(cold.snapshot().state.pending?.preCashConflict).toBeTruthy()
+    expect(cold.snapshot().canRetryCreation).toBe(false)
+  }
+  expect(api.createCalls).toHaveLength(0)
+})
+
+it("skips the cash prompt if preparation arrived after release",async()=>{
+  const api=new IntentFakeApi()
+  api.prepareResult=async()=>{api.intentStatus="released"}
+  const till=controllerFor(api)
+  await till.connect("staff-token")
+  let prompts=0
+  await till.submitCash("20.00",()=>{prompts++;return true})
+  expect(prompts).toBe(0)
+  expect(api.createCalls).toHaveLength(0)
+  expect(till.snapshot().state.pending).not.toBeNull()
+})
+
+it("consumes the sole retry before another timeout and repeated misses",async()=>{
+  const api=new FakeApi()
+  api.createResult=async()=>{throw new CashierApiError({kind:"timeout",message:"No reply"})}
+  api.checkoutResult=async()=>null
+  const storage=memoryStorage()
+  const till=controllerFor(api,storage)
+  await till.connect("staff-token")
+  await till.submitCash("20.00")
+  for(let i=0;i<3;i++){
+    await till.recoverPending()
+    await till.retrySavedSale()
+  }
+  expect(till.snapshot().canRetryCreation).toBe(false)
+  const cold=controllerFor(api,storage)
+  await cold.init()
+  expect(cold.snapshot().state.pending?.retryConsumed).toBe(true)
+  await cold.retrySavedSale()
+  expect(api.createCalls).toHaveLength(2)
+})
+
+it("does not authorize Paid from a legacy record without a custody marker",async()=>{
+  const storage=memoryStorage()
+  const api=new IntentFakeApi()
+  api.checkoutResult=async()=>sale
+  const pending=pendingA()
+  delete pending.awaitingCash
+  saveCashierState(storage,{version:3,target:TARGET,installationId:SCOPE,pending,
+    receipt:null,receiptBrandName:null,failure:null})
+  saveStaffToken(storage,TARGET,SCOPE,"staff-token")
+  const cold=controllerFor(api,storage)
+  await cold.init()
+  expect(cold.snapshot().state.receipt).toBeNull()
+  expect(cold.snapshot().state.pending?.phase).toBe("reconciliation")
+  expect(api.createCalls).toHaveLength(0)
+})
+
+it("cannot clear interrupted cash custody after a failed confirmation write",async()=>{
+  const api=new IntentFakeApi()
+  const storage=memoryStorage()
+  const till=controllerFor(api,storage)
+  await till.connect("staff-token")
+  const save=storage.setItem
+  await till.submitCash("20.00",()=>{
+    storage.setItem=()=>{throw Error("disk full")}
+    return true
+  })
+  storage.setItem=save
+  api.checkoutResult=async()=>null
+  api.intentStatus="released"
+  const cold=controllerFor(api,storage)
+  await cold.init()
+  expect(cold.snapshot().state.pending?.preCashConflict).toBeTruthy()
   expect(api.createCalls).toHaveLength(0)
 })

@@ -29,7 +29,7 @@ function jsonResponse(body:unknown,status=200):Response {
   return new Response(JSON.stringify(body),{status,headers:{"Content-Type":"application/json"}})
 }
 
-function stalledJsonResponse(init?:RequestInit):Response {
+function stalledJsonResponse(init?:RequestInit,status=201):Response {
   const body=new ReadableStream<Uint8Array>({
     start(controller){
       init?.signal?.addEventListener("abort",()=>{
@@ -37,7 +37,7 @@ function stalledJsonResponse(init?:RequestInit):Response {
       },{once:true})
     },
   })
-  return new Response(body,{status:201,headers:{"Content-Type":"application/json"}})
+  return new Response(body,{status,headers:{"Content-Type":"application/json"}})
 }
 
 describe("cashier API",()=>{
@@ -132,6 +132,14 @@ describe("cashier API",()=>{
     const offlineApi=createCashierApi({baseUrl:"http://till.local",fetchImpl:offlineFetch})
     await expect(offlineApi.createSale("staff-token",request,"idempotency-key-0001")).rejects.toMatchObject({
       failure:{kind:"network"},
+    })
+  })
+
+  it("preserves a successful checkout header when the receipt body stalls",async()=>{
+    const api=createCashierApi({baseUrl:"http://till.local",timeoutMs:20,
+      fetchImpl:async(_input,init)=>stalledJsonResponse(init,200)})
+    await expect(api.getCheckout("staff-token",request.checkoutId)).rejects.toMatchObject({
+      failure:{kind:"invalid-response"},
     })
   })
 

@@ -3,15 +3,18 @@ import assert from "node:assert/strict"
 import {randomUUID} from "node:crypto"
 import {token} from "../scripts/token.mjs"
 export async function intentChecks(sites){
-const cashier=sites.a.token,manager=token(sites.a.jwt,"a","staff-manager-a")
-const ledger=()=>sites.a.query("SELECT "+["checkouts","orders","payments","receipts","payment_allocations","checkout_requests","outbox_events"].map(t=>"(SELECT count(*) FROM "+t+")").join(",")).split("|").map(Number)
+const cases=Array.from({length:12},()=>({checkoutId:randomUUID(),key:randomUUID()}))
+for(const site of [sites.a,sites.b]){
+const other=site===sites.a?sites.b:sites.a
+const cashier=site.token,manager=token(site.jwt,site.site,"staff-manager-a")
+const ledger=()=>site.query("SELECT "+["checkouts","orders","payments","receipts","payment_allocations","checkout_requests","outbox_events"].map(t=>"(SELECT count(*) FROM "+t+")").join(",")).split("|").map(Number)
 const base="/cash/intents"
 for(let i=0;i<12;i++){
   const before=ledger()
-  const checkoutId=randomUUID(),key=randomUUID(),path=base+"/"+checkoutId
+  const {checkoutId,key}=cases[i],path=base+"/"+checkoutId
   const sale={checkoutId,shiftId:"shift-synthetic-001",items:[{productId:"nasi-lemak-ayam",quantity:1,modifierIds:["extra-ayam"]}],payment:{method:"cash",tenderedSen:2000}}
   const call=async(route,auth,body,k=key)=>{
-    const r=await fetch("http://127.0.0.1:3101/api/v1"+route,{method:body?"POST":"GET",
+    const r=await fetch("http://127.0.0.1:"+site.apiPort+"/api/v1"+route,{method:body?"POST":"GET",
       headers:{"Content-Type":"application/json",Authorization:"Bearer "+auth,...(k?{"Idempotency-Key":k}:{})},body:JSON.stringify(body)})
     const data=await r.json()
     return [r.status,data]
@@ -21,20 +24,29 @@ for(let i=0;i<12;i++){
     assert.equal((await call("/sales",cashier,sale))[0],409)
     assert.deepEqual(ledger(),before)
   }
+  if(i===0){
+    assert.equal((await call(base,cashier,{...sale,items:[{...sale.items[0],quantity:2}],payment:{method:"cash",tenderedSen:3000}}))[0],409)
+    for(const items of [[{...sale.items[0],quantity:2}],[{...sale.items[0],modifierIds:[]}],sale.items.concat(sale.items)]){
+      assert.equal((await call(base,cashier,{...sale,items}))[0],409)
+    }
+    assert.equal((await call(base,cashier,{...sale,payment:{method:"cash",tenderedSen:1499}}))[0],409)
+    assert.equal(site.query("SELECT count(*) FROM cash_intents WHERE checkout_id='"+checkoutId+"'"),"0")
+  }
   const [status,intent]=await call(base,cashier,sale)
   assert.equal(status,201,JSON.stringify(intent))
   assert.deepEqual(await call(base,cashier,sale),[201,intent])
+  assert.equal((await call(base,cashier,{...sale,items:[{...sale.items[0],modifierIds:[]}]}))[0],409)
   assert.deepEqual(await call(path,manager,undefined,null),[200,intent])
   assert.equal((await call(path,cashier,undefined,randomUUID()))[0],409)
-  assert.equal((await call(path,token(sites.b.jwt,"b","staff-manager-a")))[0],401)
-  const decision={revision:intent.revision,cashCollected:false,installationId:"a",reason:"Synthetic drawer and customer checked"}
+  assert.equal((await call(path,token(other.jwt,other.site,"staff-manager-a")))[0],401)
+  const decision={revision:intent.revision,cashCollected:false,installationId:site.site,reason:"Synthetic drawer and customer checked"}
   const release=(who=manager,body=decision)=>call(path+"/release",who,body,null)
   assert.equal((await release(cashier))[0],403)
   assert.equal((await release(manager,{...decision,revision:randomUUID()}))[0],409)
   assert.equal((await release(manager,{...decision,cashCollected:true}))[0],400)
   const pay=()=>call("/sales",cashier,sale)
   if(strict&&i===0){
-    const prices=(a,b)=>sites.a.query("BEGIN; UPDATE menu_items SET price_sen="+a+" WHERE id='nasi-lemak-ayam'; UPDATE modifiers SET price_sen="+b+" WHERE id='extra-ayam'; COMMIT")
+    const prices=(a,b)=>site.query("BEGIN; UPDATE menu_items SET price_sen="+a+" WHERE id='nasi-lemak-ayam'; UPDATE modifiers SET price_sen="+b+" WHERE id='extra-ayam'; COMMIT")
     try{
       for(const [a,b] of [[1250,300],[1250,250]]){
         prices(a,b)
@@ -61,9 +73,10 @@ for(let i=0;i<12;i++){
     assert.deepEqual((await pay())[1],(await call("/checkouts/"+checkoutId,cashier))[1])
   }
   assert.deepEqual(ledger(),before.map(n=>state==="released"?n:n+1))
-  assert.equal(sites.a.query("SELECT count(*) FROM no_cash_releases WHERE checkout_id='"+checkoutId+"' AND manager='staff-manager-a' AND evidence='Synthetic drawer and customer checked'"),state==="released"?"1":"0")
+  assert.equal(site.query("SELECT count(*) FROM no_cash_releases WHERE checkout_id='"+checkoutId+"' AND manager='staff-manager-a' AND evidence='Synthetic drawer and customer checked'"),state==="released"?"1":"0")
   assert.equal((await call(path,cashier))[1].audit,undefined)
   if(state==="released")assert.equal((await call(path,manager))[1].audit.reason,decision.reason)
 }
-console.log("Intent audit, both orderings, ten races and seven ledger counts passed")
+console.log(site.site,"Intent audit, both orderings, ten races and seven ledger counts passed")
+}
 }

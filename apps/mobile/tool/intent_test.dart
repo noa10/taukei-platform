@@ -50,8 +50,10 @@ void main() {
       await expectLater(api.post(a), throwsA(Failure.conflict));
       till.signOut();
       await till.signIn(token('cashier'));
-      expect(till.view, TillView.shift);
-      expect(journal.record, isNull);
+      // A prompt was visible, so release alone cannot prove no handover.
+      expect(till.view, TillView.checking);
+      expect(journal.record!.marker, CheckoutMarker.conflict);
+      expect(till.canResend, isFalse);
     },
   );
 }

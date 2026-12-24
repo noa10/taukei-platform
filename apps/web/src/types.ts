@@ -31,6 +31,8 @@ export interface PendingSale {
   checkoutId:string
   idempotencyKey:string
   request:CreateSaleRequest
+  retryConsumed?:true
+  cancelledBeforeCash?:true
   awaitingCash?:boolean
   /** Durable contradiction observed before cash confirmation; never release automatically. */
   preCashConflict?:CashierFailure

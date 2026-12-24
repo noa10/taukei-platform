@@ -169,7 +169,8 @@ class Register extends ChangeNotifier {
       if (_disposed) return;
       final pending = RecordSlot(
         Attempt.begin(api.site),
-        marker: CheckoutMarker.awaitingCash,
+        reconcile: true,
+        marker: CheckoutMarker.handoverOpen,
       );
       await journal.replace(null, pending);
       if (_disposed) return;
@@ -242,6 +243,23 @@ class Register extends ChangeNotifier {
     _missing = false;
     if (!_disposed) notifyListeners();
     if (_disposed) return;
+    // A second process or restart invalidates the first prompt's claim.
+    if (!post && _slot!.marker == null && !_slot!.cashAcknowledged) {
+      // Preserve the original legacy bytes for manual reconciliation.
+      _note = 'Earlier checkout has no cash confirmation. Ask a manager.';
+      return;
+    }
+    if (!post && _slot!.marker == CheckoutMarker.handoverOpen) {
+      final hold = RecordSlot(
+        _slot!.attempt,
+        receipt: _slot!.receipt,
+        reconcile: _slot!.receipt == null,
+        marker: CheckoutMarker.conflict,
+      );
+      await journal.replace(_slot, hold);
+      _slot = hold;
+      if (_disposed) return;
+    }
     final pending = _slot!;
     if (pending.attempt.site != api.site || (post && pending.receipt != null)) {
       throw StateError('Invalid held checkout');
@@ -261,7 +279,13 @@ class Register extends ChangeNotifier {
     try {
       // Revalidate after recording custody, before submitting a stale prompt.
       if (post) {
-        await api.prepareIntent(pending.attempt);
+        try {
+          await api.verifyPrepared(pending.attempt);
+        } catch (_) {
+          // No sale was sent. This is a custody hold, never resend authority.
+          _resendAvailable = false;
+          throw Failure.conflict;
+        }
         if (_disposed) return;
       }
       sale = post
@@ -287,7 +311,7 @@ class Register extends ChangeNotifier {
         _note = 'Manager recorded no cash. Checkout released.';
         return;
       }
-      if (inspecting && error != Failure.conflict && error is! FormatException) {
+      if (inspecting && error != Failure.released && error != Failure.conflict && error is! FormatException) {
         await journal.replace(disk, pending);
         _slot = pending;
       }

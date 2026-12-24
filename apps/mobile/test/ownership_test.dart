@@ -13,7 +13,7 @@ void main() {
     tester,
   ) async {
     final gate = Completer<void>();
-    final journal = FakeJournal(RecordSlot(Attempt.begin(Installation.a)));
+    final journal = FakeJournal(RecordSlot(Attempt.begin(Installation.a), cashRecorded: true));
     final api = FakeApi(Installation.a)
       ..lookupResults.add(gate.future.then((_) => sampleReceipt()));
     final register = Register(api, journal);

@@ -68,6 +68,7 @@ void main() {
         final journal = PausedJournal(
           RecordSlot(
             Attempt.begin(Installation.a),
+            cashRecorded: true,
             receipt: saved ? sampleReceipt() : null,
           ),
         );
@@ -100,6 +101,7 @@ void main() {
     test('one live receipt display until $release', () async {
       final slot = RecordSlot(
         Attempt.begin(Installation.a),
+        cashRecorded: true,
         receipt: sampleReceipt(),
       );
       final journal = FakeJournal(slot);

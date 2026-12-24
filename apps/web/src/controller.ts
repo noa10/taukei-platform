@@ -233,6 +233,7 @@ export class CashierController {
     const failure=this.state.failure
     return Boolean(
       pending
+      &&!pending.retryConsumed
       &&pending.phase==="checking"
       &&pending.originalReply===null
       &&!pending.awaitingCash
@@ -261,7 +262,11 @@ export class CashierController {
       const prior=this.state.pending&&samePendingIdentity(this.state.pending,pending)
         ?this.state.pending.preCashConflict??preCashConflictEvidence(this.state.failure)
         :undefined
-      const conflict=pending.preCashConflict??prior??preCashConflictEvidence(failure)
+      // Older builds collapsed contradictory receipts into a generic hold.
+      const legacy=pending.cancelledBeforeCash!==true&&pending.phase==="reconciliation"
+        ?{kind:"invalid-response" as const,message:"Earlier checkout evidence is ambiguous. Keep this till held for manager reconciliation."}
+        :undefined
+      const conflict=pending.preCashConflict??prior??preCashConflictEvidence(failure)??legacy
       if(conflict){pending={...pending,phase:"reconciliation",preCashConflict:conflict};failure=conflict}
     }
     return {
@@ -916,7 +921,7 @@ export class CashierController {
           idempotencyKey,
           request,
           phase:"sending",
-          ...(confirmCash?{awaitingCash:true}:{}),
+          awaitingCash:Boolean(confirmCash),
           startedAt:this.now().toISOString(),
           originalReply:null,
         }
@@ -953,10 +958,20 @@ export class CashierController {
       ||statePending.phase!=="sending"||statePending.originalReply!==null)return
     let currentPending=pending
     try {
-      await this.api.prepareIntent?.(token,pending.request,pending.idempotencyKey,installationId,op.signal)
+      if(pending.retryConsumed){
+        if(this.api.checkIntent&&await this.api.checkIntent(token,pending.request,pending.idempotencyKey,installationId,op.signal)!=="prepared")
+          throw new CashierApiError({kind:"invalid-response",code:"RECONCILIATION_REQUIRED",message:"Cannot verify the existing checkout. Ask a manager."})
+      }else{
+        await this.api.prepareIntent?.(token,pending.request,pending.idempotencyKey,installationId,op.signal)
+      }
       if(!this.verifiedSessionMatches(op,installationId,token))return
       if(pending.awaitingCash){
-        if(!this.api.prepareIntent||!confirmCash?.(pending.request.payment.tenderedSen)){
+        if(await this.api.checkIntent?.(token,pending.request,pending.idempotencyKey,installationId,op.signal)!=="prepared")
+          throw new CashierApiError({kind:"invalid-response",message:"Checkout no longer prepared. Do not collect cash."})
+        if(!this.verifiedSessionMatches(op,installationId,token))return
+        if(!this.api.prepareIntent||!confirmCash)throw new Error("Missing preparation or prompt")
+        if(!confirmCash(pending.request.payment.tenderedSen)){
+          pending={...pending,cancelledBeforeCash:true}
           this.failRecoveryLocked(pending,new CashierApiError({kind:"invalid-response",
             code:"RECONCILIATION_REQUIRED",message:"Cash not confirmed. Ask a manager to verify the drawer."}))
           return
@@ -975,7 +990,6 @@ export class CashierController {
           if(await this.api.checkIntent?.(token,pending.request,pending.idempotencyKey,installationId,op.signal)!=="prepared")
             throw new Error("Stale cash prompt")
           if(!this.verifiedSessionMatches(op,installationId,token))return
-          await this.api.prepareIntent!(token,pending.request,pending.idempotencyKey,installationId,op.signal)
         }catch{
           if(this.verifiedSessionMatches(op,installationId,token))this.failRecoveryLocked(pending,new CashierApiError({
             kind:"invalid-response",code:"RECONCILIATION_REQUIRED",message:"Cash received but checkout could not be reverified. Keep cash separate and ask a manager. Do not collect again."}))
@@ -1131,7 +1145,7 @@ export class CashierController {
     if(!this.verifiedSessionMatches(op,installationId,token))return
     const originalPhase=pending.phase
     const outcomeUnknown=originalPhase==="sending"&&pending.originalReply===null
-    const phase:PendingPhase=pending.awaitingCash||originalPhase==="reconciliation"||outcomeUnknown?"reconciliation":"checking"
+    const phase:PendingPhase=pending.awaitingCash!==false||originalPhase==="reconciliation"||outcomeUnknown?"reconciliation":"checking"
     let working:PendingSale={...pending,phase}
     const existingReceipt=this.state.receipt
     const prepared=this.pendingStateForDisk(working,this.state.failure)
@@ -1323,7 +1337,7 @@ export class CashierController {
         const ready=this.state.pending
         if(!ready||!this.retryCreationAllowed()
           ||ready.originalReply!==null||this.state.receipt)return
-        const sending:PendingSale={...ready,phase:"sending"}
+        const sending:PendingSale={...ready,phase:"sending",retryConsumed:true}
         const next=this.pendingStateForDisk(sending,null)
         if(!this.verifiedSessionMatches(op,installationId,token)||!this.retryCreationAllowed())return
         if(!this.commitPendingState(next)){

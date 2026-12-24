@@ -94,6 +94,9 @@ class FakeApi implements RegisterApi {
     if (prepareError != null) throw prepareError!;
   }
 
+  @override
+  Future<void> verifyPrepared(Attempt attempt) => prepareIntent(attempt);
+
   Object? prepareError;
   bool shiftOpen = true;
   @override
@@ -187,6 +190,69 @@ void main() {
     expect(cold.hasHeldSale, isTrue);
     expect(cold.canResend, isFalse);
     expect(next.posts, isEmpty);
+  });
+
+  test('unmarked legacy receipt cannot authorize change after restart', () async {
+    final receipt = sampleReceipt();
+    final journal = FakeJournal(RecordSlot(Attempt.begin(Installation.a), receipt: receipt));
+    final api = FakeApi(Installation.a)..lookupResults.add(receipt);
+    final cold = Register(api, journal);
+    addTearDown(cold.dispose);
+    await cold.open();
+    await cold.signIn('test');
+    expect(cold.view, TillView.checking);
+    expect(journal.writes, 0);
+    expect(journal.record!.receipt!.receiptId, receipt.receiptId);
+    expect(api.posts, isEmpty);
+  });
+
+  test('interrupted handover cannot clear after a manager release', () async {
+    final journal = FakeJournal();
+    final first = await _readyRegister(journal: journal);
+    expect(first.view, TillView.handover);
+    first.dispose();
+    final api = FakeApi(Installation.a)..lookupResults.add(Failure.released);
+    final cold = Register(api, journal);
+    addTearDown(cold.dispose);
+    await cold.open();
+    await cold.signIn('test');
+    expect(cold.view, TillView.checking);
+    expect(journal.record!.marker, CheckoutMarker.conflict);
+    expect(cold.canResend, isFalse);
+    expect(api.posts, isEmpty);
+  });
+
+  test('disposed release leaves the inspection hold in place', () async {
+    final journal = FakeJournal(RecordSlot(Attempt.begin(Installation.a),
+      marker: CheckoutMarker.awaitingCash));
+    final gate = Completer<SaleResponseDto>();
+    final api = FakeApi(Installation.a)..lookupResults.add(gate.future);
+    final till = Register(api, journal);
+    await till.open();
+    final pending = till.signIn('test');
+    await Future<void>.delayed(Duration.zero);
+    expect(api.lookups, hasLength(1));
+    till.dispose();
+    gate.completeError(Failure.released);
+    await pending;
+    expect(journal.record!.marker, CheckoutMarker.conflict);
+    expect(journal.record!.cashAcknowledged, isFalse);
+    expect(api.posts, isEmpty);
+  });
+
+  test('failed recheck then missing receipt cannot authorize resend', () async {
+    final api = FakeApi(Installation.a);
+    final journal = FakeJournal();
+    final till = await _readyRegister(api: api, journal: journal);
+    api.prepareError = Failure.uncertain;
+    await till.collect();
+    api.lookupResults.add(Failure.missing);
+    await till.check();
+    await till.resend();
+    expect(till.canResend, isFalse);
+    expect(journal.record!.cashAcknowledged, isTrue);
+    expect(journal.record!.marker, CheckoutMarker.conflict);
+    expect(api.posts, isEmpty);
   });
 
   test('release during handover preserves custody without posting', () async {
@@ -460,7 +526,7 @@ void main() {
       };
       final register = await _readyRegister(journal: journal, api: api);
 
-      expect(journal.record!.marker, CheckoutMarker.awaitingCash);
+      expect(journal.record!.marker, CheckoutMarker.handoverOpen);
       final pending = register.collect();
       await Future<void>.delayed(Duration.zero);
 
@@ -864,7 +930,7 @@ void main() {
     test('saved receipt requires an authenticated GET after sign-in', () async {
       final attempt = Attempt.begin(Installation.a);
       final original = sampleReceipt();
-      final journal = FakeJournal(RecordSlot(attempt, receipt: original));
+      final journal = FakeJournal(RecordSlot(attempt, receipt: original, cashRecorded: true));
       final api = FakeApi(Installation.a)..lookupResults.add(original);
       final register = Register(api, journal);
 

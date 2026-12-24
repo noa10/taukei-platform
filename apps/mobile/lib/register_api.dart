@@ -82,6 +82,8 @@ class MerchantApi implements RegisterApi {
 
   @override
   void signOut() {
+    _revision = null;
+    _preparedId = null;
     _token = null;
     _signingIn?.dio.close(force: true);
     _signingIn = null;
@@ -89,7 +91,18 @@ class MerchantApi implements RegisterApi {
     _client = null;
   }
 
-  Future<String> _intent(Attempt a, bool prepare) async {
+  String? _revision;
+  String? _preparedId;
+
+  @override
+  Future<void> verifyPrepared(Attempt attempt) async {
+    if (_preparedId != attempt.checkoutId || _revision == null ||
+        await _intent(attempt, false, expected: _revision) != 'prepared') {
+      throw Failure.conflict;
+    }
+  }
+
+  Future<String> _intent(Attempt a, bool prepare, {String? expected}) async {
     final client = _client;
     if (client == null || a.site != site) throw Failure.access;
     final response = await client.dio.request<Object?>(
@@ -112,13 +125,23 @@ class MerchantApi implements RegisterApi {
         !const ['prepared', 'released', 'committed'].contains(d['state'])) {
       throw Failure.conflict;
     }
+    if (prepare) {
+      final revision = d['revision'];
+      if (revision is! String || revision.isEmpty) throw Failure.conflict;
+      _revision = revision;
+      _preparedId = a.checkoutId;
+    } else if (expected != null && d['revision'] != expected) {
+      throw Failure.conflict;
+    }
     return d['state'] as String;
   }
 
   @override
   Future<void> prepareIntent(Attempt a) async {
     try {
+      // A delayed prepare reply can arrive after a manager release.
       if (await _intent(a, true) != 'prepared') throw Failure.conflict;
+      await verifyPrepared(a);
     } on DioException catch (e) {
       if (e.response?.statusCode == 201) throw Failure.conflict;
       throw _failure(e);
@@ -153,7 +176,7 @@ class MerchantApi implements RegisterApi {
             );
       if (result.statusCode != (lookup ? 200 : 201) || result.data == null) {
         final status = result.statusCode;
-        if (lookup && status != null && status >= 200 && status < 300) {
+        if (status != null && status >= 200 && status < 300) {
           // A positive but empty/invalid receipt response contradicts a missing
           // receipt. Preserve it as conflict evidence, not release authority.
           throw Failure.conflict;
@@ -163,7 +186,7 @@ class MerchantApi implements RegisterApi {
       return result.data!;
     } on DioException catch (e) {
       final status = e.response?.statusCode;
-      if (lookup && status != null && status >= 200 && status < 300) {
+      if (status != null && status >= 200 && status < 300) {
         throw Failure.conflict;
       }
       if (lookup && _failure(e) == Failure.missing) {

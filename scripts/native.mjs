@@ -20,16 +20,18 @@ assert.ok(process.env.TAUKEI_PG_BIN,"Set TAUKEI_PG_BIN to the PostgreSQL bin dir
 const bin = realpathSync(process.env.TAUKEI_PG_BIN);
 const tool = name => join(bin,name+(process.platform==="win32"?".exe":""));
 const env = Object.fromEntries(Object.entries(process.env).filter(([name])=>!/^PG|^TAUKEI_|^AUTH_/i.test(name)));
+const restoreStrict = process.argv.includes("--restore-strict");
+if (restoreStrict) assert.ok(command==="smoke" && process.argv.includes("--strict-cash") && process.argv.includes("--intents"));
 const versions = new Set();
 console.log("Node",process.version,"PostgreSQL tools",bin);
-for (const name of ["postgres","initdb","pg_ctl","psql",...(command === "restore" ? ["pg_dump"] : [])]) {
+for (const name of ["postgres","initdb","pg_ctl","psql",...(command === "restore" || restoreStrict ? ["pg_dump"] : [])]) {
   const version = execFileSync(tool(name),["--version"],{env,encoding:"utf8"}).trim();
   console.log(version);
   versions.add(version.match(/PostgreSQL\) (\S+)/)?.[1]);
 }
 assert.equal(versions.size,1,"Mixed PostgreSQL versions");
 assert.match([...versions][0],/^(17|18|19)(\.|beta|rc)/);
-for (const port of [55431,55432,3101,3102]) {
+for (const port of [55431,55432,3101,3102,...(restoreStrict?[55433]:[])]) {
   const probe = createServer().listen(port,host);
   await once(probe,"listening");
   probe.close();
@@ -665,6 +667,11 @@ function startSite(site,port,apiPort) {
   const verified = Date.now();
   assert.equal(realpathSync(query("SHOW data_directory","postgres","postgres")),realpathSync(data));
   query("CREATE DATABASE taukei","postgres","postgres");
+  if (site === "recovery") {
+    state.query = query;
+    query("\\i db/bootstrap/00-runtime-role.sql");
+    return;
+  }
   query(`\\i db/bootstrap/00-runtime-role.sql
     ALTER ROLE taukei_app PASSWORD '${app}';
     REVOKE TEMP ON DATABASE taukei FROM PUBLIC;
@@ -685,7 +692,7 @@ function startSite(site,port,apiPort) {
     \\i db/migrations/0006_intents.sql
     \\i db/seeds/0004_kitchen.sql`);
   state.query = query;
-  if (command === "restore" && site === "a") {
+  if ((command === "restore" || restoreStrict) && site === "a") {
     const args = ["-h",host,"-p",String(port),"-U","postgres","-w"];
     const options = {env:{...env,PGPASSWORD:owner}};
     state.dump = () => execFileSync(tool("pg_dump"),[...args,"-d","taukei"],{
@@ -760,6 +767,26 @@ try {
   if (command === "smoke" && process.argv.includes("--intents")) {
     const { intentChecks } = await import("../tests/intents.mjs");
     await intentChecks(sites);
+    if (restoreStrict) {
+      // Fence the disposable source before dumping, without starting target writers.
+      const source = sites.a;
+      source.query("ALTER ROLE taukei_app NOLOGIN; SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename='taukei_app'");
+      startSite("recovery",55433,3101);
+      const target = sites.recovery;
+      const identity = "SELECT system_identifier FROM pg_control_system()";
+      assert.notEqual(source.query(identity),target.query(identity));
+      target.query(source.dump());
+      target.query(readFileSync("tests/restored-cash.sql","utf8"));
+      for (const table of ["cash_intents","no_cash_releases","checkouts","orders","payments","payment_allocations","receipts","checkout_requests","outbox_events"]) {
+        const sql = "SELECT count(*),md5(string_agg(row_to_json(t)::text,',' ORDER BY row_to_json(t)::text)) FROM "+table+" t";
+        const expected = source.query(sql);
+        assert.ok(Number(expected.split("|")[0])>0);
+        assert.equal(target.query(sql),expected,table);
+      }
+      assert.equal(target.query("SELECT count(*) FROM no_cash_releases r JOIN checkouts c ON c.id=r.checkout_id"),"0");
+      assert.equal(target.query("SELECT has_table_privilege('taukei_app','payments','INSERT')"),"f");
+      console.log("Distinct cluster restore passed with nine matching tables and release isolation");
+    }
   }
   if (command !== "restore") console.log("Native A/B passed including job isolation, post-commit loss, SQL reconciliation and auth/role boundaries");
   if (command==="up") {

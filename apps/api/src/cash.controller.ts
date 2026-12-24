@@ -52,6 +52,13 @@ export class CashController {
   prepare(@Req() req: AuthenticatedRequest, @Headers("idempotency-key") key: string,
     @Body() sale: CreateSaleDto) {
     if (!key) throw new ApiProblem("INVALID_IDEMPOTENCY_KEY", "Key required", 400);
+    // The register quote and settlement contract cover this one basket.
+    const item = sale.items[0];
+    if (sale.items.length !== 1 || item.productId !== "nasi-lemak-ayam" ||
+        item.quantity !== 1 || item.modifierIds?.length !== 1 ||
+        item.modifierIds[0] !== "extra-ayam" || sale.payment.tenderedSen < 1500) {
+      throw new ApiProblem("CASH_CONFLICT", "Unsupported register basket or tender", 409);
+    }
     return this.intent(req, "prepare", sale.checkoutId, key, sale);
   }
 
