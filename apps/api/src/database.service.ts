@@ -42,10 +42,11 @@ export class DatabaseService implements OnModuleDestroy {
     }
   }
 
-  async checkedQuery<T extends QueryResultRow>(text:string, values:unknown[]):Promise<T[]> {
+  async checkedQuery<T extends QueryResultRow>(text:string, values:unknown[], beforeWrite?:()=>void):Promise<T[]> {
     return this.transaction(async client => {
       await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
       if (!await this.ready(client)) throw new Error("Worker database not ready");
+      beforeWrite?.();
       return (await client.query<T>(text, values)).rows;
     });
   }
@@ -87,6 +88,9 @@ export class DatabaseService implements OnModuleDestroy {
           AND NOT EXISTS (SELECT FROM pg_class c WHERE c.relnamespace='public'::regnamespace
             AND c.relkind IN ('r','p') AND has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE'))
           AND (NOT $5::boolean OR (to_regprocedure('public.require_register_quote()') IS NOT NULL AND
+            EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.staff'::regclass
+              AND tgname='staff_rotation' AND tgenabled IN ('O','A') AND tgtype=19 AND tgqual IS NULL
+              AND tgfoid=to_regprocedure('public.advance_staff_version()')) AND
             EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.cash_intents'::regclass
               AND tgname='drawer_open' AND tgenabled IN ('O','A') AND tgtype=7 AND tgqual IS NULL
               AND tgfoid=to_regprocedure('public.guard_drawer_intent()'))))

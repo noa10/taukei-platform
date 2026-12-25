@@ -74,6 +74,7 @@ done
   dc exec -T db pg_dump -U postgres -Fc taukei | dc exec -T db pg_restore -U postgres --exit-on-error -d recovery
   for table in staff shifts cash_intents drawer_events orders order_items payments receipts checkout_requests outbox_events order_number_seq receipt_number_seq; do
     q="select to_jsonb(t) from (select * from $table) t order by 1"
+    case "$table" in *_seq) q="select last_value,is_called from $table";; esac
     original=$(sql -c "$q")
     restored=$(sql -d recovery -c "$q")
     test "$original" = "$restored"

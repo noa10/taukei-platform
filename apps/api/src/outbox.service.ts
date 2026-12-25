@@ -52,18 +52,18 @@ export class OutboxService {
             ) {
               throw new Error("Outbox payload does not match immutable event metadata");
             }
-            console.log(
-              JSON.stringify({
-                event: "order.updated",
-                installationId: this.config.installationId,
-                jobId: notification.job_id,
-                attempts: notification.attempts,
-                payload: notification.payload,
-              }),
-            );
             const completed = await this.database.checkedQuery<{ completed: boolean }>(
               "SELECT worker_complete_event($1::uuid, $2::text) AS completed",
               [notification.id, this.config.workerId],
+              () => console.log(
+                JSON.stringify({
+                  event: "order.updated",
+                  installationId: this.config.installationId,
+                  jobId: notification.job_id,
+                  attempts: notification.attempts,
+                  payload: notification.payload,
+                }),
+              ),
             );
             if (!completed[0]?.completed) {
               console.error(`Worker lost its claim on ${notification.id}`);

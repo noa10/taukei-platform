@@ -1,3 +1,4 @@
+import { DatabaseService } from "./database.service";
 import {
   CanActivate,
   ExecutionContext,
@@ -37,8 +38,6 @@ const FORBIDDEN_OVERRIDE_QUERY = new Set([
   "installationId",
   "installation_id",
 ]);
-
-import { DatabaseService } from "./database.service";
 
 @Injectable()
 export class AuthGuard implements CanActivate {
