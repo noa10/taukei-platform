@@ -710,6 +710,7 @@ function startSite(site,port,apiPort) {
   if(!installedStrict) { query("\\i db/migrations/0009_readiness.sql"); rotateMembership(); }
   function rotateMembership(){
     query("\\i db/migrations/0011_membership.sql");
+    query("\\i db/migrations/0013_authority.sql");
     state.sessionVersion=2;
     state.token=token(jwt,site,undefined,2);
   }
@@ -836,7 +837,7 @@ try {
       target.query(source.dump());
       assert.equal(target.query("SELECT has_database_privilege('taukei_app',current_database(),'TEMP,CREATE')"),"f");
       target.query(readFileSync("tests/restored-cash.sql","utf8"));
-      for (const table of ["cash_intents","no_cash_releases","cash_resolutions","retired_idempotency_keys","checkouts","orders","payments","payment_allocations","receipts","checkout_requests","outbox_events"]) {
+      for (const table of ["intent_authority","cash_intents","no_cash_releases","cash_resolutions","retired_idempotency_keys","checkouts","orders","payments","payment_allocations","receipts","checkout_requests","outbox_events"]) {
         const sql = "SELECT count(*),md5(string_agg(row_to_json(t)::text,',' ORDER BY row_to_json(t)::text)) FROM "+table+" t";
         const expected = source.query(sql);
         assert.ok(Number(expected.split("|")[0])>0);
@@ -848,7 +849,7 @@ try {
       }
       assert.equal(target.query("SELECT count(*) FROM no_cash_releases r JOIN checkouts c ON c.id=r.checkout_id"),"0");
       assert.equal(target.query("SELECT has_table_privilege('taukei_app','payments','INSERT')"),"f");
-      console.log("Distinct cluster restore passed with eleven matching tables, both sequences and release isolation");
+      console.log("Distinct cluster restore passed with twelve matching tables, both sequences and release isolation");
     }
   }
   if (command !== "restore") console.log("Native A/B passed including job isolation, post-commit loss, SQL reconciliation and auth/role boundaries");

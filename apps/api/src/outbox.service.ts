@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { rmSync, writeFileSync } from "node:fs";
 import { Inject, Injectable } from "@nestjs/common";
 import { APP_CONFIG, AppConfig } from "./config";
@@ -29,13 +30,14 @@ export class OutboxService {
       }),
     );
     while (!signal.aborted) {
+      const claimant = this.config.workerId + ":" + randomUUID();
       try {
         const claimed = await this.database.transaction(async client => {
           await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
           if (!(await this.database.ready(client))) throw new Error("Worker database not ready");
           const { rows } = await client.query<ClaimedEvent>(
-            "SELECT * FROM worker_claim_events($1::text, $2::integer)",
-            [this.config.workerId, 20],
+            "SELECT * FROM worker_claim_events($1::text, $2::text, $3::integer)",
+            [this.config.installationId, claimant, 20],
           );
           return rows;
         });
@@ -54,25 +56,24 @@ export class OutboxService {
             }
             const completed = await this.database.checkedQuery<{ completed: boolean }>(
               "SELECT worker_complete_event($1::uuid, $2::text) AS completed",
-              [notification.id, this.config.workerId],
-              () => console.log(
-                JSON.stringify({
-                  event: "order.updated",
-                  installationId: this.config.installationId,
-                  jobId: notification.job_id,
-                  attempts: notification.attempts,
-                  payload: notification.payload,
-                }),
-              ),
+              [notification.id, claimant],
             );
             if (!completed[0]?.completed) {
               console.error(`Worker lost its claim on ${notification.id}`);
+              continue;
             }
+            console.log(JSON.stringify({
+              event: "order.updated",
+              installationId: this.config.installationId,
+              jobId: notification.job_id,
+              attempts: notification.attempts,
+              payload: notification.payload,
+            }));
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             await this.database.checkedQuery(
               "SELECT worker_fail_event($1::uuid, $2::text, $3::text) AS failed",
-              [notification.id, this.config.workerId, message],
+              [notification.id, claimant, message],
             );
             console.error(`Outbox delivery failed for ${notification.id}: ${message}`);
           }

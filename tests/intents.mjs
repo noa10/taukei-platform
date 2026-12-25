@@ -5,14 +5,14 @@ import {token} from "../scripts/token.mjs"
 export async function intentChecks(sites,signal){
 const reviews=new Map()
 const timeout=()=>signal?AbortSignal.any([signal,AbortSignal.timeout(12000)]):AbortSignal.timeout(12000)
-const cases=Array.from({length:12},()=>({checkoutId:randomUUID(),key:randomUUID()}))
+const cases=Array.from({length:13},()=>({checkoutId:randomUUID(),key:randomUUID()}))
 for(const site of [sites.a,sites.b]){
 const other=site===sites.a?sites.b:sites.a
 const cashier=site.token,manager=token(site.jwt,site.site,"staff-manager-a",2)
 const ledger=()=>site.query("SELECT "+["checkouts","orders","payments","receipts","payment_allocations","checkout_requests","outbox_events"].map(t=>"(SELECT count(*) FROM "+t+")").join(",")).split("|").map(Number)
 const base="/cash/intents"
 const numbers=()=>site.query("SELECT last_value,is_called FROM order_number_seq; SELECT last_value,is_called FROM receipt_number_seq")
-for(let i=0;i<12;i++){
+for(let i=0;i<13;i++){
   const before=ledger()
   const {checkoutId,key}=cases[i],path=base+"/"+checkoutId
   const sale={checkoutId,shiftId:"shift-synthetic-001",items:[{productId:"nasi-lemak-ayam",quantity:1,modifierIds:["extra-ayam"]}],payment:{method:"cash",tenderedSen:2000}}
@@ -133,6 +133,25 @@ for(let i=0;i<12;i++){
     assert.deepEqual(await opposite.json(),{review:reviews.get(other.site)??null})
     if(reviews.has(other.site))assert.notEqual(record.receiptId,reviews.get(other.site).receiptId)
     reviews.set(site.site,record)
+  }
+  if(i===12){
+    const stale={...sale,checkoutId:randomUUID()}, staleKey=randomUUID()
+    const done={...sale,checkoutId:randomUUID()}, doneKey=randomUUID()
+    assert.equal((await call(base,cashier,stale,staleKey))[0],201)
+    assert.equal((await call(base,cashier,done,doneKey))[0],201)
+    const [paid,receipt]=await call("/sales",cashier,done,doneKey)
+    assert.equal(paid,201)
+    const snapshot=ledger(), seq=numbers()
+    site.query("UPDATE staff SET active=false WHERE id='staff-cashier-a'; UPDATE staff SET active=true WHERE id='staff-cashier-a'")
+    const refreshed=token(site.jwt,site.site,"staff-cashier-a",4)
+    assert.equal((await call("/sales",cashier,stale,staleKey))[0],401)
+    assert.equal((await call("/sales",refreshed,stale,staleKey))[0],409)
+    assert.equal((await call(base,refreshed,stale,staleKey))[0],409)
+    assert.deepEqual((await call("/sales",refreshed,done,doneKey))[1],receipt)
+    assert.deepEqual(ledger(),snapshot)
+    assert.equal(numbers(),seq)
+    console.log(site.site,"revocation held stale intent and preserved committed receipt")
+    continue
   }
   const settledNumbers=numbers()
   const state=(await call(path,cashier))[1].state

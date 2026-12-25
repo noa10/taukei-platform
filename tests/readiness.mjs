@@ -7,6 +7,8 @@ export async function readinessChecks({query,heartbeat,apiPort}, otherPort) {
   const probe = port => fetch(`http://127.0.0.1:${port}/api/v1/health/ready`,
     {signal:AbortSignal.timeout(2500)}).then(r=>r.status);
   for (const [breakScope,restore] of [
+    ["CREATE SCHEMA drift; CREATE VIEW drift.people AS SELECT * FROM staff; GRANT USAGE ON SCHEMA drift TO taukei_app; GRANT SELECT ON drift.people TO taukei_app","DROP SCHEMA drift CASCADE"],
+    ["ALTER TABLE cash_intents DISABLE TRIGGER bind_authority","ALTER TABLE cash_intents ENABLE TRIGGER bind_authority"],
     ["GRANT SELECT (session_version) ON staff TO taukei_app","REVOKE SELECT (session_version) ON staff FROM taukei_app"],
     ["GRANT TEMP ON DATABASE taukei TO taukei_app","REVOKE TEMP ON DATABASE taukei FROM taukei_app"],
     ["GRANT pg_monitor TO taukei_app","REVOKE pg_monitor FROM taukei_app"],

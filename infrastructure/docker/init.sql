@@ -20,3 +20,4 @@ COMMIT;
 \i /fixtures/migrations/0008_cash_review.sql
 \i /fixtures/migrations/0009_readiness.sql
 \i /fixtures/migrations/0011_membership.sql
+\i /fixtures/migrations/0013_authority.sql

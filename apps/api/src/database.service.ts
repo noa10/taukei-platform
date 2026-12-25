@@ -1,3 +1,4 @@
+import { ApiProblem } from "./errors";
 import { Inject, Injectable, OnModuleDestroy } from "@nestjs/common";
 import { Pool, PoolClient, QueryResultRow } from "pg";
 import { APP_CONFIG, AppConfig } from "./config";
@@ -42,6 +43,18 @@ export class DatabaseService implements OnModuleDestroy {
     }
   }
 
+  async guardedQuery<T extends QueryResultRow>(text: string, values: readonly unknown[]): Promise<T[]> {
+    return this.transaction(async client => {
+      const guard = async () => {
+        if (!await this.ready(client)) throw new ApiProblem("DATABASE_UNAVAILABLE","Register not ready",503);
+      };
+      await guard();
+      const result = await client.query<T>(text, [...values]);
+      await guard();
+      return result.rows;
+    });
+  }
+
   async checkedQuery<T extends QueryResultRow>(text:string, values:unknown[], beforeWrite?:()=>void):Promise<T[]> {
     return this.transaction(async client => {
       await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
@@ -69,14 +82,14 @@ export class DatabaseService implements OnModuleDestroy {
       "public.api_confirm_cash(text,text,text,integer,text,timestamptz,text,text,text)",
       "public.api_kitchen_tickets(text,text,text,integer,text,timestamptz)",
       "public.api_advance_kitchen(text,text,text,integer,text,timestamptz,uuid,integer)",
-      "public.worker_claim_events(text,integer)",
+      "public.worker_claim_events(text,text,integer)",
       "public.worker_complete_event(uuid,text)",
       "public.worker_fail_event(uuid,text,text)",
       "public.api_cash_intent" + intent,
       "public.api_paid_review(text,text,text,integer,text,timestamptz,text)",
       "public.api_create_sale_scoped(text,text,text,integer,text,text,text,text,text,jsonb,text,integer,timestamptz)",
     ];
-    const forbidden = ["public.admin_bind_installation(text,text,text,text)", "public.api_retire_idempotency_key(text)", "public.api_get_checkout(text,text)", "public.cash_intent_v6" + intent, "public.api_create_sale" + sale,
+    const forbidden = ["public.worker_claim_events(text,integer)", "public.admin_bind_installation(text,text,text,text)", "public.api_retire_idempotency_key(text)", "public.api_get_checkout(text,text)", "public.cash_intent_v6" + intent, "public.api_create_sale" + sale,
       "public.create_sale_v6" + sale];
     try {
       const { rows: [row] } = await (client ?? this.pool).query<{ ready: boolean }>(`
@@ -84,7 +97,7 @@ export class DatabaseService implements OnModuleDestroy {
           AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname=current_user AND
             (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls))
           AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=current_user::regrole)
-          AND NOT EXISTS (SELECT FROM pg_proc WHERE pronamespace='public'::regnamespace
+          AND NOT EXISTS (SELECT FROM pg_proc WHERE pronamespace NOT IN ('pg_catalog'::regnamespace,'information_schema'::regnamespace)
             AND (proowner=current_user::regrole OR (prosecdef AND has_function_privilege(oid,'EXECUTE')
               AND NOT oid = ANY(ARRAY(SELECT to_regprocedure(sig)::oid FROM unnest($3::text[]) f(sig))))))
           AND NOT has_table_privilege('public.payments', 'INSERT,UPDATE,DELETE,TRUNCATE')
@@ -93,8 +106,8 @@ export class DatabaseService implements OnModuleDestroy {
           AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.checkout_requests'::regclass
             AND tgname='cash_intent_guard' AND tgenabled IN ('O','A')
             AND tgfoid='public.enforce_cash_intent()'::regprocedure AND tgtype=7 AND tgqual IS NULL)
-          AND NOT EXISTS (SELECT FROM pg_class c WHERE c.relnamespace IN ('public'::regnamespace,to_regnamespace('table_lab'))
-            AND c.relkind IN ('r','p') AND (has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE')
+          AND NOT EXISTS (SELECT FROM pg_class c WHERE c.relnamespace NOT IN ('pg_catalog'::regnamespace,'information_schema'::regnamespace) AND c.relnamespace::regnamespace::text !~ '^pg_'
+            AND c.relkind IN ('r','p','v','m','f') AND (has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE')
               OR has_any_column_privilege(c.oid,'INSERT,UPDATE')
               OR (has_any_column_privilege(c.oid,'SELECT') AND NOT (
                 c.relnamespace='public'::regnamespace AND c.relname IN ('menu_items','modifiers','product_modifiers')))))
@@ -118,6 +131,9 @@ export class DatabaseService implements OnModuleDestroy {
             AND has_schema_privilege(n.oid,'USAGE,CREATE'))
           AND NOT has_schema_privilege('public','CREATE')
           AND NOT has_database_privilege(current_database(),'TEMP,CREATE')
+          AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.cash_intents'::regclass
+            AND tgname='bind_authority' AND tgenabled IN ('O','A') AND tgtype=5 AND tgqual IS NULL
+            AND tgfoid=to_regprocedure('public.bind_intent_authority()'))
           AND public.api_installation_ready($1, $2)
           AND has_table_privilege('public.menu_items', 'SELECT')
           AND NOT EXISTS (

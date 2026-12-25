@@ -195,6 +195,8 @@ For a populated 0009 installation, keep traffic fenced and API and workers stopp
 ```sh
 docker compose -f infrastructure/docker/compose.yaml exec -T db \
   psql -X -v ON_ERROR_STOP=1 -U postgres -d taukei -f /fixtures/migrations/0011_membership.sql
+docker compose -f infrastructure/docker/compose.yaml exec -T db \
+  psql -X -v ON_ERROR_STOP=1 -U postgres -d taukei -f /fixtures/migrations/0013_authority.sql
 ```
 
 Confirm the membership_rotation and staff_rotation triggers are enabled and each staff session version advanced once. Reissue credentials for the resulting versions and confirm previous credentials fail. The CLI examples assume version 2 on fresh fixtures. Never replay 0011 on an initialized site. For conflicting migration history or earlier draft versions, keep the site fenced pending a reviewed forward migration.
@@ -240,7 +242,7 @@ The API defaults to loopback. The Compose network uses an explicit container bin
 
 The protected overlay requires TLS, a separate probe certificate, strict quote guards and migration 0010. The drill initializes 0008 and 0009, then applies 0007 and 0010 before starting the API and worker. Use the base Compose file alone for compatibility testing. The protected mode checks schema and permissions before authenticated requests and worker mutations. Health checks do not guarantee continuous availability or exactly-once delivery.
 
-Fresh Compose and native installations include `0011_membership.sql`. Migration 0010 is optional for drawer rehearsals. Role and activation changes advance the staff session version. Reissue credentials after revocation. Use fresh disposable databases for these revised draft migrations.
+Fresh Compose and native installations include `0011_membership.sql` and `0013_authority.sql`. Stop writers and workers during upgrade. Existing unpaid attempts without a recorded staff generation stay on hold for manager review. Never retry them as new sales. Back up and restore `intent_authority` alongside `cash_intents`. The table lab migration (0012) is optional. Migration 0010 is optional for drawer rehearsals. Role and activation changes advance the staff session version. Reissue credentials after revocation. Use fresh disposable databases for these revised draft migrations.
 
 With `TAUKEI_DRAWER=synthetic`, managers can GET a shift snapshot or POST an event at `/api/v1/cash/drawer/{shiftId}` over enrolled TLS with a bearer token. Use a unique UUID eventId, installationId, kind, integer amountSen and a reason of 8–240 characters. Include the opaque `observed` value from the latest GET in every new event. After a stale snapshot conflict, refresh and verify the drawer before creating another event. A movement uses a signed amount. A count uses a nonnegative amount and closes the shift, including when a discrepancy places it on hold. Retry only the identical event. The expected total includes opening float, settled cash net of change and movements. The browser's daily sales comparison remains separate. No discrepancy clearance, new-shift workflow or witnessed physical custody is implemented.
 

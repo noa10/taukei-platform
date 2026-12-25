@@ -110,7 +110,7 @@ export class KitchenController {
         !Number.isSafeInteger(body.revision) || body.revision < 1 || body.revision > 3) {
       throw new ApiProblem("INVALID_REVISION", "Send only the current ticket revision", 400);
     }
-    const [row] = await this.db.query<{ id: string }>(
+    const [row] = await this.db.guardedQuery<{ id: string }>(
       "SELECT api_advance_kitchen($1,$2,$3,$4,$5,$6,$7,$8) AS id",
       [...this.args(request.staff!), orderId, body.revision],
     );

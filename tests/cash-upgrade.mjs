@@ -194,6 +194,12 @@ export async function cutover(site,signal,installedStrict=false){
   await request().pay(409)
   assert.equal(allocation(site),original)
   assert.deepEqual(snapshot(),before)
+  if(installedStrict){
+    await pending.pay(409)
+    assert.deepEqual(snapshot(),before)
+    console.log(site.site,"unversioned pending intent held without allocation")
+    return
+  }
   const settled=await pending.pay(201)
   assert.equal(settled.totalSen,1500)
   const after=snapshot()

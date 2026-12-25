@@ -54,6 +54,7 @@ export class TableController {
       }
       if(!["view","kitchen","bills","quote"].includes(action))
         await client.query("SELECT public.lab_store($1,$2,$3,$4,$5,$6,$7)",[site,req.headers.host?.toLowerCase(),staff?req.staff!.sessionVersion:null,action,doc,actor,doc.payments[count]??null]);
+      if(!await this.db.ready(client))throw new ApiProblem("UNAVAILABLE","Register not ready",503);
       if(staff&&action==="view")return {menu:doc.menu,generations:doc.generations,sessions:doc.sessions,revision:doc.revision,time:result.time};
       return result;
     });
