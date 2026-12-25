@@ -22,7 +22,7 @@ function reviewSnapshot(site){
 // Seed through the original 0006 routine, before any current API is started.
 // This represents unsupported but previously bound requests that already exist
 // when 0008 is installed; the current preparation endpoint cannot create them.
-export function installPopulatedCashReview(site){
+export function installPopulatedCashReview(site,deferReview=false){
   const cases=[false,true].map(retired=>{
     const body=makeSaleBody(randomUUID(),"shift-synthetic-001")
     body.items[0].quantity=2
@@ -43,6 +43,11 @@ export function installPopulatedCashReview(site){
     if(retired)site.query("SELECT api_retire_idempotency_key("+lit(key)+")")
     return {body,key,revision:result.revision,retired}
   })
+  if(!deferReview)stageReview(site)()
+  return {cases}
+}
+
+function stageReview(site){
   // Abort the populated migration transaction, not a database downgrade.
   const before=reviewSnapshot(site)
   const migration=readFileSync("db/migrations/0008_cash_review.sql","utf8")
@@ -50,9 +55,11 @@ export function installPopulatedCashReview(site){
   site.query(migration.replace(/COMMIT;\s*$/,"ROLLBACK;"))
   assert.equal(site.query("SELECT to_regprocedure('cash_intent_v6(text,text,text,integer,text,timestamp with time zone,text,text,text,text,text,integer,text,text)') IS NULL"),"t")
   assert.deepEqual(reviewSnapshot(site),before)
-  site.query(migration)
-  assert.deepEqual(reviewSnapshot(site),before)
-  return {cases}
+  return ()=>{
+    assert.deepEqual(reviewSnapshot(site),before)
+    site.query(migration)
+    assert.deepEqual(reviewSnapshot(site),before)
+  }
 }
 
 function assertReviewGrants(site){
@@ -110,7 +117,7 @@ export async function checkPreReviewCases(site,mode,signal){
   console.log(site.site,mode,"populated unsupported and retired bindings held without allocation; scoped runtime sale passed")
 }
 
-export async function cutover(site,signal){
+export async function cutover(site,signal,installedStrict=false){
   const manager=token(site.jwt,site.site,"staff-manager-a")
   const request=()=>{
     const body=makeSaleBody(randomUUID(),"shift-synthetic-001")
@@ -134,15 +141,40 @@ export async function cutover(site,signal){
   const audit=await released.release(revision)
   await pending.prepare()
   const snapshot=()=>reviewSnapshot(site)
-  const before=snapshot()
+  let before=snapshot()
   const migration=readFileSync("db/migrations/0007_strict_cash.sql","utf8")
   assert.match(migration,/COMMIT;\s*$/)
   site.query(migration.replace(/COMMIT;\s*$/,"ROLLBACK;"))
   assert.equal(site.query("SELECT to_regprocedure('require_register_quote()') IS NULL"),"t")
-  await released.pay(409)
+  // Before 0008 the compatibility writer rejects releases after allocation.
+  // Check replay here and exercise rejection once strict guards are installed.
+  if(installedStrict)assert.deepEqual(await paid.pay(201),receipt)
+  else await released.pay(409)
   assert.deepEqual(snapshot(),before)
   signal?.throwIfAborted()
   site.query(migration)
+  if(installedStrict){
+    const strict=()=>site.query("SELECT to_regprocedure('require_register_quote()') IS NOT NULL")
+    assert.equal(strict(),"t")
+    // Exercise the running API before upgrading the strict database.
+    await request().pay(409)
+    assert.deepEqual(snapshot(),before)
+    const strictPaid=request()
+    await strictPaid.prepare()
+    const strictReceipt=await strictPaid.pay(201)
+    before=snapshot()
+    const commit=stageReview(site)
+    // An aborted upgrade must leave the strict writer and its replay path usable.
+    assert.equal(strict(),"t")
+    assert.deepEqual(await strictPaid.pay(201),strictReceipt)
+    await request().pay(409)
+    signal?.throwIfAborted()
+    commit()
+    assert.equal(strict(),"t")
+    assert.deepEqual(await strictPaid.pay(201),strictReceipt)
+    assertReviewGrants(site)
+    console.log(site.site,"installed 0007 to 0008 abort and reapply preserved records, sequences and grants")
+  }
   assert.deepEqual(await paid.pay(201),receipt)
   assert.deepEqual(await released.release(revision),audit)
   const original=allocation(site)

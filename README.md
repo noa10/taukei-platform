@@ -128,6 +128,13 @@ production rollback or independent cluster recovery.
 
 Run `node scripts/native.mjs smoke --kitchen --intents --strict-cash --restore-strict`
 with matching PostgreSQL tools including pg_dump and free loopback port 55433.
+For a second run, append `--installed-strict` to the smoke command above.
+This starts with populated 0006, commits 0007, settles a prepared sale under
+strict rules, then aborts and reapplies 0008. The API stays running. The test
+checks receipt replay, denial of unprepared sales, audit records, both sequences
+and runtime privileges. This rehearses transaction rollback on disposable
+databases. It does not downgrade a committed schema or a mobile app.
+
 Both installations reuse the same checkout IDs and keys to test isolation. Each
 runs both forced orderings and ten concurrent settlement/release attempts.
 The additional restore step deliberately disables the disposable A application login
