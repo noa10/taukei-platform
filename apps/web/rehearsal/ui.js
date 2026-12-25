@@ -322,11 +322,35 @@ function render() {
       .join("") +
     (staff ? "" : button("quote", "Review order", "primary"));
 }
+const settlementKey = "table-settlement";
+function verifySettlement(paid, {key,bill}) {
+  if (!paid || paid.key!==key || paid.bill!==bill.bill || paid.total!==bill.total ||
+      !Array.isArray(paid.allocations) || paid.allocations.length!==bill.numbers.length ||
+      paid.allocations.some((l,i)=>l.number!==bill.numbers[i] || l.amount!==bill.amounts[i] ||
+        !Number.isSafeInteger(l.amount) || l.amount<=0 ||
+        typeof l.receipt!=="string" || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(l.receipt)) ||
+      new Set(paid.allocations.map(l=>l.receipt)).size!==bill.numbers.length ||
+      paid.allocations.reduce((sum,l)=>sum+l.amount,0)!==bill.total)
+    throw Error("Unverified allocation. Refresh bills before retrying.");
+}
 async function load() {
   const id = ++serial;
   const data = await api(tab==="Bills"?"bills":tab==="Kitchen"?"kitchen":"view");
   if (id !== serial) return;
   if(tab==="Tables"&&!data.drawer&&staff&&tabs.includes("Drawer"))tabs.splice(tabs.indexOf("Drawer"),1)
+  if(tab==="Bills" && sessionStorage.getItem(settlementKey)!==null){
+    root.replaceChildren();
+    const saved=JSON.parse(sessionStorage.getItem(settlementKey));
+    const paid=data.payments.find(p=>p.key===saved.key);
+    if(paid){
+      verifySettlement(paid,saved);
+      sessionStorage.removeItem(settlementKey);
+      notice.textContent="Recovered verified settlement";
+    }else if(data.bills.some(b=>JSON.stringify(b)===JSON.stringify(saved.bill))){
+      data.bills=[saved.bill];
+      notice.textContent="Unconfirmed settlement. Retry the original bill only.";
+    }else throw Error("Settlement unresolved. Check receipts with a manager.");
+  }
   state = data;
   render();
   if (tab === "Tables" && state.sessions[table]?.expires > state.time) {
@@ -349,17 +373,13 @@ async function act(action) {
     await api(a, { table, generation:state.generations[table]??0, previous: state.sessions[table]?.token ?? null });
   if(a==="settle"){
     const bill=state.bills.find(b=>b.bill===k)
-    const ref="settle-"+JSON.stringify(bill)
-    const key=sessionStorage.getItem(ref)??crypto.randomUUID()
-    sessionStorage.setItem(ref,key)
-    const paid=await api("settle",{...bill,key})
-    if(paid.key!==key||paid.total!==bill.total||!Array.isArray(paid.allocations)||
-       JSON.stringify(paid.allocations.map(l=>l.number))!==JSON.stringify(bill.numbers)||
-       paid.allocations.some(l=>!l.receipt||!Number.isSafeInteger(l.amount)||l.amount<=0)||
-       new Set(paid.allocations.map(l=>l.receipt)).size!==bill.numbers.length||
-       paid.allocations.reduce((sum,l)=>sum+l.amount,0)!==bill.total)
-      throw Error("Unverified allocation. Refresh bills before retrying.")
-    sessionStorage.removeItem(ref)
+    const saved=JSON.parse(sessionStorage.getItem(settlementKey)??"null")??{key:crypto.randomUUID(),bill};
+    if(!bill || JSON.stringify(saved.bill)!==JSON.stringify(bill))
+      throw Error("Check the pending settlement first.");
+    sessionStorage.setItem(settlementKey,JSON.stringify(saved));
+    const paid=await api("settle",{...bill,key:saved.key});
+    verifySettlement(paid,saved);
+    sessionStorage.removeItem(settlementKey);
   }
   if (a === "review") {
     if (!$("form").reportValidity()) return;
@@ -446,7 +466,7 @@ async function run(a) {
     await act(a);
   } catch (e) {
     notice.textContent = e.message;
-    if (e.status === 403) {
+    if (e.status === 403 || e.status === 401) {
       root.replaceChildren();
       $("nav").replaceChildren();
     }

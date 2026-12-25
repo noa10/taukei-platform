@@ -2,8 +2,9 @@ import { preview } from "./server.mjs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 import { once } from "node:events";
-const tls=process.env.TEST_GATEWAY_DIR;
-const {server,admin}=tls?preview(undefined,await (await import("./test-gateway.mjs")).fixture(tls)):preview();
+const live=process.env.TAUKEI_LAB_DIR;
+const tls=live||process.env.TEST_GATEWAY_DIR;
+const {server,admin}=live?preview(undefined,(await import("./gateway.mjs")).gateway(live,Number(process.env.API_PORT))):tls?preview(undefined,await (await import("./test-gateway.mjs")).fixture(tls)):preview();
 server.listen(0, "127.0.0.1");
 await once(server, "listening");
 const base = "http://127.0.0.1:" + server.address().port;
@@ -76,7 +77,10 @@ try {
   await click(staff, "Simulate RM64.00");
   await staff.locator("#notice:not(:empty)").waitFor()
   assert.equal(lostBill,true)
-  await click(staff, "Simulate RM64.00");
+  await staff.reload()
+  await click(staff,"Bills")
+  await staff.getByText("Recovered verified settlement").waitFor()
+  assert.equal(await staff.evaluate(()=>sessionStorage.getItem("table-settlement")),null)
   await staff.getByText("Simulated RM64.00").waitFor();
   await staff.reload();
   await click(staff, "Bills");

@@ -28,6 +28,8 @@ export function gateway(dir, port) {
         res.on("error",reject);
         res.on("end",()=>{
           try {
+            if([401,403].includes(res.statusCode))
+              throw Object.assign(Error(staff?"Access denied":"Table session ended. Ask for a new code."),{status:res.statusCode});
             const body=JSON.parse(raw);
             if(res.statusCode!==201)throw Object.assign(Error(body.message||"Table unavailable"),{status:res.statusCode});
             resolve(body);

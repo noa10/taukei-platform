@@ -8,7 +8,7 @@ const timeout=()=>signal?AbortSignal.any([signal,AbortSignal.timeout(12000)]):Ab
 const cases=Array.from({length:12},()=>({checkoutId:randomUUID(),key:randomUUID()}))
 for(const site of [sites.a,sites.b]){
 const other=site===sites.a?sites.b:sites.a
-const cashier=site.token,manager=token(site.jwt,site.site,"staff-manager-a")
+const cashier=site.token,manager=token(site.jwt,site.site,"staff-manager-a",2)
 const ledger=()=>site.query("SELECT "+["checkouts","orders","payments","receipts","payment_allocations","checkout_requests","outbox_events"].map(t=>"(SELECT count(*) FROM "+t+")").join(",")).split("|").map(Number)
 const base="/cash/intents"
 const numbers=()=>site.query("SELECT last_value,is_called FROM order_number_seq; SELECT last_value,is_called FROM receipt_number_seq")
@@ -43,7 +43,7 @@ for(let i=0;i<12;i++){
   assert.equal((await call(base,cashier,{...sale,items:[{...sale.items[0],modifierIds:[]}]}))[0],409)
   assert.deepEqual(await call(path,manager,undefined,null),[200,intent])
   assert.equal((await call(path,cashier,undefined,randomUUID()))[0],409)
-  assert.equal((await call(path,token(other.jwt,other.site,"staff-manager-a")))[0],401)
+  assert.equal((await call(path,token(other.jwt,other.site,"staff-manager-a",2)))[0],401)
   const decision={revision:intent.revision,cashCollected:false,installationId:site.site,reason:"Synthetic drawer and customer checked"}
   const release=(who=manager,body=decision)=>call(path+"/release",who,body,null)
   assert.equal((await release(cashier))[0],403)
@@ -125,7 +125,7 @@ for(let i=0;i<12;i++){
     assert.deepEqual((await call(review,manager))[1].review,record)
     assert.equal(record.installationId,site.site)
     assert.equal((await call(review,cashier,undefined,null))[0],403)
-    const otherManager=token(other.jwt,other.site,"staff-manager-a")
+    const otherManager=token(other.jwt,other.site,"staff-manager-a",2)
     assert.equal((await call(review,otherManager,undefined,null))[0],401)
     const opposite=await fetch("http://127.0.0.1:"+other.apiPort+"/api/v1"+review,{
       headers:{Authorization:"Bearer "+otherManager},signal:timeout()})

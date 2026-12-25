@@ -40,11 +40,17 @@ done
   dc up -d --wait db
   sql -f /fixtures/migrations/0007_strict_cash.sql
   sql -f /fixtures/migrations/0010_drawer.sql
-  sql -f /fixtures/migrations/0011_membership.sql
+
   sql <tests/membership.sql
   sql -f /fixtures/migrations/0012_table_lab.sql
   up
   probe till 1 401
+  sql -c 'ALTER TABLE outlet_memberships DISABLE TRIGGER membership_rotation'
+  probe till 2 503
+  sql -c 'ALTER TABLE outlet_memberships ENABLE TRIGGER membership_rotation'
+  sql -c 'GRANT USAGE ON SCHEMA table_lab TO taukei_app'
+  probe till 2 503
+  sql -c 'REVOKE USAGE ON SCHEMA table_lab FROM taukei_app'
   sql -c 'GRANT UPDATE(price_sen) ON menu_items TO taukei_app'
   probe till 2 503
   sql -c 'REVOKE UPDATE(price_sen) ON menu_items FROM taukei_app'
@@ -59,6 +65,20 @@ done
   sql -c 'REVOKE EXECUTE ON FUNCTION api_confirm_cash FROM taukei_app'
   probe till 2 503
   sql -c 'GRANT EXECUTE ON FUNCTION api_confirm_cash TO taukei_app'
+  if [ "${TABLE_BROWSER:-no}" = yes ]; then
+    node --input-type=module <<'JS'
+import {token} from './scripts/token.mjs'
+import {writeFileSync} from 'node:fs'
+for(const role of ['manager','cashier','kitchen']){
+  writeFileSync(process.env.KEY_DIR+'/'+role+'.token',token(process.env.JWT_KEY,process.env.SITE,'staff-'+role+'-a',2),{mode:0o600,flag:'wx'})
+}
+JS
+    TAUKEI_LAB_DIR="$KEY_DIR" node apps/web/rehearsal/browser.mjs
+    test "$(sql -c 'SELECT count(*),sum(amount) FROM table_lab.payments')" = "1|6400"
+    test "$(sql -c 'SELECT count(*) FROM payments')" = 0
+    # Only this freshly created disposable project, before the independent three-ticket drill.
+    sql -c 'TRUNCATE table_lab.allocations, table_lab.payments, table_lab.service'
+  fi
   probe till 2 201
   probe other 2 403
   (cd "$KEY_DIR"

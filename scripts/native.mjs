@@ -652,7 +652,7 @@ function startSite(site,port,apiPort) {
   const owner = secret();
   const app = secret();
   const jwt = secret();
-  const state = sites[site] = {site,parent,root,data,port,postgresExe,heartbeat,events:"",token:token(jwt,site),jwt,apiPort,started:false,pid:null,launchAttempted:false,launchChildCreated:null,launchOutcome:null,postmaster:null,parentIdentity:null,rootIdentity:null,dataIdentity:null};
+  const state = sites[site] = {site,sessionVersion:1,parent,root,data,port,postgresExe,heartbeat,events:"",token:token(jwt,site),jwt,apiPort,started:false,pid:null,launchAttempted:false,launchChildCreated:null,launchOutcome:null,postmaster:null,parentIdentity:null,rootIdentity:null,dataIdentity:null};
   if (process.platform === "win32") {
     state.parentIdentity = pathIdentity(parent);
     state.rootIdentity = pathIdentity(root);
@@ -707,7 +707,12 @@ function startSite(site,port,apiPort) {
   } else query("\\i db/migrations/0008_cash_review.sql");
   query(`\\set site ${site}
     \\i db/seeds/0004_kitchen.sql`);
-  if(!installedStrict) query("\\i db/migrations/0009_readiness.sql");
+  if(!installedStrict) { query("\\i db/migrations/0009_readiness.sql"); rotateMembership(); }
+  function rotateMembership(){
+    query("\\i db/migrations/0011_membership.sql");
+    state.sessionVersion=2;
+    state.token=token(jwt,site,undefined,2);
+  }
   if ((command === "restore" || restoreStrict) && site === "a") {
     const args = ["-h",host,"-p",String(port),"-U","postgres","-w"];
     const options = {env:{...env,PGPASSWORD:owner}};
@@ -747,6 +752,7 @@ function startSite(site,port,apiPort) {
     }));
     commit();
     query("\\i db/migrations/0009_readiness.sql");
+    rotateMembership();
     launch(false);
     await ready(site);
   };
@@ -776,6 +782,7 @@ try {
     await readinessChecks(sites.b, sites.a.apiPort);
   }
   await smoke((site,input)=>sites[site].query(input),{a:sites.a.token,b:sites.b.token},{
+    sessionVersion:installedStrict?1:2,
     jwtKeys:{a:sites.a.jwt,b:sites.b.jwt},
     readWorkerLogs:site=>{
       const log = sites[site].events;
@@ -786,6 +793,7 @@ try {
     const { restoreDrill } = await import("./restore-drill.mjs");
     await restoreDrill(sites.a, sites.b);
   } else await authChecks((site,input)=>sites[site].query(input),{a:sites.a.token,b:sites.b.token},{
+    sessionVersion:installedStrict?1:2,
     jwtKeys:{a:sites.a.jwt,b:sites.b.jwt},
   });
   await Promise.all(["a","b"].map(ready));
@@ -844,9 +852,9 @@ try {
   if (command !== "restore") console.log("Native A/B passed including job isolation, post-commit loss, SQL reconciliation and auth/role boundaries");
   if (command==="up") {
     for (const state of Object.values(sites)) {
-      writeFileSync(join(state.root,"kitchen.token"),token(state.jwt,state.site,"staff-kitchen-a"),{flag:"wx",mode:0o600});
+      writeFileSync(join(state.root,"kitchen.token"),token(state.jwt,state.site,"staff-kitchen-a",2),{flag:"wx",mode:0o600});
       writeFileSync(join(state.root,"cashier.token"),state.token,{flag:"wx",mode:0o600});
-      writeFileSync(join(state.root,"manager.token"),token(state.jwt,state.site,"staff-manager-a"),{flag:"wx",mode:0o600});
+      writeFileSync(join(state.root,"manager.token"),token(state.jwt,state.site,"staff-manager-a",2),{flag:"wx",mode:0o600});
     }
     const closeProof = process.argv.includes("--mobile-proof")
       ? await (await import("../tests/mobile/response-loss.mjs")).serveResponseLoss(sites)

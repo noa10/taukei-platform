@@ -82,7 +82,7 @@ export async function checkPreReviewCases(site,mode,signal){
   const seeded=site.preReviewCases
   assert.ok(seeded,"Missing populated pre-0008 fixture for "+site.site)
   assertReviewGrants(site)
-  const manager=token(site.jwt,site.site,"staff-manager-a")
+  const manager=token(site.jwt,site.site,"staff-manager-a",2)
   async function call(path,key,auth,body){
     const response=await fetch("http://127.0.0.1:"+site.apiPort+"/api/v1/"+path,{
       method:body?"POST":"GET",
@@ -121,7 +121,7 @@ export async function checkPreReviewCases(site,mode,signal){
 }
 
 export async function cutover(site,signal,installedStrict=false){
-  const manager=token(site.jwt,site.site,"staff-manager-a")
+  let manager=token(site.jwt,site.site,"staff-manager-a",installedStrict?1:2)
   const request=()=>{
     const body=makeSaleBody(randomUUID(),"shift-synthetic-001")
     const key=randomUUID()
@@ -180,6 +180,7 @@ export async function cutover(site,signal,installedStrict=false){
     await request().pay(409)
     signal?.throwIfAborted()
     await site.upgradeRuntime(commit)
+    manager=token(site.jwt,site.site,"staff-manager-a",2)
     assert.equal(strict(),"t")
     assert.deepEqual(await strictPaid.pay(201),strictReceipt)
     assertReviewGrants(site)

@@ -3,6 +3,7 @@ services:
   worker:
     environment:
       TAUKEI_STRICT: required
+      TAUKEI_TABLE_LAB: "${TAUKEI_TABLE_LAB:-disabled}"
   api:
     user: "${TLS_UID:?}:${TLS_GID:?}"
     environment:

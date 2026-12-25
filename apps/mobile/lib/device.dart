@@ -18,7 +18,7 @@ TaukeiApiClient enrolledClient(
       key ?? File("${enrollment.path}/till.key").readAsBytesSync(),
     );
   final client = TaukeiApiClient(
-    basePathOverride: 'https://127.0.0.1:${site.port}',
+    basePathOverride: site.secureOrigin,
   );
   client.dio.options.followRedirects = false;
   client.dio.httpClientAdapter = IOHttpClientAdapter(

@@ -125,20 +125,20 @@ function quote(s, d) {
       if(d.action==="settle"){
         check(typeof d.key==="string"&&/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(d.key))
         const previous=s.payments.find(p=>p.key===d.key)
-        const request=JSON.stringify([d.bill,d.numbers,d.total])
+        const request=JSON.stringify([d.bill,d.numbers,d.total,d.amounts])
         if(previous){
           check(previous.actor===actor&&previous.request===request,"Reference conflict",409)
           return previous
         }
         const bill=bills(s).find(b=>b.bill===d.bill)
-        check(bill&&bill.total===d.total&&JSON.stringify(bill.numbers)===JSON.stringify(d.numbers),
+        check(bill&&JSON.stringify(bill.amounts)===JSON.stringify(d.amounts)&&bill.total===d.total&&JSON.stringify(bill.numbers)===JSON.stringify(d.numbers),
           "Bill changed. Confirm again.",409)
         const allocations=s.tickets.filter(t=>t.bill===bill.bill&&t.payment==="Unpaid").map(t=>{
           t.payment="Simulated"
           t.receipt=randomUUID()
           return {number:t.number,amount:t.total,receipt:t.receipt}
         })
-        const payment={key:d.key,actor,request,total:bill.total,allocations}
+        const payment={key:d.key,actor,request,bill:bill.bill,total:bill.total,allocations}
         s.payments.push(payment)
         return payment
       }
@@ -272,9 +272,10 @@ function bills(s){
  const byParty=new Map()
  for(const t of s.tickets){
    if(t.payment!=="Unpaid")continue
-   if(!byParty.has(t.bill))byParty.set(t.bill,{bill:t.bill,table:t.table,numbers:[],total:0})
+   if(!byParty.has(t.bill))byParty.set(t.bill,{bill:t.bill,table:t.table,numbers:[],amounts:[],total:0})
    const b=byParty.get(t.bill)
    b.numbers.push(t.number)
+   b.amounts.push(t.total)
    b.total+=t.total
  }
  return [...byParty.values()]

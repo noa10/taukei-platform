@@ -47,7 +47,7 @@ export function makeSaleBody(checkoutId, shiftId) {
   };
 }
 
-export async function authChecks(sql, tokens, { jwtKeys, ttlSeconds = 28800 } = {}) {
+export async function authChecks(sql, tokens, { jwtKeys, sessionVersion=2, ttlSeconds = 28800 } = {}) {
   const evidence = {
     a: { cases: [], sqlAssertions: [] },
     b: { cases: [], sqlAssertions: [] },
@@ -1325,11 +1325,11 @@ SELECT admin_bind_installation('auth-other-merchant', 'merchant-auth-other', 'ou
     expect(await api(site, "/auth/session", { cookie: session.sv.cookie }), 401, "SESSION_REVOKED", `${site} sv stale cookie`);
     expect(await api(site, `/checkouts/${ctx.bearerCheckoutId}`, { bearer: session.sv.token }), 401, "SESSION_REVOKED", `${site} sv stale bearer`);
     sql(site, `UPDATE outlet_memberships SET active=false WHERE staff_id='auth-session-membership' AND outlet_id='outlet-synthetic'`);
-    expect(await api(site, "/auth/session", { cookie: session.membership.cookie }), 403, "STAFF_FORBIDDEN", `${site} membership revoked cookie`);
-    expect(await api(site, `/checkouts/${ctx.bearerCheckoutId}`, { bearer: session.membership.token }), 403, "STAFF_FORBIDDEN", `${site} membership revoked bearer`);
+    expect(await api(site, "/auth/session", { cookie: session.membership.cookie }), ...(sessionVersion===1 ? [403,"STAFF_FORBIDDEN"] : [401,"SESSION_REVOKED"]), `${site} membership revoked cookie`);
+    expect(await api(site, `/checkouts/${ctx.bearerCheckoutId}`, { bearer: session.membership.token }), ...(sessionVersion===1 ? [403,"STAFF_FORBIDDEN"] : [401,"SESSION_REVOKED"]), `${site} membership revoked bearer`);
     sql(site, `UPDATE staff SET role='manager' WHERE id='auth-session-role'`);
-    expect(await api(site, "/auth/session", { cookie: session.role.cookie }), 403, "STAFF_FORBIDDEN", `${site} role drift cookie`);
-    expect(await api(site, `/checkouts/${ctx.bearerCheckoutId}`, { bearer: session.role.token }), 403, "STAFF_FORBIDDEN", `${site} role drift bearer`);
+    expect(await api(site, "/auth/session", { cookie: session.role.cookie }), ...(sessionVersion===1 ? [403,"STAFF_FORBIDDEN"] : [401,"SESSION_REVOKED"]), `${site} role drift cookie`);
+    expect(await api(site, `/checkouts/${ctx.bearerCheckoutId}`, { bearer: session.role.token }), ...(sessionVersion===1 ? [403,"STAFF_FORBIDDEN"] : [401,"SESSION_REVOKED"]), `${site} role drift bearer`);
 
     const logoutRowsBefore = sql(
       site,

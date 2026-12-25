@@ -74,7 +74,7 @@ export class AuthGuard implements CanActivate {
       },
       mode,
     );
-    if (process.env.TAUKEI_STRICT === "required" && !await this.database.ready())
+    if (!await this.database.ready())
       throw new ApiProblem("DATABASE_UNAVAILABLE","Register not ready",503);
     request.staff = staff;
     return true;

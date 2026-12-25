@@ -53,7 +53,7 @@ export class TableController {
         throw new ApiProblem("TABLE_CONFLICT",failure.message,failure.status);
       }
       if(!["view","kitchen","bills","quote"].includes(action))
-        await client.query("SELECT public.lab_store($1,$2,$3,$4)",[site,doc,actor,doc.payments[count]??null]);
+        await client.query("SELECT public.lab_store($1,$2,$3,$4,$5,$6,$7)",[site,req.headers.host?.toLowerCase(),staff?req.staff!.sessionVersion:null,action,doc,actor,doc.payments[count]??null]);
       if(staff&&action==="view")return {menu:doc.menu,generations:doc.generations,sessions:doc.sessions,revision:doc.revision,time:result.time};
       return result;
     });

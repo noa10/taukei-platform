@@ -6,6 +6,14 @@ import 'package:tauke_merchant/device.dart';
 import 'package:tauke_merchant/register_api.dart';
 
 void main() {
+  test('durable checkout rejects transport changes', () {
+    final attempt = Attempt.begin(Installation.a);
+    final data = attempt.toJson();
+    final secure = const String.fromEnvironment('TAUKEI_TRANSPORT') == 'mtls';
+    expect(data['origin'], secure ? 'https://127.0.0.1:3101' : 'http://127.0.0.1:3101');
+    data['origin'] = secure ? 'http://127.0.0.1:3101' : 'https://127.0.0.1:3101';
+    expect(() => Attempt.decode(data), throwsFormatException);
+  });
   test(
     'synthetic TLS requires enrollment and rejects a removed device',
     () async {

@@ -43,7 +43,9 @@ await call('manager','assign',{generation:1,previous:session,table:5})
 await call('guest','view',{},403)
 const [bill]=(await call('cashier','bills')).bills
 assert.equal(bill.total,8500)
+assert.deepEqual(bill.amounts,[6000,1500,1000])
 const sale={...bill,key:randomUUID()}
+await call('cashier','settle',{...sale,amounts:[1500,6000,1000]},409)
 await call('cashier','settle',{...sale,numbers:[1]},409)
 // Drop the winning response after the server processes it. Recover from
 // the original key and require the other key to conflict.

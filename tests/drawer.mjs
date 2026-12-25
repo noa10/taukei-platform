@@ -19,7 +19,8 @@ async function drawer(data,code=data?201:200,cashier=false){
   assert.equal(res.statusCode,code,body.code)
   return body
 }
-const event=(kind,amountSen)=>({kind,amountSen,eventId:randomUUID(),installationId:SITE,reason:'Synthetic count rehearsal'})
+let observed=(await drawer()).observed
+const event=(kind,amountSen)=>({observed,kind,amountSen,eventId:randomUUID(),installationId:SITE,reason:'Synthetic count rehearsal'})
 await drawer(undefined,403,true)
 assert.equal((await drawer()).expectedSen,23000)
 const move=event('movement',-500)
@@ -27,6 +28,8 @@ const [one,two]=await Promise.all([drawer(move),drawer(move)])
 assert.deepEqual(one,two)
 assert.equal(one.expectedSen,22500)
 await drawer({...move,amountSen:-501},409)
+await drawer(event('count',22500),409)
+observed=(await drawer()).observed
 const count=event('count',SITE==='a'?22500:22499)
 const closed=await drawer(count)
 assert.equal(closed.state,SITE==='a'?'balanced':'hold')

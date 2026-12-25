@@ -7,6 +7,8 @@ export async function readinessChecks({query,heartbeat,apiPort}, otherPort) {
   const probe = port => fetch(`http://127.0.0.1:${port}/api/v1/health/ready`,
     {signal:AbortSignal.timeout(2500)}).then(r=>r.status);
   for (const [breakScope,restore] of [
+    ["GRANT pg_monitor TO taukei_app","REVOKE pg_monitor FROM taukei_app"],
+    ["ALTER TABLE outlet_memberships DISABLE TRIGGER membership_rotation","ALTER TABLE outlet_memberships ENABLE TRIGGER membership_rotation"],
     ["UPDATE installations SET active=false","UPDATE installations SET active=true"],
     ["UPDATE installations SET allowed_host='invalid.example'",`UPDATE installations SET allowed_host='127.0.0.1:${apiPort}'`],
     ["GRANT EXECUTE ON FUNCTION cash_intent_v6 TO taukei_app","REVOKE EXECUTE ON FUNCTION cash_intent_v6 FROM taukei_app"],

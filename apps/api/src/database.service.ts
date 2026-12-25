@@ -56,8 +56,9 @@ export class DatabaseService implements OnModuleDestroy {
     const sale = "(text,text,text,text,text,jsonb,text,integer,timestamptz)";
     const strict = process.env.TAUKEI_STRICT === "required";
     const required = [
-      ...(process.env.TAUKEI_TABLE_LAB==="synthetic" ? ["public.lab_open(text,text,text,integer,text)", "public.lab_store(text,jsonb,text,jsonb)"] : []),
-      ...(strict ? ["public.api_drawer(text,text,text,integer,text,timestamptz,text,text,uuid,integer,text)"] : []),
+      "public.api_installation_ready(text,text[])",
+      ...(process.env.TAUKEI_TABLE_LAB==="synthetic" ? ["public.lab_open(text,text,text,integer,text)", "public.lab_store(text,text,integer,text,jsonb,text,jsonb)"] : []),
+      ...(strict ? ["public.api_drawer(text,text,text,integer,text,timestamptz,text,text,uuid,integer,text,text)"] : []),
       "public.api_authorize_bearer(text,text,text,integer,timestamptz)",
       "public.api_create_web_session(text,text,text,integer,text,timestamptz,timestamptz)",
       "public.api_resolve_web_session(text,text,text,timestamptz)",
@@ -80,22 +81,29 @@ export class DatabaseService implements OnModuleDestroy {
     try {
       const { rows: [row] } = await (client ?? this.pool).query<{ ready: boolean }>(`
         SELECT current_user = 'taukei_app'
+          AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname=current_user AND
+            (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls))
+          AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=current_user::regrole)
+          AND NOT EXISTS (SELECT FROM pg_proc WHERE pronamespace='public'::regnamespace
+            AND (proowner=current_user::regrole OR (prosecdef AND has_function_privilege(oid,'EXECUTE')
+              AND NOT oid = ANY(ARRAY(SELECT to_regprocedure(sig)::oid FROM unnest($3::text[]) f(sig))))))
           AND NOT has_table_privilege('public.payments', 'INSERT,UPDATE,DELETE,TRUNCATE')
           AND NOT has_sequence_privilege('public.receipt_number_seq','USAGE,UPDATE')
           AND NOT has_sequence_privilege('public.order_number_seq','USAGE,UPDATE')
           AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.checkout_requests'::regclass
             AND tgname='cash_intent_guard' AND tgenabled IN ('O','A')
             AND tgfoid='public.enforce_cash_intent()'::regprocedure AND tgtype=7 AND tgqual IS NULL)
-          AND NOT EXISTS (SELECT FROM pg_class c WHERE c.relnamespace='public'::regnamespace
+          AND NOT EXISTS (SELECT FROM pg_class c WHERE c.relnamespace IN ('public'::regnamespace,to_regnamespace('table_lab'))
             AND c.relkind IN ('r','p') AND (has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE')
               OR has_any_column_privilege(c.oid,'INSERT,UPDATE')))
-          AND (NOT $5::boolean OR (to_regprocedure('public.require_register_quote()') IS NOT NULL AND
+          AND
             EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.outlet_memberships'::regclass
               AND tgname='membership_rotation' AND tgenabled IN ('O','A') AND tgtype=25 AND tgqual IS NULL
               AND tgfoid=to_regprocedure('public.revoke_membership_sessions()')) AND
             EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.staff'::regclass
               AND tgname='staff_rotation' AND tgenabled IN ('O','A') AND tgtype=19 AND tgqual IS NULL
               AND tgfoid=to_regprocedure('public.advance_staff_version()')) AND
+            (NOT $5::boolean OR (to_regprocedure('public.require_register_quote()') IS NOT NULL AND
             EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.cash_intents'::regclass
               AND tgname='drawer_open' AND tgenabled IN ('O','A') AND tgtype=7 AND tgqual IS NULL
               AND tgfoid=to_regprocedure('public.guard_drawer_intent()'))))
@@ -104,6 +112,9 @@ export class DatabaseService implements OnModuleDestroy {
               AND tgenabled IN ('O','A') AND tgtype=7 AND tgqual IS NULL AND (tgrelid,tgname) IN
                 (('public.checkouts'::regclass,'register_checkout'),('public.cash_intents'::regclass,'register_quote'),
                  ('public.checkout_requests'::regclass,'register_settlement'))))
+          AND NOT EXISTS (SELECT FROM pg_namespace n WHERE n.nspname='table_lab'
+            AND has_schema_privilege(n.oid,'USAGE,CREATE'))
+          AND NOT has_schema_privilege('public','CREATE')
           AND public.api_installation_ready($1, $2)
           AND has_table_privilege('public.menu_items', 'SELECT')
           AND NOT EXISTS (

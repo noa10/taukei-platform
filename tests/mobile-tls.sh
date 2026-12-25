@@ -14,4 +14,4 @@ for id in server till other; do
   openssl x509 -req -in "$id.csr" -CA ca.crt -CAkey ca.key -CAcreateserial -days 1 -extfile ext -out "$id.crt"
 done
 cd "$repo/apps/mobile"
-TAUKEI_TLS_TEST_DIR="$tmp" flutter test --no-pub -r expanded test/device_test.dart
+TAUKEI_TLS_TEST_DIR="$tmp" flutter test --dart-define=TAUKEI_TRANSPORT=mtls --no-pub -r expanded test/device_test.dart

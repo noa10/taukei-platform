@@ -11,18 +11,6 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
       AND m.active AND o.active
   )
 $$;
-CREATE FUNCTION advance_staff_version() RETURNS trigger LANGUAGE plpgsql
-SET search_path=pg_catalog,public AS $$
-BEGIN
-  IF NEW.session_version < OLD.session_version THEN RAISE EXCEPTION 'SESSION_REVOKED'; END IF;
-  IF NEW.role<>OLD.role OR NEW.active<>OLD.active THEN
-    NEW.session_version:=greatest(NEW.session_version,OLD.session_version+1);
-  END IF;
-  RETURN NEW;
-END $$;
-REVOKE ALL ON FUNCTION advance_staff_version FROM PUBLIC;
-CREATE TRIGGER staff_rotation BEFORE UPDATE ON staff FOR EACH ROW EXECUTE FUNCTION advance_staff_version();
-
 CREATE TABLE drawer_events (
   event_id uuid PRIMARY KEY,
   installation_id text NOT NULL REFERENCES installations,
@@ -50,7 +38,7 @@ CREATE TRIGGER drawer_open BEFORE INSERT ON cash_intents
 FOR EACH ROW EXECUTE FUNCTION guard_drawer_intent();
 
 CREATE FUNCTION api_drawer(inst text, hostname text, who text, ver integer, sess text,
-  at_time timestamptz, sid text, operation text, eid uuid, amount integer, evidence text)
+  at_time timestamptz, sid text, operation text, eid uuid, amount integer, evidence text, observed text)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
 DECLARE
   ctx jsonb;
@@ -60,6 +48,7 @@ DECLARE
   moved bigint;
   expected bigint;
   result jsonb;
+  revision text;
 BEGIN
   ctx := taukei_auth_context(inst,hostname,who,ver,sess,at_time);
   IF coalesce(ctx->>'role','') NOT IN ('manager','owner') THEN RETURN NULL; END IF;
@@ -79,7 +68,7 @@ BEGIN
       THEN RETURN NULL; END IF;
     SELECT * INTO prior FROM drawer_events WHERE event_id=eid;
     IF FOUND THEN
-      IF (prior.shift_id,prior.actor,prior.kind,prior.amount_sen,prior.note)
+      IF prior.snapshot->>'observed' IS DISTINCT FROM observed OR (prior.shift_id,prior.actor,prior.kind,prior.amount_sen,prior.note)
         IS DISTINCT FROM (sid,who,operation,amount,evidence) THEN RETURN NULL; END IF;
       RETURN prior.snapshot;
     END IF;
@@ -88,10 +77,14 @@ BEGIN
   SELECT coalesce(sum(p.total_sen),0) INTO sales FROM payments p JOIN orders o USING(sale_id)
     WHERE o.shift_id=sid AND p.status='settled' AND p.method='cash';
   SELECT coalesce(sum(amount_sen),0) INTO moved FROM drawer_events WHERE shift_id=sid AND kind='movement';
+  SELECT count(*)::text || ':' || (SELECT count(*) FROM drawer_events WHERE shift_id=sid)
+    INTO revision FROM payments p JOIN orders o USING(sale_id)
+    WHERE o.shift_id=sid AND p.status='settled' AND p.method='cash';
+  IF operation<>'read' AND observed IS DISTINCT FROM revision THEN RETURN NULL; END IF;
   IF operation='movement' THEN moved:=moved+amount; END IF;
   expected:=sh.opening_float_sen+sales+moved;
   IF expected<0 OR expected>2147483647 THEN RETURN NULL; END IF;
-  result:=jsonb_build_object('shiftId',sid,'installationId',inst,'openingSen',sh.opening_float_sen,
+  result:=jsonb_build_object('observed',revision,'shiftId',sid,'installationId',inst,'openingSen',sh.opening_float_sen,
     'cashSalesSen',sales,'movementSen',moved,'expectedSen',expected,'state','open');
   IF operation='read' THEN RETURN result; END IF;
   result:=result||jsonb_build_object('eventId',eid,'manager',who,'recordedAt',clock_timestamp());

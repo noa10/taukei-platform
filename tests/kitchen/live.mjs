@@ -8,7 +8,7 @@ import { makeSaleBody } from "../../scripts/auth-checks.mjs"
 import { KitchenBoard } from "../../apps/web/src/kitchen-board.ts"
 
 const bearer = value => ({ authorization: "Bearer " + value })
-const cook = site => bearer(token(site.jwt, site.site, "staff-kitchen-a"))
+const cook = site => bearer(token(site.jwt, site.site, "staff-kitchen-a",site.sessionVersion))
 const call = (site, path, headers = cook(site), options = {}) =>
   fetch(`http://127.0.0.1:${site.apiPort}/api/v1${path}`, {
     headers, signal: AbortSignal.timeout(8000), ...options,
@@ -115,7 +115,7 @@ async function checkSite(site, other) {
     // Even a completed worker notification inside a rolled-back transaction
     // cannot make a ticket appear. The next frame must be the real sale.
     sql(`BEGIN;
-      SELECT api_create_sale_scoped('${site.site}','127.0.0.1:${site.apiPort}','staff-cashier-a',1,NULL,
+      SELECT api_create_sale_scoped('${site.site}','127.0.0.1:${site.apiPort}','staff-cashier-a',${site.sessionVersion},NULL,
         '${checkout}', 'shift-synthetic-001','${key}',repeat('d',64),
         '${JSON.stringify(payment.items)}','cash',2000,now());
       UPDATE outbox_events SET status='publishing',claimed_by='rollback'
@@ -209,7 +209,7 @@ async function checkSite(site, other) {
       assert.equal(await second.next(),null)
       assert.equal((await call(site,"/kitchen/tickets")).status,401)
     } finally {
-      sql("UPDATE staff SET session_version=1 WHERE id='staff-kitchen-a'")
+      site.sessionVersion++
     }
     assert.equal(ledger(site),held)
     assert.deepEqual(await snapshot(other),foreign)
