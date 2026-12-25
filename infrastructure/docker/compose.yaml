@@ -6,6 +6,7 @@ x-runtime: &runtime
     db:
       condition: service_healthy
   environment: &env
+    API_ALLOWED_HOSTS: 127.0.0.1:${API_PORT:?}
     INSTALLATION_ID: ${SITE:?}
     DATABASE_URL: postgres://taukei_app:${APP_PASSWORD:?}@db/taukei
 services:

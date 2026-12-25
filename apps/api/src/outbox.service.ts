@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { Inject, Injectable } from "@nestjs/common";
 import { APP_CONFIG, AppConfig } from "./config";
 import { DatabaseService } from "./database.service";
@@ -29,10 +29,15 @@ export class OutboxService {
     );
     while (!signal.aborted) {
       try {
-        const claimed = await this.database.query<ClaimedEvent>(
-          "SELECT * FROM worker_claim_events($1::text, $2::integer)",
-          [this.config.workerId, 20],
-        );
+        const claimed = await this.database.transaction(async client => {
+          await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+          if (!(await this.database.ready(client))) throw new Error("Worker database not ready");
+          const { rows } = await client.query<ClaimedEvent>(
+            "SELECT * FROM worker_claim_events($1::text, $2::integer)",
+            [this.config.workerId, 20],
+          );
+          return rows;
+        });
         writeFileSync(process.env.WORKER_HEARTBEAT ?? "/tmp/poll", "");
         for (const notification of claimed) {
           try {
@@ -76,6 +81,7 @@ export class OutboxService {
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
+        rmSync(process.env.WORKER_HEARTBEAT ?? "/tmp/poll", { force: true });
         console.error(`Worker polling failed: ${message}`);
         await new Promise((resolve) => setTimeout(resolve, Math.max(1000, this.config.workerPollMs)));
       }

@@ -697,6 +697,7 @@ function startSite(site,port,apiPort) {
   } else query("\\i db/migrations/0008_cash_review.sql");
   query(`\\set site ${site}
     \\i db/seeds/0004_kitchen.sql`);
+  query("\\i db/migrations/0009_readiness.sql");
   if ((command === "restore" || restoreStrict) && site === "a") {
     const args = ["-h",host,"-p",String(port),"-U","postgres","-w"];
     const options = {env:{...env,PGPASSWORD:owner}};
@@ -713,7 +714,7 @@ function startSite(site,port,apiPort) {
         PORT:String(apiPort),API_HOST:host,INSTALLATION_ID:site,BRAND_NAME:`Synthetic ${site}`,
         DATABASE_URL:`postgres://taukei_app:${app}@${host}:${port}/taukei`,
         WORKER_ID:`worker-${site}`,WORKER_HEARTBEAT:heartbeat,AUTH_JWT_SECRET:entry==="main"?jwt:"",
-        API_ALLOWED_HOSTS:entry==="main"?`${host}:${apiPort}`:""}
+        API_ALLOWED_HOSTS:`${host}:${apiPort}`}
     });
     children.push(child);
     child.stdout.on("data",chunk=>{
@@ -742,6 +743,11 @@ try {
   startSite("a",55431,3101);
   startSite("b",55432,3102);
   await Promise.all(["a","b"].map(ready));
+  if (command === "smoke") {
+    const { readinessChecks } = await import("../tests/readiness.mjs");
+    await readinessChecks(sites.a, sites.b.apiPort);
+    await readinessChecks(sites.b, sites.a.apiPort);
+  }
   await smoke((site,input)=>sites[site].query(input),{a:sites.a.token,b:sites.b.token},{
     jwtKeys:{a:sites.a.jwt,b:sites.b.jwt},
     readWorkerLogs:site=>{

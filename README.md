@@ -108,7 +108,7 @@ The legacy compatibility and kitchen probes run before cutover. The test populat
 a legacy receipt, a released intent and a pending intent, rolls back the migration transaction,
 checks the existing release, then commits migration 0007 and tests replay and rejection.
 Use `node scripts/native.mjs up --strict-cash --mobile-proof` for interactive tests.
-Native and Docker defaults apply 0006 and then 0008 in compatibility mode. The optional native
+Native and Docker defaults apply 0006, 0008 and 0009 in compatibility mode. The optional native
 `--strict-cash` flag adds 0007. Apply 0008 before updating clients, including installations that
 already applied 0007. Do not remove the strict guards from an upgraded database.
 
@@ -161,3 +161,40 @@ fault and restart coverage for malformed or conflicting responses, and observed
 physical-device handover and signed-device acceptance. A host SQLite experiment does
 not establish mobile filesystem durability. Real TLS, deployment and production
 rollback remain separate gates.
+
+### Existing synthetic volumes and readiness
+
+Docker initialization runs once. Keep the same project name, volume and credentials.
+Stop traffic, drain the outbox, stop API and worker, and take an owner backup.
+Verify restoration in isolation before proceeding. Check the installation, bound
+host, migration history and strict policy against independent records. If unknown
+or partially applied, keep writers fenced. Never reinitialize a populated volume.
+
+For a verified 0008 volume missing 0009, from the project root with the original
+site environment and Compose project selected, run once as the migration owner.
+
+```sh
+docker compose -f infrastructure/docker/compose.yaml exec -T db \
+  psql -X -v ON_ERROR_STOP=1 -U postgres -d taukei -f /fixtures/migrations/0009_readiness.sql
+```
+
+Older installations need the reviewed 0008 upgrade first. Preserve 0007 where
+installed. Do not run competing migrations. On failure leave services stopped,
+inspect the transaction and verify the schema before retry. Rebuild both services.
+Workers now require API_ALLOWED_HOSTS including the canonical bound host.
+Check readiness, fresh worker heartbeat, original receipt replay and unchanged
+payment counts before allowing more synthetic writes. Readiness does not prevent
+direct API calls. Keep traffic fenced separately. Loss of the entire optional
+strict policy cannot be distinguished from compatibility mode by this probe.
+
+For recovery, stop both processes, disable the source runtime login, verify zero
+sessions, dump, and fence source connections from a maintenance database. Restore
+into a fresh cluster with restricted roles. Compare ledger, outbox and sequences
+before starting replacement processes. Return by repeating the procedure with
+the latest writer into another fresh cluster. Never reopen a stale writer.
+
+Android remains a loopback debug fixture. A missing remote checkout after a stored
+receipt requires manager reconciliation even after a subsequent match. Preserve
+the journal and change evidence. Never clear app data to release a hold. External
+TLS, trusted device enrollment, secure session custody and witnessed cash/change
+reconciliation remain prerequisites for any live pilot.
