@@ -461,6 +461,10 @@ async function act(action) {
 async function run(a) {
   if (busy) return;
   busy = true;
+  // Render can replace the buttons before QR generation finishes.
+  // Keep both current and replacement controls unavailable until settled.
+  $("main").inert = true;
+  $("main").setAttribute("aria-busy", "true");
   notice.textContent = "";
   try {
     await act(a);
@@ -471,6 +475,8 @@ async function run(a) {
       $("nav").replaceChildren();
     }
   } finally {
+    $("main").inert = false;
+    $("main").removeAttribute("aria-busy");
     busy = false;
   }
 }

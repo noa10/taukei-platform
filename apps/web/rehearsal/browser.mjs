@@ -62,7 +62,10 @@ try {
     true,
   );
   await click(staff, "Tables");
+  const rotated = staff.waitForResponse(r => r.url().endsWith("/preview") &&
+    r.request().postDataJSON()?.action === "assign");
   await click(staff, "Rotate code");
+  assert.equal((await rotated).ok(),true);
   await guest.reload();
   await guest.getByText(/session ended/).waitFor();
   await click(staff, "Bills");
