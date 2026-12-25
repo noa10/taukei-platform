@@ -1,3 +1,4 @@
+import { deviceGate } from "./device";
 import "reflect-metadata";
 import { ValidationPipe } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
@@ -8,10 +9,13 @@ import { APP_CONFIG, AppConfig } from "./config";
 import { ProblemFilter } from "./errors";
 
 async function bootstrap(): Promise<void> {
+  const gate = deviceGate(process.env);
   const app = await NestFactory.create(AppModule, {
     logger: ["log", "warn", "error"],
     rawBody: true,
+    httpsOptions: gate?.httpsOptions,
   });
+  if (gate) app.use(gate.verify);
   const config = app.get<AppConfig>(APP_CONFIG);
   app.setGlobalPrefix(API_PREFIX);
   app.useGlobalPipes(

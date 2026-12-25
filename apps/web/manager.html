@@ -25,6 +25,12 @@
     <label>Business date<input type="date" id="day" required></label></div>
     <div class="row"><span id="updated"></span><div class="actions"><button id="refresh">Refresh</button><button id="export">Export CSV</button></div></div>
     <dl id="totals" aria-live="polite"></dl>
+    <section id="balance" hidden>
+      <h2>Daily cash check</h2>
+      <p>Count sales cash for the whole outlet on the selected date. Exclude the opening float and unrelated cash movements. This comparison is temporary and cannot clear a hold.</p>
+      <label>Counted sales cash (RM)<input id="counted" inputmode="decimal" autocomplete="off" placeholder="0.00"></label>
+      <output id="variance" for="counted" aria-live="polite"></output>
+    </section>
     <article>
       <p class="label">Manager review</p><h2>Check a receipt</h2>
       <p>Search any business date at this outlet. A receipt cannot prove the cashier took cash or gave change.</p>

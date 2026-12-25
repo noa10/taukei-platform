@@ -1,5 +1,5 @@
 import {expect,it} from "vitest"
-import {businessDay,checkedIntent,summary,validDay,validId} from "./review"
+import {cashCheck,businessDay,checkedIntent,summary,validDay,validId} from "./review"
 
 it("rolls over at Malaysian midnight",()=>{
   expect(businessDay(new Date("2026-12-31T15:59:59Z"))).toBe("2026-12-31")
@@ -31,4 +31,12 @@ it("rejects incomplete manager intent evidence before offering a release",()=>{
   expect(checkedIntent(valid,"_checkout","a").state).toBe("prepared")
   for(const patch of [{cashier:undefined},{cashier:"bad/path"},{shiftId:""},{preparedAt:"bad"},{tenderedSen:NaN},{tenderedSen:-1},{revision:"x".repeat(36)},{state:"unknown"},{state:"released"}])
     expect(()=>checkedIntent({...valid,...patch},"_checkout","a")).toThrow()
+})
+
+it("compares counted sales in exact sen without treating blank input as zero",()=>{
+  expect(cashCheck("",0)).toBe("")
+  expect(cashCheck("0",0)).toMatch(/matches/)
+  expect(cashCheck("14.99",1500)).toMatch(/^Short by RM0.01/)
+  expect(cashCheck("15.01",1500)).toMatch(/^Over by RM0.01/)
+  expect(cashCheck("15.001",1500)).toMatch(/^Enter/)
 })

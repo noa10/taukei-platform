@@ -1,3 +1,4 @@
+import {parseCashToSen,formatSen} from "./money"
 import {isRecord} from "./validation"
 
 export function businessDay(now:Date):string {
@@ -45,4 +46,13 @@ export function checkedIntent(data:unknown,id:string,installation:string) {
   }
   return {checkoutId:id,installationId:installation,revision:data.revision,cashier:data.cashier,
     shiftId:data.shiftId,preparedAt:data.preparedAt,tenderedSen:data.tenderedSen,state:data.state,audit}
+}
+
+export function cashCheck(value:string,expected:number):string {
+  if(!value.trim())return ""
+  const counted=parseCashToSen(value)
+  if(counted===null)return "Enter a valid cash amount with up to two decimal places."
+  const delta=counted-expected
+  if(delta===0)return "Count matches recorded sales."
+  return (delta<0?"Short by ":"Over by ")+formatSen(Math.abs(delta))+". Recount and investigate before closing."
 }

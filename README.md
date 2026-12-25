@@ -210,3 +210,17 @@ receipt requires manager reconciliation even after a subsequent match. Preserve
 the journal and change evidence. Never clear app data to release a hold. External
 TLS, trusted device enrollment, secure session custody and witnessed cash/change
 reconciliation remain prerequisites for any live pilot.
+
+### Synthetic device and cash checks
+
+For a standalone API rehearsal, supply all four environment variables together.
+
+- TAUKEI_MTLS_KEY and TAUKEI_MTLS_CERT point to the PEM server key and certificate chain.
+- TAUKEI_MTLS_CA points to a dedicated client CA PEM.
+- TAUKEI_MTLS_PINS contains comma-separated colon-delimited SHA256 leaf fingerprints for this installation. Obtain each from a separately verified client certificate with `openssl x509 -in device.crt -noout -fingerprint -sha256`, taking only the value after the equals sign.
+
+Keep keys out of source control. With any of these variables present incomplete configuration stops startup. With none present the existing HTTP mode remains. Bind API_HOST to 127.0.0.1 for testing. TLS 1.3 requires a trusted client certificate, and each request requires an enrolled fingerprint including health and docs. Staff access still requires normal credentials. To remove a device remove its pin and restart all listeners, terminating old sessions. Stop the service if no enrolled devices remain. Never clear all variables to revoke access.
+
+Run `bash tests/device.sh` after `pnpm build` with OpenSSL 3. This opt-in API experiment does not provision device keys, authenticate hardware, or update Compose probes, Vite or Android clients. Keep it separate from the HTTP fixtures.
+
+The manager daily cash check compares counted net sales cash with the selected outlet day's recorded cash sales. Refresh after stopping sales and exclude float and other movements. The count clears on report reload or lock. There is no persisted count, drawer close, custody transfer or payment adjustment.

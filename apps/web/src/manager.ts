@@ -1,7 +1,7 @@
 import "./manager.css"
 import {createCashierApi} from "./api"
 import {formatSen} from "./money"
-import {businessDay,checkedIntent,summary,validDay,validId} from "./review"
+import {cashCheck,businessDay,checkedIntent,summary,validDay,validId} from "./review"
 
 const el=(id:string)=>document.getElementById(id)!
 const input=(id:string)=>el(id) as HTMLInputElement
@@ -28,6 +28,10 @@ function lock(reason=""){
   input("token").value=""
   clearReceipt()
   el("updated").textContent=""
+  el("balance").hidden=true
+  input("counted").value=""
+  input("counted").oninput=null
+  el("variance").textContent=""
   el("totals").replaceChildren()
   el("scope").textContent="Manager access"
   el("access").hidden=false
@@ -112,6 +116,10 @@ async function review(action:"refresh"|"export"|"lookup"){
   const timeout=setTimeout(()=>run.abort(),12000)
   busy(true)
   message.textContent="Checking access and sales…"
+  el("balance").hidden=true
+  input("counted").value=""
+  input("counted").oninput=null
+  el("variance").textContent=""
   el("totals").replaceChildren()
   el("updated").textContent=""
   async function get(path:string){
@@ -148,6 +156,10 @@ async function review(action:"refresh"|"export"|"lookup"){
       "Total sales":formatSen(totals.totalSen),"Transactions":String(totals.saleCount),
       "Cash received":formatSen(totals.tenderedSen),"Change":formatSen(totals.changeSen),
     })
+    el("balance").hidden=false
+    input("counted").oninput=()=>{
+      el("variance").textContent=cashCheck(input("counted").value,totals.totalSen)
+    }
     el("updated").textContent=totals.saleCount?"Sales for "+date:"No sales recorded for "+date
     el("scope").textContent=site.brandName+" · "+installation.toUpperCase()
     el("access").hidden=true
