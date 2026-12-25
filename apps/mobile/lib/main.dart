@@ -57,8 +57,18 @@ Future<void> main() async {
   if (mode == 'mtls') {
     try {
       final dir = Directory('${await getDatabasesPath()}/device-${site.name}');
-      enrolledClient(site, dir).dio.close(force: true);
-      api = MerchantApi(site, clientFactory: (_) => enrolledClient(site, dir));
+      final key = Platform.isAndroid
+          ? await const MethodChannel("taukei/device")
+                .invokeMethod<Uint8List>("open", site.name)
+          : null;
+      if (Platform.isAndroid && key == null) {
+        throw StateError("Missing enrollment");
+      }
+      enrolledClient(site, dir, key: key).dio.close(force: true);
+      api = MerchantApi(
+        site,
+        clientFactory: (_) => enrolledClient(site, dir, key: key),
+      );
     } catch (_) {
       runApp(
         const MaterialApp(

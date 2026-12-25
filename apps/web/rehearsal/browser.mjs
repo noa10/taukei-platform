@@ -2,7 +2,8 @@ import { preview } from "./server.mjs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 import { once } from "node:events";
-const { server, admin } = preview();
+const tls=process.env.TEST_GATEWAY_DIR;
+const {server,admin}=tls?preview(undefined,await (await import("./test-gateway.mjs")).fixture(tls)):preview();
 server.listen(0, "127.0.0.1");
 await once(server, "listening");
 const base = "http://127.0.0.1:" + server.address().port;
@@ -63,6 +64,24 @@ try {
   await click(staff, "Rotate code");
   await guest.reload();
   await guest.getByText(/session ended/).waitFor();
+  await click(staff, "Bills");
+  let lostBill=false
+  await staff.route("**/preview",async route=>{
+    if(!lostBill&&route.request().postDataJSON().action==="settle"){
+      lostBill=true
+      await route.fetch()
+      await route.abort()
+    }else await route.continue()
+  })
+  await click(staff, "Simulate RM64.00");
+  await staff.locator("#notice:not(:empty)").waitFor()
+  assert.equal(lostBill,true)
+  await click(staff, "Simulate RM64.00");
+  await staff.getByText("Simulated RM64.00").waitFor();
+  await staff.reload();
+  await click(staff, "Bills");
+  await staff.getByText("Simulated RM64.00").waitFor();
+  if(!tls){
   await click(staff, "Drawer");
   await staff.locator("[name=count]").fill("19900");
   await staff.locator("[name=reason]").fill("Practice shortage");
@@ -75,6 +94,7 @@ try {
   await staff.locator("[name=reason]").fill("Witness requested");
   await click(staff, "Reopen review");
   await staff.getByText("Reopened", { exact: true }).waitFor();
+  }
   console.log(
     "Chrome guest and staff passed: stale price, dropped reply, retry, reconnect, kitchen, rotation",
   );

@@ -1,3 +1,4 @@
+import {gateway} from "./gateway.mjs";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -5,8 +6,7 @@ import { pathToFileURL } from "node:url";
 import QRCode from "qrcode";
 import { shop } from "./service.mjs";
 
-export function preview(path) {
-  const store = shop(path);
+export function preview(path, store=shop(path)) {
   const admin = randomUUID();
   const files = new Map([
     ["/", ["index.html", "text/html"]],
@@ -55,7 +55,7 @@ export function preview(path) {
       const token = req.headers["x-preview"];
       const staff = token === admin;
       if (staff && d.action === "qr") {
-        const session = store.command(true, token, { action: "view" }).sessions[
+        const session = (await store.command(true, token, { action: "view" })).sessions[
           d.table
         ];
         if (!session?.token || session.expires <= Date.now())
@@ -66,7 +66,7 @@ export function preview(path) {
           image: await QRCode.toDataURL(link, { margin: 3, width: 240 }),
         });
       }
-      send(200, store.command(staff, token, d));
+      send(200, await store.command(staff, token, d));
     } catch (e) {
       send(e.status ?? 400, {
         error: e.status ? e.message : "Could not process request",
@@ -80,7 +80,8 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  const { server, admin } = preview();
+  const dir=process.env.TAUKEI_LAB_DIR;
+  const { server, admin } = dir ? preview(undefined,gateway(dir,Number(process.env.API_PORT))) : preview();
   server.listen(5198, "127.0.0.1", () =>
     console.log("Local staff preview http://127.0.0.1:5198/#staff=" + admin),
   );

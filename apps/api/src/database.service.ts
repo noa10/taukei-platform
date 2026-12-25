@@ -56,6 +56,7 @@ export class DatabaseService implements OnModuleDestroy {
     const sale = "(text,text,text,text,text,jsonb,text,integer,timestamptz)";
     const strict = process.env.TAUKEI_STRICT === "required";
     const required = [
+      ...(process.env.TAUKEI_TABLE_LAB==="synthetic" ? ["public.lab_open(text,text,text,integer,text)", "public.lab_store(text,jsonb,text,jsonb)"] : []),
       ...(strict ? ["public.api_drawer(text,text,text,integer,text,timestamptz,text,text,uuid,integer,text)"] : []),
       "public.api_authorize_bearer(text,text,text,integer,timestamptz)",
       "public.api_create_web_session(text,text,text,integer,text,timestamptz,timestamptz)",
@@ -74,7 +75,7 @@ export class DatabaseService implements OnModuleDestroy {
       "public.api_paid_review(text,text,text,integer,text,timestamptz,text)",
       "public.api_create_sale_scoped(text,text,text,integer,text,text,text,text,text,jsonb,text,integer,timestamptz)",
     ];
-    const forbidden = ["public.api_get_checkout(text,text)", "public.cash_intent_v6" + intent, "public.api_create_sale" + sale,
+    const forbidden = ["public.admin_bind_installation(text,text,text,text)", "public.api_retire_idempotency_key(text)", "public.api_get_checkout(text,text)", "public.cash_intent_v6" + intent, "public.api_create_sale" + sale,
       "public.create_sale_v6" + sale];
     try {
       const { rows: [row] } = await (client ?? this.pool).query<{ ready: boolean }>(`
@@ -86,8 +87,12 @@ export class DatabaseService implements OnModuleDestroy {
             AND tgname='cash_intent_guard' AND tgenabled IN ('O','A')
             AND tgfoid='public.enforce_cash_intent()'::regprocedure AND tgtype=7 AND tgqual IS NULL)
           AND NOT EXISTS (SELECT FROM pg_class c WHERE c.relnamespace='public'::regnamespace
-            AND c.relkind IN ('r','p') AND has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE'))
+            AND c.relkind IN ('r','p') AND (has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE')
+              OR has_any_column_privilege(c.oid,'INSERT,UPDATE')))
           AND (NOT $5::boolean OR (to_regprocedure('public.require_register_quote()') IS NOT NULL AND
+            EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.outlet_memberships'::regclass
+              AND tgname='membership_rotation' AND tgenabled IN ('O','A') AND tgtype=25 AND tgqual IS NULL
+              AND tgfoid=to_regprocedure('public.revoke_membership_sessions()')) AND
             EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.staff'::regclass
               AND tgname='staff_rotation' AND tgenabled IN ('O','A') AND tgtype=19 AND tgqual IS NULL
               AND tgfoid=to_regprocedure('public.advance_staff_version()')) AND

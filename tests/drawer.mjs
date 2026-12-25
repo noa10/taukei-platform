@@ -6,7 +6,7 @@ import {token} from '../scripts/token.mjs'
 const {SITE,API_PORT,JWT_KEY,KEY_DIR}=process.env
 const load=file=>read(KEY_DIR+'/'+file)
 async function drawer(data,code=data?201:200,cashier=false){
-  const auth=cashier?token(JWT_KEY,SITE,undefined,3):token(JWT_KEY,SITE,'staff-manager-a')
+  const auth=cashier?token(JWT_KEY,SITE,undefined,6):token(JWT_KEY,SITE,'staff-manager-a',2)
   const req=request('https://127.0.0.1:'+API_PORT+'/api/v1/cash/drawer/shift-synthetic-001',{
     ca:load('ca.crt'),key:load('other.key'),cert:load('other.crt'),agent:false,
     method:data?'POST':'GET',headers:{Authorization:'Bearer '+auth,'Content-Type':'application/json'}})

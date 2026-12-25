@@ -115,7 +115,7 @@ export class CashController {
 
   private async drawer(req: AuthenticatedRequest, id: string, action: string,
     event?: string, amount?: number, reason?: string) {
-    if (process.env.TAUKEI_DRAWER !== "synthetic" || !process.env.TAUKEI_MTLS_PINS)
+    if (process.env.TAUKEI_STRICT !== "required" || process.env.TAUKEI_DRAWER !== "synthetic" || !process.env.TAUKEI_MTLS_PINS)
       throw new ApiProblem("DRAWER_DISABLED", "Drawer rehearsal disabled", 404);
     if (!["manager","owner"].includes(req.staff!.role))
       throw new ApiProblem("ROLE_FORBIDDEN", "Manager required", 403);

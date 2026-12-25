@@ -95,6 +95,7 @@ export class CashierController {
   private tokenStatus:TokenStatus="none"
   private blocked=false
   private unwrittenReconciliation:UnwrittenReconciliation|null=null
+  private verifiedMiss:PendingKey|null=null
   private sessionPending:PendingKey|null=null
   private lookupOnlyPending:PendingKey|null=null
   private busy=false
@@ -234,6 +235,7 @@ export class CashierController {
     const failure=this.state.failure
     return Boolean(
       pending
+      &&samePendingKey(this.verifiedMiss,this.pendingKey(pending))
       &&!pending.retryConsumed
       &&!pending.inspectingReceipt
       &&pending.phase==="checking"
@@ -762,6 +764,16 @@ export class CashierController {
           return false
         }
         if(!this.verifiedSessionMatches(op,installationId,token))return false
+        // Fence every tab before publishing credentials, even if this tab dies
+        // immediately after writing the token and before the first lookup.
+        if(this.state.pending){
+          const fenced={...this.state,pending:{...this.state.pending,retryConsumed:true as const}}
+          if(!this.persist(fenced)){
+            this.blockInMemory("Cannot save the sign-in hold. Ask a manager to reconcile.")
+            return false
+          }
+          this.state=fenced
+        }
         try {
           saveStaffToken(this.storage,this.target,installationId,token)
         }catch{
@@ -950,6 +962,7 @@ export class CashierController {
           return
         }
         this.state=next
+        this.verifiedMiss=null
         this.sessionPending=this.pendingKey(pending)
         this.lookupOnlyPending=null
         this.emit()
@@ -1181,6 +1194,7 @@ export class CashierController {
     const originalPhase=pending.phase
     const outcomeUnknown=originalPhase==="sending"&&pending.originalReply===null
     const phase:PendingPhase=pending.inspectingReceipt||pending.awaitingCash!==false||originalPhase==="reconciliation"||outcomeUnknown?"reconciliation":"checking"
+    this.verifiedMiss=null
     let working:PendingSale={...pending,phase,inspectingReceipt:undefined}
     const existingReceipt=this.state.receipt
     const prepared=this.pendingStateForDisk(working,this.state.failure)
@@ -1286,6 +1300,7 @@ export class CashierController {
           return
         }
       }
+      this.verifiedMiss=this.pendingKey(working)
       const notFound:CashierFailure={
         kind:"http",status:404,code:"CHECKOUT_NOT_FOUND",
         message:"No committed payment was found yet. Retry this saved sale with its original key; do not start a new sale.",

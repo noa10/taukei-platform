@@ -2004,3 +2004,37 @@ describe("GET-only receipt evidence",()=>{
     expect(api.createCalls).toHaveLength(1)
   })
 })
+
+it("fences the original tab before another tab publishes a replacement token",async()=>{
+  const storage=memoryStorage()
+  const api=new FakeApi()
+  api.createResult=async()=>{throw new CashierApiError({kind:"timeout",message:"No reply"})}
+  const original=controllerFor(api,storage)
+  await original.connect("staff-token")
+  await original.submitCash("20.00")
+  api.checkoutResult=async()=>null
+  await original.recoverPending()
+  expect(original.snapshot().canRetryCreation).toBe(true)
+  const write=storage.setItem.bind(storage)
+  let fenced=false
+  storage.setItem=(key,value)=>{
+    if(key.startsWith(TOKEN_KEY_PREFIX))fenced=savedState(storage)?.pending?.retryConsumed===true
+    write(key,value)
+  }
+  const replacement=controllerFor(api,storage)
+  await replacement.connect("replacement-token")
+  expect(fenced).toBe(true)
+  await original.retrySavedSale()
+  expect(api.createCalls).toHaveLength(1)
+})
+
+it("a POST 404 never substitutes for a checkout GET",async()=>{
+  const api=new FakeApi()
+  api.createResult=async()=>{throw new CashierApiError({kind:"http",status:404,code:"CHECKOUT_NOT_FOUND",message:"Missing"})}
+  const till=controllerFor(api)
+  await till.connect("staff-token")
+  await till.submitCash("20.00")
+  expect(till.snapshot().canRetryCreation).toBe(false)
+  await till.retrySavedSale()
+  expect(api.createCalls).toHaveLength(1)
+})

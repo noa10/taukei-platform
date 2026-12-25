@@ -41,3 +41,14 @@ for (const valid of [true,false]) {
     assert.equal(existsSync(heartbeat),false)
   })
 }
+
+test('synthetic drawer refuses to query without strict mode',async t=>{
+  const {CashController}=await import('../apps/api/dist/cash.controller.js')
+  const previous={...process.env}
+  t.after(()=>{process.env=previous})
+  process.env.TAUKEI_DRAWER='synthetic'
+  process.env.TAUKEI_MTLS_PINS='test'
+  delete process.env.TAUKEI_STRICT
+  const drawer=new CashController({}, {query:()=>assert.fail('unexpected drawer access')})
+  await assert.rejects(drawer.readDrawer({staff:{role:'manager'}},'shift'),{code:'DRAWER_DISABLED'})
+})

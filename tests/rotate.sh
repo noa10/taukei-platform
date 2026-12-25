@@ -19,7 +19,7 @@ docker build -t "$image" -f infrastructure/docker/Dockerfile .
 docker image inspect "$image" --format '{{.Id}}'
 for SITE in a b; do
   project="$image-$SITE"
-  export SITE API_PORT=13491
+  export SITE API_PORT=${LAB_PORT:-13491}
   export KEY_DIR="$scratch/$SITE" TLS_DIR="$scratch/$SITE/runtime"
   mkdir -p "$TLS_DIR"
   (
@@ -35,20 +35,32 @@ done
   )
   export PROBE_PIN=$(pin probe) DEVICE_PINS=$(pin till)
   export OWNER_PASSWORD=$(openssl rand -hex 32) APP_PASSWORD=$(openssl rand -hex 32) JWT_KEY=$(openssl rand -hex 40)
-  export TAUKEI_DRAWER=synthetic
+  export TAUKEI_DRAWER=synthetic TAUKEI_TABLE_LAB=synthetic
   active=yes
   dc up -d --wait db
   sql -f /fixtures/migrations/0007_strict_cash.sql
   sql -f /fixtures/migrations/0010_drawer.sql
+  sql -f /fixtures/migrations/0011_membership.sql
+  sql <tests/membership.sql
+  sql -f /fixtures/migrations/0012_table_lab.sql
   up
+  probe till 1 401
+  sql -c 'GRANT UPDATE(price_sen) ON menu_items TO taukei_app'
+  probe till 2 503
+  sql -c 'REVOKE UPDATE(price_sen) ON menu_items FROM taukei_app'
+  for routine in admin_bind_installation api_retire_idempotency_key; do
+    sql -c "GRANT EXECUTE ON FUNCTION $routine TO taukei_app"
+    probe till 2 503
+    sql -c "REVOKE EXECUTE ON FUNCTION $routine FROM taukei_app"
+  done
   sql -c 'ALTER TABLE cash_intents DISABLE TRIGGER register_quote'
-  probe till 1 503
+  probe till 2 503
   sql -c 'ALTER TABLE cash_intents ENABLE TRIGGER register_quote'
   sql -c 'REVOKE EXECUTE ON FUNCTION api_confirm_cash FROM taukei_app'
-  probe till 1 503
+  probe till 2 503
   sql -c 'GRANT EXECUTE ON FUNCTION api_confirm_cash TO taukei_app'
-  probe till 1 201
-  probe other 1 403
+  probe till 2 201
+  probe other 2 403
   (cd "$KEY_DIR"
     openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=rotated -keyout new.key -out new.csr
     printf 'extendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n' >ext
@@ -59,20 +71,26 @@ done
   )
   export DEVICE_PINS=$(pin other)
   up
-  probe till 1 403
+  probe till 2 403
   sql -c "UPDATE staff SET active=false,session_version=session_version+1 WHERE id='staff-cashier-a'"
-  probe other 1 401
-  sql -c "UPDATE staff SET active=true WHERE id='staff-cashier-a'"
-  probe other 1 401
   probe other 2 401
-  probe other 3 201
+  sql -c "UPDATE staff SET active=true WHERE id='staff-cashier-a'"
+  probe other 2 401
+  probe other 3 401
+  sql -c "UPDATE outlet_memberships SET active=false WHERE staff_id='staff-cashier-a'"
+  sql -c "UPDATE outlet_memberships SET active=true WHERE staff_id='staff-cashier-a'"
+  probe other 4 401
+  probe other 6 201
+  node tests/table-lab.mjs
+  test "$(sql -c "SELECT count(*),sum(amount),count(distinct receipt) FROM table_lab.allocations")" = "3|8500|3"
+  test "$(sql -c "SELECT count(*),sum(amount) FROM table_lab.payments")" = "1|8500"
   node tests/drawer.mjs
   test "$(sql -c 'SELECT count(*) FROM payments')" = 2
   dc stop api worker
   sql -c 'ALTER ROLE taukei_app NOLOGIN'
   dc exec -T db createdb -U postgres recovery
   dc exec -T db pg_dump -U postgres -Fc taukei | dc exec -T db pg_restore -U postgres --exit-on-error -d recovery
-  for table in staff shifts cash_intents drawer_events orders order_items payments receipts checkout_requests outbox_events order_number_seq receipt_number_seq; do
+  for table in table_lab.service table_lab.payments table_lab.allocations staff shifts cash_intents drawer_events orders order_items payments receipts checkout_requests outbox_events order_number_seq receipt_number_seq; do
     q="select to_jsonb(t) from (select * from $table) t order by 1"
     case "$table" in *_seq) q="select last_value,is_called from $table";; esac
     original=$(sql -c "$q")
@@ -80,7 +98,7 @@ done
     test "$original" = "$restored"
     echo "$SITE verified $table"
   done
-  test "$(sql -d recovery -c "select session_version from staff where id='staff-cashier-a'")" = 3
+  test "$(sql -d recovery -c "select session_version from staff where id='staff-cashier-a'")" = 6
   before=$(sql -d recovery -c 'select to_jsonb(i) from order_items i order by 1')
   sql -d recovery -c "update menu_items set active=false,price_sen=1400 where id='nasi-lemak-ayam'"
   sql -d recovery <scripts/menu-preview.sql | node -e '

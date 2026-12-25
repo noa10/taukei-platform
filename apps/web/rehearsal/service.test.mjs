@@ -76,14 +76,14 @@ test("closed, expired and rotated tables cannot cross party boundaries", (t) => 
     assert.throws(() => guest({ action }), /Staff/);
   const second = staff({ action: "assign", table: 6, previous: null });
   assert.deepEqual(guest(view, second.token).tickets, []);
-  const fresh = staff({ action: "assign", table: 5, previous: token });
+  const fresh = staff({ action: "assign", table: 5, generation:1,previous: token });
   assert.deepEqual(guest(view, fresh.token).tickets, []);
   assert.throws(() => guest(order), /ended/);
   assert.throws(
-    () => staff({ action: "close", table: 5, previous: token }),
+    () => staff({ action: "close", table: 5, generation:1,previous: token }),
     /changed/,
   );
-  staff({ action: "close", table: 5, previous: fresh.token });
+  staff({ action: "close", table: 5, generation:2,previous: fresh.token });
   assert.throws(() => guest(view, fresh.token), /ended/);
   tick();
   assert.throws(() => guest(view, second.token), /ended/);
@@ -141,3 +141,8 @@ test("drawer review preserves hold and recount history without clearing service"
   );
   assert.equal(guest(view).drawer, undefined);
 });
+test("closed table rejects stale empty assignment",t=>{
+  const {staff,token}=setup(t)
+  staff({action:"close",table:5,generation:1,previous:token})
+  assert.throws(()=>staff({action:"assign",table:5,previous:null}),/Table changed/)
+})

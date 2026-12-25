@@ -6,11 +6,17 @@ import 'package:taukei_api_client/taukei_api_client.dart';
 import 'checkout.dart';
 
 /// Disposable loopback enrollment only. No platform roots or HTTP fallback.
-TaukeiApiClient enrolledClient(Installation site, Directory enrollment) {
+TaukeiApiClient enrolledClient(
+  Installation site,
+  Directory enrollment, {
+  List<int>? key,
+}) {
   final context = SecurityContext(withTrustedRoots: false)
     ..setTrustedCertificates('${enrollment.path}/ca.crt')
     ..useCertificateChain('${enrollment.path}/till.crt')
-    ..usePrivateKey('${enrollment.path}/till.key');
+    ..usePrivateKeyBytes(
+      key ?? File("${enrollment.path}/till.key").readAsBytesSync(),
+    );
   final client = TaukeiApiClient(
     basePathOverride: 'https://127.0.0.1:${site.port}',
   );

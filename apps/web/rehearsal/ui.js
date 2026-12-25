@@ -27,7 +27,7 @@ const button = (a, label, cls = "") =>
   label +
   "</button>";
 const tabs = staff
-  ? ["Tables", "Menu", "Kitchen", "Drawer"]
+  ? ["Tables", "Menu", "Kitchen", "Bills", "Drawer"]
   : ["Order", "My tickets"];
 let tab = tabs[0],
   state,
@@ -50,7 +50,7 @@ async function api(action, data = {}) {
 }
 function ticket(t) {
   return (
-    '<article><span class="tag">Unpaid · ' +
+    '<article><span class="tag">' + (t.payment??"Unpaid")+" · " +
     t.stage +
     "</span><h2>Table " +
     t.table +
@@ -152,6 +152,14 @@ function render() {
   $("nav").innerHTML =
     tabs.map((t) => button(t, t, t === tab ? "selected" : "")).join("") +
     button("refresh", "Refresh");
+  if(tab==="Bills"){
+    root.innerHTML="<h1>Table bills</h1><aside>Practice only · no cash collected</aside>"+
+      state.bills.map(b=>"<article><h2>Table "+b.table+"</h2>Tickets #"+b.numbers.join(", #")+
+        button("settle:"+b.bill,"Simulate "+money(b.total),"primary")+"</article>").join("")+
+      state.payments.map(p=>"<article><h2>Simulated "+money(p.total)+"</h2>"+
+        p.allocations.map(l=>"<p>Ticket #"+l.number+" · "+money(l.amount)+"<br><small>"+esc(l.receipt)+"</small></p>").join("")+"</article>").join("")
+    return
+  }
   if (tab === "Drawer") {
     const last = state.drawer.at(-1);
     const reopen = last?.state === "Balanced";
@@ -316,8 +324,9 @@ function render() {
 }
 async function load() {
   const id = ++serial;
-  const data = await api("view");
+  const data = await api(tab==="Bills"?"bills":tab==="Kitchen"?"kitchen":"view");
   if (id !== serial) return;
+  if(tab==="Tables"&&!data.drawer&&staff&&tabs.includes("Drawer"))tabs.splice(tabs.indexOf("Drawer"),1)
   state = data;
   render();
   if (tab === "Tables" && state.sessions[table]?.expires > state.time) {
@@ -337,7 +346,21 @@ async function act(action) {
   const [a, k] = action.split(":");
   if (tabs.includes(a)) tab = a;
   if (a === "assign" || a === "close")
-    await api(a, { table, previous: state.sessions[table]?.token ?? null });
+    await api(a, { table, generation:state.generations[table]??0, previous: state.sessions[table]?.token ?? null });
+  if(a==="settle"){
+    const bill=state.bills.find(b=>b.bill===k)
+    const ref="settle-"+JSON.stringify(bill)
+    const key=sessionStorage.getItem(ref)??crypto.randomUUID()
+    sessionStorage.setItem(ref,key)
+    const paid=await api("settle",{...bill,key})
+    if(paid.key!==key||paid.total!==bill.total||!Array.isArray(paid.allocations)||
+       JSON.stringify(paid.allocations.map(l=>l.number))!==JSON.stringify(bill.numbers)||
+       paid.allocations.some(l=>!l.receipt||!Number.isSafeInteger(l.amount)||l.amount<=0)||
+       new Set(paid.allocations.map(l=>l.receipt)).size!==bill.numbers.length||
+       paid.allocations.reduce((sum,l)=>sum+l.amount,0)!==bill.total)
+      throw Error("Unverified allocation. Refresh bills before retrying.")
+    sessionStorage.removeItem(ref)
+  }
   if (a === "review") {
     if (!$("form").reportValidity()) return;
     const data = new FormData($("form"));
@@ -398,9 +421,11 @@ async function act(action) {
     sessionStorage.setItem(pendingKey, JSON.stringify(pending));
     render();
     try {
-      await api("submit", pending);
+      const answer=await api("submit", pending);
+      if(answer.key!==pending.key||answer.total!==pending.total||!Number.isSafeInteger(answer.number)||answer.number<1)
+        throw Error("Unverified ticket. Retry this same order.");
     } catch (e) {
-      if (e.status === 409 && !e.message.includes("reference")) {
+      if (e.status === 409 && e.message==="Menu changed. Review the new prices.") {
         sessionStorage.removeItem(pendingKey);
         pending = null;
         await load();

@@ -14,6 +14,7 @@ services:
       TAUKEI_MTLS_PINS: "${PROBE_PIN:?},${DEVICE_PINS:?}"
       AUTH_COOKIE_SECURE: "true"
       TAUKEI_DRAWER: "${TAUKEI_DRAWER:-disabled}"
+      TAUKEI_TABLE_LAB: "${TAUKEI_TABLE_LAB:-disabled}"
     volumes:
       - "${TLS_DIR:?}:/run/tls:ro"
     healthcheck:
