@@ -832,7 +832,9 @@ try {
       const target = sites.recovery;
       const identity = "SELECT system_identifier FROM pg_control_system()";
       assert.notEqual(source.query(identity),target.query(identity));
+      target.query("REVOKE TEMP ON DATABASE taukei FROM PUBLIC");
       target.query(source.dump());
+      assert.equal(target.query("SELECT has_database_privilege('taukei_app',current_database(),'TEMP,CREATE')"),"f");
       target.query(readFileSync("tests/restored-cash.sql","utf8"));
       for (const table of ["cash_intents","no_cash_releases","cash_resolutions","retired_idempotency_keys","checkouts","orders","payments","payment_allocations","receipts","checkout_requests","outbox_events"]) {
         const sql = "SELECT count(*),md5(string_agg(row_to_json(t)::text,',' ORDER BY row_to_json(t)::text)) FROM "+table+" t";

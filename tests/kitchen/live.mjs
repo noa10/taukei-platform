@@ -1,5 +1,10 @@
 // Called only by the disposable native harness. Never run this owner-level
 // rollback and crash simulation against an existing installation.
+import { execFileSync } from "node:child_process"
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
@@ -79,6 +84,17 @@ const ledger = site => site.query(`SELECT
 async function checkSite(site, other) {
   const sql = site.query
   const cookAuth = cook(site)
+  if (site.sessionVersion === 2) {
+    const cwd = mkdtempSync(join(tmpdir(), "taukei-token-"))
+    try {
+      mkdirSync(join(cwd, ".runtime"))
+      writeFileSync(join(cwd, ".runtime", site.site + ".env"), "JWT_KEY=" + site.jwt, {mode:0o600})
+      const script = fileURLToPath(new URL("../../scripts/site.mjs", import.meta.url))
+      const issued = execFileSync(process.execPath,[script,site.site,"kitchen-token"],{cwd,encoding:"utf8"}).trim()
+      assert.equal((await call(site,"/kitchen/tickets",bearer(issued))).status,200)
+      console.log(site.site,"kitchen-token accepted")
+    } finally { rmSync(cwd,{recursive:true,force:true}) }
+  }
   const foreign = await snapshot(other)
   const advance = (order, revision, auth = cookAuth) =>
     call(site, "/kitchen/tickets/" + order + "/advance", { ...auth, "content-type":"application/json" },

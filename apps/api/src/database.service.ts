@@ -95,7 +95,9 @@ export class DatabaseService implements OnModuleDestroy {
             AND tgfoid='public.enforce_cash_intent()'::regprocedure AND tgtype=7 AND tgqual IS NULL)
           AND NOT EXISTS (SELECT FROM pg_class c WHERE c.relnamespace IN ('public'::regnamespace,to_regnamespace('table_lab'))
             AND c.relkind IN ('r','p') AND (has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE')
-              OR has_any_column_privilege(c.oid,'INSERT,UPDATE')))
+              OR has_any_column_privilege(c.oid,'INSERT,UPDATE')
+              OR (has_any_column_privilege(c.oid,'SELECT') AND NOT (
+                c.relnamespace='public'::regnamespace AND c.relname IN ('menu_items','modifiers','product_modifiers')))))
           AND
             EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.outlet_memberships'::regclass
               AND tgname='membership_rotation' AND tgenabled IN ('O','A') AND tgtype=25 AND tgqual IS NULL
@@ -115,6 +117,7 @@ export class DatabaseService implements OnModuleDestroy {
           AND NOT EXISTS (SELECT FROM pg_namespace n WHERE n.nspname='table_lab'
             AND has_schema_privilege(n.oid,'USAGE,CREATE'))
           AND NOT has_schema_privilege('public','CREATE')
+          AND NOT has_database_privilege(current_database(),'TEMP,CREATE')
           AND public.api_installation_ready($1, $2)
           AND has_table_privilege('public.menu_items', 'SELECT')
           AND NOT EXISTS (
