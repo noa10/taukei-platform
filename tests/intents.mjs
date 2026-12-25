@@ -125,7 +125,9 @@ for(let i=0;i<13;i++){
     assert.deepEqual((await call(review,manager))[1].review,record)
     assert.equal(record.installationId,site.site)
     assert.equal((await call(review,cashier,undefined,null))[0],403)
-    const otherManager=token(other.jwt,other.site,"staff-manager-a",2)
+    // The first site's lifecycle rehearsal has already rotated its manager.
+    const otherVersion=Number(other.query("SELECT session_version FROM staff WHERE id='staff-manager-a'"))
+    const otherManager=token(other.jwt,other.site,"staff-manager-a",otherVersion)
     assert.equal((await call(review,otherManager,undefined,null))[0],401)
     const opposite=await fetch("http://127.0.0.1:"+other.apiPort+"/api/v1"+review,{
       headers:{Authorization:"Bearer "+otherManager},signal:timeout()})
@@ -139,10 +141,29 @@ for(let i=0;i<13;i++){
     const done={...sale,checkoutId:randomUUID()}, doneKey=randomUUID()
     assert.equal((await call(base,cashier,stale,staleKey))[0],201)
     assert.equal((await call(base,cashier,done,doneKey))[0],201)
-    const [paid,receipt]=await call("/sales",cashier,done,doneKey)
-    assert.equal(paid,201)
+    const racing={...sale,checkoutId:randomUUID()}, racingKey=randomUUID()
+    site.query("INSERT INTO installations SELECT 'retired-site',merchant_id,outlet_id,'retired.invalid',false FROM installations WHERE installation_id='"+site.site+"'")
+    const receipt=await site.authorityRace(done.checkoutId,racing.checkoutId,async()=>{
+      const next=token(site.jwt,site.site,"staff-cashier-a",3)
+      assert.equal((await call(base,next,racing,racingKey))[0],201)
+    })
+    assert.equal(site.query("SELECT installation_id FROM kitchen_tickets WHERE order_id='"+receipt.orderId+"'"),site.site)
+    site.query(`BEGIN;
+      UPDATE outbox_events SET status='publishing',claimed_by='routing-test',claimed_at=now() WHERE order_id='${receipt.orderId}';
+      UPDATE installations SET active=false WHERE installation_id='${site.site}';
+      UPDATE installations SET active=true WHERE installation_id='retired-site';
+      DO $$ DECLARE eid uuid; BEGIN
+        SELECT id INTO STRICT eid FROM outbox_events WHERE order_id='${receipt.orderId}';
+        IF worker_complete_event(eid,'routing-test') OR worker_fail_event(eid,'routing-test','held') THEN
+          RAISE EXCEPTION 'Historical event consumed';
+        END IF;
+        UPDATE outbox_events SET claimed_at=now()-interval '10 minutes' WHERE id=eid;
+        IF EXISTS(SELECT FROM worker_claim_events('retired-site','other-worker',100) WHERE id=eid) THEN
+          RAISE EXCEPTION 'Historical event rerouted';
+        END IF;
+      END $$;
+    ROLLBACK;`)
     const snapshot=ledger(), seq=numbers()
-    site.query("UPDATE staff SET active=false WHERE id='staff-cashier-a'; UPDATE staff SET active=true WHERE id='staff-cashier-a'")
     const refreshed=token(site.jwt,site.site,"staff-cashier-a",4)
     assert.equal((await call("/sales",cashier,stale,staleKey))[0],401)
     assert.equal((await call("/sales",refreshed,stale,staleKey))[0],409)
@@ -150,6 +171,44 @@ for(let i=0;i<13;i++){
     assert.deepEqual((await call("/sales",refreshed,done,doneKey))[1],receipt)
     assert.deepEqual(ledger(),snapshot)
     assert.equal(numbers(),seq)
+    assert.equal((await call("/sales",refreshed,racing,racingKey))[0],409)
+    // Invalid bindings must not change the live site or invalidate its receipts.
+    site.query(`DO $$ BEGIN
+      BEGIN
+        UPDATE installations SET active=true WHERE installation_id='retired-site';
+        RAISE EXCEPTION 'Duplicate binding accepted';
+      EXCEPTION WHEN unique_violation THEN NULL; END;
+      BEGIN
+        DELETE FROM installations WHERE installation_id='retired-site';
+        RAISE EXCEPTION 'Identity reuse allowed';
+      EXCEPTION WHEN SQLSTATE 'P0001' THEN
+        IF SQLERRM <> 'RETIRE_IDENTITY_IN_PLACE' THEN RAISE; END IF;
+      END;
+    END $$;`)
+    site.query("UPDATE staff SET active=false WHERE id='staff-cashier-a'; UPDATE staff SET active=true WHERE id='staff-cashier-a'")
+    assert.equal((await call("/sales",refreshed,done,doneKey))[0],401)
+    let version=6
+    for(const table of ["installations","outlets","merchants"]){
+      const where=table==="installations"?"installation_id='"+site.site+"'":table==="outlets"?"id='outlet-synthetic'":"id='merchant-synthetic'"
+      site.query("UPDATE "+table+" SET active=false WHERE "+where)
+      const ready=()=>fetch("http://127.0.0.1:"+site.apiPort+"/api/v1/health/ready")
+      assert.equal((await ready()).status,503)
+      site.query("UPDATE "+table+" SET active=true WHERE "+where)
+      assert.equal((await ready()).status,200)
+      const old=token(site.jwt,site.site,"staff-cashier-a",version)
+      assert.equal((await call("/sales",old,done,doneKey))[0],401)
+      version+=2
+      assert.deepEqual((await call("/sales",token(site.jwt,site.site,"staff-cashier-a",version),done,doneKey))[1],receipt)
+    }
+    assert.deepEqual(ledger(),snapshot)
+    assert.equal(numbers(),seq)
+    site.query("UPDATE installations SET allowed_host='invalid.example' WHERE installation_id='"+site.site+"'")
+    const health="http://127.0.0.1:"+site.apiPort+"/api/v1/health/ready"
+    assert.equal((await fetch(health)).status,503)
+    site.query("UPDATE installations SET allowed_host='127.0.0.1:"+site.apiPort+"' WHERE installation_id='"+site.site+"'")
+    assert.equal((await fetch(health)).status,200)
+    assert.equal((await call("/sales",token(site.jwt,site.site,"staff-cashier-a",version),done,doneKey))[0],401)
+    console.log(site.site,"both blocked authority races, historical routing and lifecycle passed")
     console.log(site.site,"revocation held stale intent and preserved committed receipt")
     continue
   }

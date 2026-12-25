@@ -134,6 +134,12 @@ export class DatabaseService implements OnModuleDestroy {
           AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.cash_intents'::regclass
             AND tgname='bind_authority' AND tgenabled IN ('O','A') AND tgtype=5 AND tgqual IS NULL
             AND tgfoid=to_regprocedure('public.bind_intent_authority()'))
+          AND (SELECT count(*)=3 FROM pg_trigger
+            WHERE tgfoid=to_regprocedure('public.rotate_scope_staff()') AND tgenabled IN ('O','A')
+              AND tgtype=17 AND tgqual IS NULL AND (tgrelid,tgname) IN (
+                ('public.installations'::regclass,'site_rotation'),('public.outlets'::regclass,'outlet_rotation'),
+                ('public.merchants'::regclass,'merchant_rotation')))
+          AND to_regclass('public.one_live_site_per_outlet') IS NOT NULL
           AND public.api_installation_ready($1, $2)
           AND has_table_privilege('public.menu_items', 'SELECT')
           AND NOT EXISTS (

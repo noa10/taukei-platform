@@ -675,6 +675,12 @@ function startSite(site,port,apiPort) {
       input,encoding:"utf8",env:{...env,PGPASSWORD:user==="postgres"?owner:app}
     }).trim();
   }
+  if(command==="smoke" && process.argv.includes("--intents")){
+    state.authorityRace=async(first,second,prepare)=>{
+      const {authorityRace}=await import("../tests/authority-race.mjs");
+      return authorityRace({host,port,user:"postgres",database:"taukei",password:owner},state,first,second,prepare);
+    };
+  }
   const verified = Date.now();
   assert.equal(realpathSync(query("SHOW data_directory","postgres","postgres")),realpathSync(data));
   query("CREATE DATABASE taukei","postgres","postgres");
@@ -711,6 +717,7 @@ function startSite(site,port,apiPort) {
   function rotateMembership(){
     query("\\i db/migrations/0011_membership.sql");
     query("\\i db/migrations/0013_authority.sql");
+    query("\\i db/migrations/0014_lifecycle.sql");
     state.sessionVersion=2;
     state.token=token(jwt,site,undefined,2);
   }

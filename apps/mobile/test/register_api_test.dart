@@ -144,6 +144,7 @@ void main() {
   });
 
   for (final candidate in <Object?>[
+    'http409',
     'prepared',
     'released',
     'committed',
@@ -192,6 +193,10 @@ void main() {
                 } else if (options.path.contains('/checkouts/')) {
                   respond({'code': 'CHECKOUT_NOT_FOUND'}, 404);
                 } else if (options.path.contains('/cash/intents/')) {
+                  if (candidate == 'http409') {
+                    respond({'code': 'IDEMPOTENCY_CONFLICT'}, 409);
+                    return;
+                  }
                   respond({
                     'checkoutId': attempt.checkoutId,
                     'installationId': 'a',

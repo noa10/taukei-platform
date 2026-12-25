@@ -209,7 +209,10 @@ class MerchantApi implements RegisterApi {
           // Committed without a receipt is contradictory, not resend authority.
           throw Failure.conflict;
         } on DioException catch (intentError) {
-          if (intentError.response?.statusCode == 200) throw Failure.conflict;
+          if (intentError.response?.statusCode == 200 ||
+              _failure(intentError) == Failure.conflict) {
+            throw Failure.conflict;
+          }
           throw Failure.uncertain;
         }
       }

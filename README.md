@@ -197,6 +197,8 @@ docker compose -f infrastructure/docker/compose.yaml exec -T db \
   psql -X -v ON_ERROR_STOP=1 -U postgres -d taukei -f /fixtures/migrations/0011_membership.sql
 docker compose -f infrastructure/docker/compose.yaml exec -T db \
   psql -X -v ON_ERROR_STOP=1 -U postgres -d taukei -f /fixtures/migrations/0013_authority.sql
+docker compose -f infrastructure/docker/compose.yaml exec -T db \
+  psql -X -v ON_ERROR_STOP=1 -U postgres -d taukei -f /fixtures/migrations/0014_lifecycle.sql
 ```
 
 Confirm the membership_rotation and staff_rotation triggers are enabled and each staff session version advanced once. Reissue credentials for the resulting versions and confirm previous credentials fail. The CLI examples assume version 2 on fresh fixtures. Never replay 0011 on an initialized site. For conflicting migration history or earlier draft versions, keep the site fenced pending a reviewed forward migration.
