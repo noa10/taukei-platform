@@ -112,4 +112,36 @@ export class CashController {
     if (!row?.ok) throw new ApiProblem("CASH_CONFLICT", "Keep payment on hold", 409);
     return { checkoutId, receiptId, decision: "confirmed_paid" };
   }
+
+  private async drawer(req: AuthenticatedRequest, id: string, action: string,
+    event?: string, amount?: number, reason?: string) {
+    if (process.env.TAUKEI_DRAWER !== "synthetic" || !process.env.TAUKEI_MTLS_PINS)
+      throw new ApiProblem("DRAWER_DISABLED", "Drawer rehearsal disabled", 404);
+    if (!["manager","owner"].includes(req.staff!.role))
+      throw new ApiProblem("ROLE_FORBIDDEN", "Manager required", 403);
+    const [row] = await this.db.query<{result:object | null}>(
+      "SELECT api_drawer($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) AS result",
+      [...this.context(req), id, action, event, amount, reason]);
+    if (!row?.result) throw new ApiProblem("DRAWER_CONFLICT", "Check drawer and pending sales", 409);
+    return row.result;
+  }
+
+  @Get("drawer/:id")
+  @Header("Cache-Control", "no-store")
+  readDrawer(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
+    return this.drawer(req,id,"read");
+  }
+
+  @Post("drawer/:id")
+  @Header("Cache-Control", "no-store")
+  recordDrawer(@Req() req: AuthenticatedRequest, @Param("id") id: string,
+    @Body() input: Record<string, unknown>) {
+    const {installationId, kind, eventId, amountSen, reason} = input ?? {};
+    if (installationId !== req.staff!.installationId || (kind !== "movement" && kind !== "count") ||
+        typeof eventId !== "string" || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(eventId) ||
+        typeof amountSen !== "number" || !Number.isInteger(amountSen) || Math.abs(amountSen)>2147483647 ||
+        typeof reason !== "string" || reason.includes("\0") || reason.trim().length<8 || reason.length>240)
+      throw new ApiProblem("VALIDATION_ERROR", "Invalid drawer event", 400);
+    return this.drawer(req,id,kind,eventId,amountSen,reason.trim());
+  }
 }

@@ -749,6 +749,9 @@ export class CashierController {
         this.loadScopedState(installationId,true)
         this.emit()
         if(this.blocked)return false
+        // A new sign-in cannot inherit authority to create a missing sale.
+        this.sessionPending=null
+        if(this.state.pending)this.lookupOnlyPending=this.pendingKey(this.state.pending)
         this.token=token
         this.tokenStatus="verifying"
         this.sessionError=null
@@ -831,6 +834,8 @@ export class CashierController {
         this.loadScopedState(installationId,true)
         try {
           clearStaffToken(this.storage,this.target,installationId)
+          this.sessionPending=null
+          if(this.state.pending)this.lookupOnlyPending=this.pendingKey(this.state.pending)
           this.token=""
           this.tokenStatus="none"
           this.sessionError=null

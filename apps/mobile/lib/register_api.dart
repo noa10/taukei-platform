@@ -22,7 +22,12 @@ class MerchantApi implements RegisterApi {
     if (bearer.isEmpty || bearer.contains(RegExp(r'\s'))) {
       throw Failure.access;
     }
-    final client = _clientFactory(site.origin);
+    late final TaukeiApiClient client;
+    try {
+      client = _clientFactory(site.origin);
+    } catch (_) {
+      throw Failure.access;
+    }
     _signingIn = client;
     client.dio.options
       ..followRedirects = false
@@ -97,7 +102,8 @@ class MerchantApi implements RegisterApi {
   @override
   Future<void> verifyPrepared(Attempt attempt) async {
     if ((attempt.revision != null && attempt.revision != _revision) ||
-        _preparedId != attempt.checkoutId || _revision == null ||
+        _preparedId != attempt.checkoutId ||
+        _revision == null ||
         await _intent(attempt, false, expected: _revision) != 'prepared') {
       throw Failure.conflict;
     }
@@ -193,7 +199,11 @@ class MerchantApi implements RegisterApi {
       }
       if (lookup && _failure(e) == Failure.missing) {
         try {
-          final state = await _intent(attempt, false, expected: attempt.revision);
+          final state = await _intent(
+            attempt,
+            false,
+            expected: attempt.revision,
+          );
           if (state == 'prepared') throw Failure.missing;
           if (state == 'released') throw Failure.released;
           // Committed without a receipt is contradictory, not resend authority.

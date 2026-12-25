@@ -1,3 +1,9 @@
+import 'dart:io';
+
+import 'package:sqflite/sqflite.dart' show getDatabasesPath;
+
+import 'device.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -15,7 +21,7 @@ const mint = Color(0xff72f3ae);
 const sage = Color(0xffe6efe5);
 const line = Color(0xffd8dfd2);
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   LicenseRegistry.addLicense(() async* {
     for (final name in ['DM-Sans', 'Fraunces']) {
@@ -28,8 +34,11 @@ void main() {
     'TAUKEI_INSTALLATION',
     defaultValue: 'a',
   );
+  const mode = String.fromEnvironment('TAUKEI_TRANSPORT', defaultValue: 'http');
   // Only debug builds are permitted to talk to the synthetic HTTP stacks.
-  if (!kDebugMode || (target != 'a' && target != 'b')) {
+  if (!kDebugMode ||
+      (mode != "http" && mode != "mtls") ||
+      (target != 'a' && target != 'b')) {
     runApp(
       const MaterialApp(
         home: Scaffold(
@@ -44,7 +53,24 @@ void main() {
     return;
   }
   final site = Installation.values.byName(target);
-  runApp(MerchantApp(register: Register(MerchantApi(site), SqliteJournal())));
+  var api = MerchantApi(site);
+  if (mode == 'mtls') {
+    try {
+      final dir = Directory('${await getDatabasesPath()}/device-${site.name}');
+      enrolledClient(site, dir).dio.close(force: true);
+      api = MerchantApi(site, clientFactory: (_) => enrolledClient(site, dir));
+    } catch (_) {
+      runApp(
+        const MaterialApp(
+          home: Scaffold(
+            body: Center(child: Text('Till locked. Check device enrollment.')),
+          ),
+        ),
+      );
+      return;
+    }
+  }
+  runApp(MerchantApp(register: Register(api, SqliteJournal())));
 }
 
 class MerchantApp extends StatelessWidget {
@@ -405,7 +431,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
             const Text('Change recorded. Do not give change again.'),
             primary('New sale', till.nextSale),
           ] else ...[
-            const Text('Verify change with the customer. If uncertain, stop and ask a manager.'),
+            const Text(
+              'Verify change with the customer. If uncertain, stop and ask a manager.',
+            ),
             primary('I already gave change', till.acknowledgeChange),
           ],
         ];

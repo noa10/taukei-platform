@@ -20,6 +20,7 @@ export class OutboxService {
   ) {}
 
   async run(signal: AbortSignal): Promise<void> {
+    rmSync(process.env.WORKER_HEARTBEAT ?? "/tmp/poll", { force: true });
     console.log(
       JSON.stringify({
         event: "worker_started",
@@ -60,7 +61,7 @@ export class OutboxService {
                 payload: notification.payload,
               }),
             );
-            const completed = await this.database.query<{ completed: boolean }>(
+            const completed = await this.database.checkedQuery<{ completed: boolean }>(
               "SELECT worker_complete_event($1::uuid, $2::text) AS completed",
               [notification.id, this.config.workerId],
             );
@@ -69,7 +70,7 @@ export class OutboxService {
             }
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
-            await this.database.query(
+            await this.database.checkedQuery(
               "SELECT worker_fail_event($1::uuid, $2::text, $3::text) AS failed",
               [notification.id, this.config.workerId, message],
             );

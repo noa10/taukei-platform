@@ -10,6 +10,8 @@ import { ProblemFilter } from "./errors";
 
 async function bootstrap(): Promise<void> {
   const gate = deviceGate(process.env);
+  if ((process.env.TAUKEI_REQUIRE_TLS || process.env.TAUKEI_DRAWER === "synthetic") && !gate)
+    throw new Error("Client TLS credentials required");
   const app = await NestFactory.create(AppModule, {
     logger: ["log", "warn", "error"],
     rawBody: true,
@@ -38,7 +40,7 @@ async function bootstrap(): Promise<void> {
   const document = SwaggerModule.createDocument(app, openApiConfig);
   SwaggerModule.setup("api/v1/docs", app, document);
 
-  await app.listen(config.port, process.env.API_HOST ?? "0.0.0.0");
+  await app.listen(config.port, process.env.API_HOST ?? "127.0.0.1");
   console.log(
     JSON.stringify({
       event: "api_started",

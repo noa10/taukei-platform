@@ -125,7 +125,7 @@ async function review(action:"refresh"|"export"|"lookup"){
   async function get(path:string){
     const response=await fetch("/api/v1/reports/sales"+path+"?businessDate="+date,{
       headers:{Authorization:"Bearer "+bearer}, credentials:"omit", redirect:"error",
-      cache:"no-store",signal:run.signal,
+      cache:"no-store",signal:AbortSignal.any([run.signal,AbortSignal.timeout(12000)]),
     })
     if(!response.ok)throw Error("Access or report unavailable")
     return response
@@ -136,6 +136,7 @@ async function review(action:"refresh"|"export"|"lookup"){
     run.signal.throwIfAborted()
     // This manager/owner-only report also gates lookup. Cashiers can use the
     // normal checkout endpoint for their own receipts outside this screen.
+    const checkedAt=new Date().toLocaleTimeString()
     const totals=summary(await (await get("")).json(),date)
     run.signal.throwIfAborted()
     const receipt=action==="lookup"?await api.getCheckout(bearer,id,run.signal):null
@@ -157,10 +158,28 @@ async function review(action:"refresh"|"export"|"lookup"){
       "Cash received":formatSen(totals.tenderedSen),"Change":formatSen(totals.changeSen),
     })
     el("balance").hidden=false
-    input("counted").oninput=()=>{
-      el("variance").textContent=cashCheck(input("counted").value,totals.totalSen)
+    const count=input("counted")
+    let attempt=0
+    const recheck=async()=>{
+      const current=++attempt
+      const valid=()=>count.oninput===recheck&&attempt===current&&day.value===date
+      el("variance").textContent="Checking latest sales…"
+      try{
+        const fresh=summary(await (await get("")).json(),date)
+        if(!valid())return
+        if(fresh.totalSen!==totals.totalSen||fresh.saleCount!==totals.saleCount){
+          count.value=""
+          count.oninput=null
+          el("variance").textContent="Sales changed. Refresh and recount."
+          return
+        }
+        el("variance").textContent=cashCheck(count.value,fresh.totalSen)
+      }catch{
+        if(valid())lock("Could not recheck sales. Sign in again.")
+      }
     }
-    el("updated").textContent=totals.saleCount?"Sales for "+date:"No sales recorded for "+date
+    count.oninput=recheck
+    el("updated").textContent=(totals.saleCount?"Sales for "+date:"No sales recorded for "+date)+" · retrieved "+checkedAt
     el("scope").textContent=site.brandName+" · "+installation.toUpperCase()
     el("access").hidden=true
     el("workspace").hidden=el("lock").hidden=false

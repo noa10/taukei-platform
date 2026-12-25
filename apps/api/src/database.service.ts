@@ -10,7 +10,7 @@ export class DatabaseService implements OnModuleDestroy {
     this.pool = new Pool({
       connectionString: config.databaseUrl,
       max: 10,
-      connectionTimeoutMillis: 5000,
+      connectionTimeoutMillis: 2500,
       idleTimeoutMillis: 30000,
       application_name: `taukei-api-${config.installationId}`,
     });
@@ -42,10 +42,30 @@ export class DatabaseService implements OnModuleDestroy {
     }
   }
 
+  async checkedQuery<T extends QueryResultRow>(text:string, values:unknown[]):Promise<T[]> {
+    return this.transaction(async client => {
+      await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+      if (!await this.ready(client)) throw new Error("Worker database not ready");
+      return (await client.query<T>(text, values)).rows;
+    });
+  }
+
   async ready(client?: PoolClient): Promise<boolean> {
     const intent = "(text,text,text,integer,text,timestamptz,text,text,text,text,text,integer,text,text)";
     const sale = "(text,text,text,text,text,jsonb,text,integer,timestamptz)";
+    const strict = process.env.TAUKEI_STRICT === "required";
     const required = [
+      ...(strict ? ["public.api_drawer(text,text,text,integer,text,timestamptz,text,text,uuid,integer,text)"] : []),
+      "public.api_authorize_bearer(text,text,text,integer,timestamptz)",
+      "public.api_create_web_session(text,text,text,integer,text,timestamptz,timestamptz)",
+      "public.api_resolve_web_session(text,text,text,timestamptz)",
+      "public.api_revoke_web_session(text,text,text,timestamptz)",
+      "public.api_get_checkout_scoped(text,text,text,text,integer,text,timestamptz)",
+      "public.api_export_sales(text,text,text,integer,text,timestamptz)",
+      "public.api_cash_shift(text,text,text,integer,text,timestamptz,text)",
+      "public.api_confirm_cash(text,text,text,integer,text,timestamptz,text,text,text)",
+      "public.api_kitchen_tickets(text,text,text,integer,text,timestamptz)",
+      "public.api_advance_kitchen(text,text,text,integer,text,timestamptz,uuid,integer)",
       "public.worker_claim_events(text,integer)",
       "public.worker_complete_event(uuid,text)",
       "public.worker_fail_event(uuid,text,text)",
@@ -53,7 +73,7 @@ export class DatabaseService implements OnModuleDestroy {
       "public.api_paid_review(text,text,text,integer,text,timestamptz,text)",
       "public.api_create_sale_scoped(text,text,text,integer,text,text,text,text,text,jsonb,text,integer,timestamptz)",
     ];
-    const forbidden = ["public.cash_intent_v6" + intent, "public.api_create_sale" + sale,
+    const forbidden = ["public.api_get_checkout(text,text)", "public.cash_intent_v6" + intent, "public.api_create_sale" + sale,
       "public.create_sale_v6" + sale];
     try {
       const { rows: [row] } = await (client ?? this.pool).query<{ ready: boolean }>(`
@@ -63,7 +83,13 @@ export class DatabaseService implements OnModuleDestroy {
           AND NOT has_sequence_privilege('public.order_number_seq','USAGE,UPDATE')
           AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.checkout_requests'::regclass
             AND tgname='cash_intent_guard' AND tgenabled IN ('O','A')
-            AND tgfoid='public.enforce_cash_intent()'::regprocedure AND tgtype=7)
+            AND tgfoid='public.enforce_cash_intent()'::regprocedure AND tgtype=7 AND tgqual IS NULL)
+          AND NOT EXISTS (SELECT FROM pg_class c WHERE c.relnamespace='public'::regnamespace
+            AND c.relkind IN ('r','p') AND has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE'))
+          AND (NOT $5::boolean OR (to_regprocedure('public.require_register_quote()') IS NOT NULL AND
+            EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.cash_intents'::regclass
+              AND tgname='drawer_open' AND tgenabled IN ('O','A') AND tgtype=7 AND tgqual IS NULL
+              AND tgfoid=to_regprocedure('public.guard_drawer_intent()'))))
           AND (to_regprocedure('public.require_register_quote()') IS NULL OR
             (SELECT count(*)=3 FROM pg_trigger WHERE tgfoid=to_regprocedure('public.require_register_quote()')
               AND tgenabled IN ('O','A') AND tgtype=7 AND tgqual IS NULL AND (tgrelid,tgname) IN
@@ -79,7 +105,7 @@ export class DatabaseService implements OnModuleDestroy {
             SELECT FROM unnest($4::text[]) AS f(signature)
             WHERE has_function_privilege(to_regprocedure(signature), 'EXECUTE') IS NOT FALSE
           ) AS ready`,
-        [this.config.installationId, this.config.allowedHosts, required, forbidden]);
+        [this.config.installationId, this.config.allowedHosts, required, forbidden, strict]);
       return row?.ready === true;
     } catch {
       return false;

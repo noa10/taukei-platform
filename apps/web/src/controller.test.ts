@@ -574,6 +574,23 @@ describe("browser coordination and reconciliation",()=>{
     expect(api.createCalls).toHaveLength(0)
   })
 
+  it("restricts an interrupted payment to lookup after a new login",async()=>{
+    const api=new FakeApi()
+    api.createResult=async()=>{throw new CashierApiError({kind:"timeout",message:"No reply"})}
+    const controller=controllerFor(api)
+    await controller.connect("staff-token")
+    await controller.submitCash("20.00")
+    api.checkoutResult=async()=>null
+    await controller.recoverPending()
+    expect(controller.snapshot().canRetryCreation).toBe(true)
+    await controller.disconnect()
+    await controller.connect("replacement-token")
+    await controller.recoverPending()
+    expect(controller.snapshot().canRetryCreation).toBe(false)
+    await controller.retrySavedSale()
+    expect(api.createCalls).toHaveLength(1)
+  })
+
   it("retries only a confirmed missing checkout with the identical request and key",async()=>{
     const api=new FakeApi()
     api.createResult=async()=>{throw new CashierApiError({kind:"timeout",message:"No reply"})}

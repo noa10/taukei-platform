@@ -221,6 +221,18 @@ For a standalone API rehearsal, supply all four environment variables together.
 
 Keep keys out of source control. With any of these variables present incomplete configuration stops startup. With none present the existing HTTP mode remains. Bind API_HOST to 127.0.0.1 for testing. TLS 1.3 requires a trusted client certificate, and each request requires an enrolled fingerprint including health and docs. Staff access still requires normal credentials. To remove a device remove its pin and restart all listeners, terminating old sessions. Stop the service if no enrolled devices remain. Never clear all variables to revoke access.
 
-Run `bash tests/device.sh` after `pnpm build` with OpenSSL 3. This opt-in API experiment does not provision device keys, authenticate hardware, or update Compose probes, Vite or Android clients. Keep it separate from the HTTP fixtures.
+Run `bash tests/device.sh` after `pnpm build` with OpenSSL 3. This standalone test exercises the device gate. See T43 below for Compose and Android fixtures.
 
 The manager daily cash check compares counted net sales cash with the selected outlet day's recorded cash sales. Refresh after stopping sales and exclude float and other movements. The count clears on report reload or lock. There is no persisted count, drawer close, custody transfer or payment adjustment.
+
+### T43 synthetic acceptance
+
+The API defaults to loopback. The Compose network uses an explicit container bind with a loopback-only published port. For Linux use a non-root Docker user with Compose v2, OpenSSL 3, Node 24+ and free port 13491. From the repository root run `bash tests/rotate.sh`. This builds one image, uses disposable projects sequentially and removes their volumes. It requires registry access and generates temporary certificates outside the build context. Never use existing store data or credentials.
+
+The protected overlay requires TLS, a separate probe certificate, strict quote guards and migration 0010. The drill initializes 0008 and 0009, then applies 0007 and 0010 before starting the API and worker. Use the base Compose file alone for compatibility testing. The protected mode checks schema and permissions before authenticated requests and worker mutations. Health checks do not guarantee continuous availability or exactly-once delivery.
+
+With `TAUKEI_DRAWER=synthetic`, managers can GET a shift snapshot or POST an event at `/api/v1/cash/drawer/{shiftId}` over enrolled TLS with a bearer token. Use a unique UUID eventId, installationId, kind, integer amountSen and a reason of 8–240 characters. A movement uses a signed amount. A count uses a nonnegative amount and closes the shift, including when a discrepancy places it on hold. Retry only the identical event. The expected total includes opening float, settled cash net of change and movements. The browser's daily sales comparison remains separate. No discrepancy clearance, new-shift workflow or witnessed physical custody is implemented.
+
+For the Flutter loopback test run `bash tests/mobile-tls.sh` after Flutter dependencies are installed and port 3101 is free. Build from apps/mobile with `flutter build apk --debug --dart-define=TAUKEI_TRANSPORT=mtls`. This debug client loads ca.crt, till.crt and till.key from device-a or device-b under its private database directory according to TAUKEI_INSTALLATION. It locks on missing enrollment. Use only disposable test keys. This file-based fixture does not provide hardware-backed enrollment. No keys are bundled. Release builds remain disabled.
+
+The restore check stops both writers, fences the runtime login and compares a second database on the same PostgreSQL cluster. It also exercises `scripts/menu-preview.sql` against changed catalog data and checks historical lines. The preview runs in a read-only transaction and cannot enable ordering. Cross-host recovery with independent custody of current revocations and menu publication are separate work.

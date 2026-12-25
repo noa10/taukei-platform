@@ -1,0 +1,29 @@
+# Overlay only. Use dedicated, read-only synthetic credentials outside the build tree.
+services:
+  worker:
+    environment:
+      TAUKEI_STRICT: required
+  api:
+    user: "${TLS_UID:?}:${TLS_GID:?}"
+    environment:
+      TAUKEI_REQUIRE_TLS: required
+      TAUKEI_STRICT: required
+      TAUKEI_MTLS_CA: /run/tls/ca.crt
+      TAUKEI_MTLS_CERT: /run/tls/server.crt
+      TAUKEI_MTLS_KEY: /run/tls/server.key
+      TAUKEI_MTLS_PINS: "${PROBE_PIN:?},${DEVICE_PINS:?}"
+      AUTH_COOKIE_SECURE: "true"
+      TAUKEI_DRAWER: "${TAUKEI_DRAWER:-disabled}"
+    volumes:
+      - "${TLS_DIR:?}:/run/tls:ro"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - |
+          const read=name=>require('fs').readFileSync('/run/tls/'+name)
+          require('https').get('https://127.0.0.1:3001/api/v1/health/ready',{
+            ca:read('ca.crt'),cert:read('probe.crt'),key:read('probe.key')
+          },res=>process.exit(res.statusCode===200?0:1)).on('error',()=>process.exit(1))
+      timeout: 5s
