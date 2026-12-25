@@ -9,7 +9,7 @@ import {token} from "../scripts/token.mjs"
 
 const lit=value=>"'"+String(value).replaceAll("'","''")+"'"
 const ledgerTables=["checkouts","orders","payments","payment_allocations","receipts","checkout_requests","outbox_events"]
-const auditTables=["cash_intents","no_cash_releases","cash_resolutions","retired_idempotency_keys","checkout_requests","receipts","payments"]
+const auditTables=["cash_intents","no_cash_releases","cash_resolutions","retired_idempotency_keys","checkout_requests","receipts","payments","orders","checkouts","payment_allocations"]
 const allocation=site=>site.query("SELECT last_value,is_called FROM order_number_seq; SELECT last_value,is_called FROM receipt_number_seq")
 function reviewSnapshot(site){
   return [
@@ -50,11 +50,14 @@ export function installPopulatedCashReview(site,deferReview=false){
 function stageReview(site){
   // Abort the populated migration transaction, not a database downgrade.
   const before=reviewSnapshot(site)
+  const routines=()=>site.query("SELECT proname,pg_get_functiondef(oid),proacl FROM pg_proc WHERE pronamespace='public'::regnamespace AND prokind='f' ORDER BY oid")
+  const original=routines()
   const migration=readFileSync("db/migrations/0008_cash_review.sql","utf8")
   assert.match(migration,/COMMIT;\s*$/)
   site.query(migration.replace(/COMMIT;\s*$/,"ROLLBACK;"))
   assert.equal(site.query("SELECT to_regprocedure('cash_intent_v6(text,text,text,integer,text,timestamp with time zone,text,text,text,text,text,integer,text,text)') IS NULL"),"t")
   assert.deepEqual(reviewSnapshot(site),before)
+  assert.equal(routines(),original,"aborted migration changed routines or grants")
   return ()=>{
     assert.deepEqual(reviewSnapshot(site),before)
     site.query(migration)
@@ -128,7 +131,9 @@ export async function cutover(site,signal,installedStrict=false){
           "Idempotency-Key":key},body:JSON.stringify(data),
         signal:signal?AbortSignal.any([signal,AbortSignal.timeout(12000)]):AbortSignal.timeout(12000)})
       assert.equal(response.status,status)
-      return response.json()
+      const reply=await response.json()
+      if(status===409)assert.equal(reply.code,"IDEMPOTENCY_CONFLICT")
+      return reply
     }
     return {pay:status=>send("sales",status),prepare:()=>send("cash/intents",201),
       release:revision=>send("cash/intents/"+body.checkoutId+"/release",201,{
@@ -154,7 +159,12 @@ export async function cutover(site,signal,installedStrict=false){
   signal?.throwIfAborted()
   site.query(migration)
   if(installedStrict){
-    const strict=()=>site.query("SELECT to_regprocedure('require_register_quote()') IS NOT NULL")
+    const strict=()=>site.query(`SELECT count(*)=3 FROM pg_trigger
+      WHERE tgfoid='require_register_quote()'::regprocedure
+      AND tgenabled IN ('O','A') AND tgtype=7 AND tgqual IS NULL
+      AND (tgrelid,tgname) IN (('checkouts'::regclass,'register_checkout'),
+        ('cash_intents'::regclass,'register_quote'),
+        ('checkout_requests'::regclass,'register_settlement'))`)
     assert.equal(strict(),"t")
     // Exercise the running API before upgrading the strict database.
     await request().pay(409)
@@ -183,6 +193,10 @@ export async function cutover(site,signal,installedStrict=false){
   await request().pay(409)
   assert.equal(allocation(site),original)
   assert.deepEqual(snapshot(),before)
-  assert.equal((await pending.pay(201)).totalSen,1500)
+  const settled=await pending.pay(201)
+  assert.equal(settled.totalSen,1500)
+  const after=snapshot()
+  assert.deepEqual(await pending.pay(201),settled)
+  assert.deepEqual(snapshot(),after)
   console.log(site.site,"legacy replay, release, old-client rejection and pending payment passed")
 }
