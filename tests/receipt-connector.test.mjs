@@ -133,3 +133,26 @@ test('reset between connection and write rejects without process exit',async t=>
   await assert.rejects(port.write(render(job,'a')))
   await port.close().catch(()=>{})
 })
+
+test('a populated legacy journal stays fenced and byte-identical',async t=>{
+  const {DatabaseSync}=await import('node:sqlite')
+  const {readFileSync}=await import('node:fs')
+  const dir=mkdtempSync(tmpdir()+'/legacy-')
+  t.after(()=>rmSync(dir,{recursive:true}))
+  const file=dir+'/dispatch.sqlite'
+  const legacy=new DatabaseSync(file)
+  try{
+    legacy.exec(`PRAGMA user_version=53;
+      CREATE TABLE inspections(site TEXT,target TEXT,operator TEXT,checked INTEGER,PRIMARY KEY(site,target));
+      CREATE TABLE attempts(site TEXT,target TEXT,route TEXT NOT NULL,state TEXT NOT NULL,
+        attempt TEXT,slip BLOB,PRIMARY KEY(site,target)) STRICT;
+      CREATE UNIQUE INDEX route_owner ON attempts(route)
+        WHERE state IN ('claiming','writing','closed','paper-unverified');`)
+    legacy.prepare("INSERT INTO attempts VALUES('a',?,'counter','closed',?,?)")
+      .run(id,job.attempt,render(job,'a'))
+  }finally{legacy.close()}
+  const before=readFileSync(file)
+  assert.throws(()=>journal(file),/supervised/)
+  assert.throws(()=>journal(file,{create:true}),{code:'EEXIST'})
+  assert.deepEqual(readFileSync(file),before)
+})
