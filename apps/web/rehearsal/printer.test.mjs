@@ -13,7 +13,7 @@ function setup(t) {
   const orderId = randomUUID();
   const message = {
     installationId: "a", jobId: "order.updated:" + orderId + ":1",
-    payload: { schemaVersion: 1, type: "order.updated", eventId: randomUUID(), orderId, revision: 1 },
+    payload: { status: "paid", schemaVersion: 1, type: "order.updated", eventId: randomUUID(), orderId, revision: 1 },
   };
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const open = () => spool(file, "a");
@@ -111,4 +111,19 @@ test("connector process exits after writing to loopback, restart never resends",
   const restarted = open();
   assert.equal((await restarted.deliver(id, () => assert.fail("unexpected retry"))).state, "review");
   restarted.close();
+});
+
+test("status revisions do not print and changed source records fail closed", t => {
+  const { q, id, message } = setup(t);
+  try {
+    const later = id.slice(0, -1) + "2";
+    assert.equal(q.ingest({ ...message, jobId: later, payload: {
+      ...message.payload, eventId: randomUUID(), revision: 2, status: "ready",
+    } }), null);
+    assert.equal(q.get(later), undefined);
+    assert.throws(() => q.ingest({ ...message, payload: { ...message.payload, saleId: randomUUID() } }));
+    assert.equal(q.ingest(message).state, "queued");
+  } finally {
+    q.close();
+  }
 });

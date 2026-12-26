@@ -13,7 +13,7 @@ export function spool(path, site) {
     PRAGMA busy_timeout=2000;
     CREATE TABLE IF NOT EXISTS outlet(id INTEGER PRIMARY KEY CHECK(id=1), site TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS jobs(
-      id TEXT PRIMARY KEY, event TEXT UNIQUE, original TEXT REFERENCES jobs(id),
+      id TEXT PRIMARY KEY, event TEXT UNIQUE, payload TEXT, original TEXT REFERENCES jobs(id),
       state TEXT NOT NULL DEFAULT 'queued', actor TEXT, reason TEXT,
       created INTEGER NOT NULL, finished INTEGER
     ) STRICT;
@@ -32,10 +32,14 @@ export function spool(path, site) {
     assert.match(p.eventId, uuid);
     assert.ok(Number.isSafeInteger(p.revision) && p.revision > 0);
     assert.equal(jobId, `order.updated:${p.orderId}:${p.revision}`);
-    db.prepare("INSERT INTO jobs(id,event,created) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING")
-      .run(jobId, p.eventId, Date.now());
+    // Later kitchen status revisions are never new print requests.
+    if (p.revision !== 1) return null;
+    assert.equal(p.status, "paid");
+    db.prepare("INSERT INTO jobs(id,event,payload,created) VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING")
+      .run(jobId, p.eventId, JSON.stringify(p), Date.now());
     const row = get(jobId);
     assert.equal(row.event, p.eventId);
+    assert.deepEqual(JSON.parse(row.payload), p);
     return row;
   }
   function reprint(original, request, actor, reason) {
