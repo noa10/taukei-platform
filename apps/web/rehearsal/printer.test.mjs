@@ -1,0 +1,114 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spool } from "./printer.mjs";
+import { shop } from "./service.mjs";
+
+function setup(t) {
+  const dir = mkdtempSync(join(tmpdir(), "printer-"));
+  const file = join(dir, "queue.db");
+  const orderId = randomUUID();
+  const message = {
+    installationId: "a", jobId: "order.updated:" + orderId + ":1",
+    payload: { schemaVersion: 1, type: "order.updated", eventId: randomUUID(), orderId, revision: 1 },
+  };
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const open = () => spool(file, "a");
+  const q = open();
+  const { id } = q.ingest(message);
+  return { file, open, q, message, id };
+}
+
+test("disconnected before write, two connectors race after reconnect", async t => {
+  const { q, file, open, message, id } = setup(t);
+  assert.throws(() => spool(file, "b"), /Wrong outlet/);
+  assert.throws(() => q.ingest({ ...message, installationId: "b" }));
+  assert.throws(() => q.ingest({ ...message, payload: { ...message.payload, eventId: randomUUID() } }));
+  assert.throws(() => q.reprint(id, randomUUID(), "cook", "not sent yet"));
+  await assert.rejects(q.deliver(id, async () => { throw Error("offline"); }), /offline/);
+  assert.equal(q.get(id).state, "queued");
+  q.close();
+  const a = open(), b = open(), writes = [];
+  const connect = async () => ({ write: bytes => writes.push(bytes), close() {} });
+  await Promise.all([a.deliver(id, connect), b.deliver(id, connect)]);
+  assert.equal(a.ingest(message).state, "sent");
+  assert.equal(writes.length, 1);
+  assert.match(writes[0].toString(), /ORIGINAL/);
+  a.close();
+  b.close();
+});
+
+test("lost reply parks original across restart, audited copy never changes payment", async t => {
+  const { q, open, message, id } = setup(t);
+  const store = shop();
+  const staff = d => store.command(true, null, d);
+  const { token } = staff({ action: "assign", table: 5, previous: null });
+  store.command(false, token, { action: "submit", revision: 1, key: randomUUID(),
+    lines: [{ id: "nasi", quantity: 4, options: [0] }], total: 6000 });
+  staff({ action: "settle", ...staff({ action: "bills" }).bills[0], key: randomUUID() });
+  const before = staff({ action: "bills" }).payments;
+  assert.equal(before.length, 1);
+  const writes = [];
+  await assert.rejects(q.deliver(id, async () => ({
+    write(bytes) { writes.push(bytes); throw Error("lost reply"); }, close() {},
+  })), /lost reply/);
+  q.close();
+  const b = open();
+  assert.equal(b.ingest(message).state, "review");
+  const connect = async () => ({ write: bytes => writes.push(bytes), close() {} });
+  await b.deliver(id, connect);
+  assert.equal(writes.length, 1);
+  const key = randomUUID();
+  const copy = b.reprint(id, key, "cook", "paper jam checked");
+  assert.throws(() => b.reprint(id, key, "cook", "different reason"));
+  await b.deliver(copy.id, connect);
+  b.close();
+  const c = open();
+  const replay = c.reprint(id, key, "cook", "paper jam checked");
+  assert.equal(replay.actor, "cook");
+  assert.equal(replay.original, id);
+  assert.ok(replay.created && replay.finished);
+  await c.deliver(replay.id, connect);
+  assert.equal(writes.length, 2);
+  assert.match(writes[1].toString(), /REPRINT/);
+  assert.deepEqual(staff({ action: "bills" }).payments, before);
+  c.close();
+  store.close();
+});
+
+test("connector process exits after writing to loopback, restart never resends", async t => {
+  const { spawn } = await import("node:child_process");
+  const { createServer } = await import("node:net");
+  const { once } = await import("node:events");
+  const { q, open, file, id } = setup(t);
+  q.close();
+  const chunks = [];
+  const server = createServer(socket => socket.on("data", data => chunks.push(data)));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { connect } from "node:net";
+    import { once } from "node:events";
+    import { spool } from "${new URL("./printer.mjs",import.meta.url).href}";
+    const [file, id, port] = process.argv.slice(1);
+    await spool(file,"a").deliver(id, async () => {
+      const socket = connect(Number(port), "127.0.0.1");
+      await once(socket, "connect");
+      return {
+        write(bytes) { return new Promise(() => socket.end(bytes, () => process.exit(73))); },
+        close() { socket.destroy(); }
+      };
+    });
+  `, file, id, String(server.address().port)], { timeout: 5000 });
+  const [code] = await once(child, "exit");
+  assert.equal(code, 73);
+  await new Promise(resolve => server.close(resolve));
+  assert.equal(Buffer.concat(chunks).toString(), "\x1b@TAUKEI TEST a\nORIGINAL\n" + id + "\n\n\n\x1dV\x00");
+  const restarted = open();
+  assert.equal((await restarted.deliver(id, () => assert.fail("unexpected retry"))).state, "review");
+  restarted.close();
+});

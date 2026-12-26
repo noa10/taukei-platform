@@ -251,3 +251,18 @@ With `TAUKEI_DRAWER=synthetic`, managers can GET a shift snapshot or POST an eve
 For the Flutter loopback test run `bash tests/mobile-tls.sh` after Flutter dependencies are installed and port 3101 is free. Build from apps/mobile with `flutter build apk --debug --dart-define=TAUKEI_TRANSPORT=mtls`. This debug client loads ca.crt, till.crt and till.key from device-a or device-b under its private database directory according to TAUKEI_INSTALLATION. It locks on missing enrollment. Use only disposable test keys. This file-based fixture does not provide hardware-backed enrollment. No keys are bundled. Release builds remain disabled.
 
 The restore check stops both writers, fences the runtime login and compares a second database on the same PostgreSQL cluster. It also exercises `scripts/menu-preview.sql` against changed catalog data and checks historical lines. The preview runs in a read-only transaction and cannot enable ordering. Cross-host recovery with independent custody of current revocations and menu publication are separate work.
+
+### Printer recovery rehearsal (TK-019)
+
+Run `pnpm --filter @taukei/web test:rehearsal` with Node 22.22 or newer and Chrome.
+The isolated SQLite spool in `apps/web/rehearsal/printer.mjs` accepts synthetic
+order.updated identifiers for one outlet. Use a separate local file per outlet.
+No live worker subscription, staff authentication or printer configuration is enabled.
+
+A connection failure before sending leaves a job queued. Before writing any bytes
+the connector durably switches it to review. An interrupted send stays there across
+restart. Check the paper before requesting a copy. A successful write records sent,
+which only confirms transport. Each manual copy requires a fresh request UUID,
+operator and reason. Retry that same request ID if its result is unknown.
+The loopback test prints identifiers only. Physical ESC/POS behavior, real outlet
+routing, operator authorization and witnessed reconciliation remain outstanding.
