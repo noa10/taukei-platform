@@ -7,6 +7,7 @@ BEGIN
     RAISE EXCEPTION 'Invalid rehearsal';
   END IF;
   IF EXISTS (SELECT FROM drawer_events WHERE snapshot->>'state'='hold') THEN
+    IF current_register_quote() THEN RAISE EXCEPTION 'Handover allowed during shortage'; END IF;
     BEGIN
       UPDATE shifts SET closed_at=NULL WHERE id='shift-synthetic-001';
       RAISE EXCEPTION 'Reopened despite variance';

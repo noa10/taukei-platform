@@ -125,12 +125,15 @@ JS
   else
     probe other 6 201
   fi
+  sql <tests/prepared-hold.sql
   node tests/table-lab.mjs
   test "$(sql -c "SELECT count(*),sum(amount),count(distinct receipt) FROM table_lab.allocations")" = "3|8500|3"
   test "$(sql -c "SELECT count(*),sum(amount) FROM table_lab.payments")" = "1|8500"
   node tests/drawer.mjs
   sql <tests/shift-check.sql
   RESOLVE=yes node tests/drawer.mjs
+  test "$(sql -c 'SELECT current_register_quote()')" = t
+  test "$(sql -c 'SELECT count(*) FROM shifts WHERE closed_at IS NULL')" = 0
   if [ "$SITE" = a ]; then
     test "$baseline" = "$(control)"
     control_dc down -v

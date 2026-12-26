@@ -126,6 +126,20 @@ CREATE TABLE table_lab.resolutions(
   manager text NOT NULL REFERENCES staff, reason text NOT NULL,
   resolved_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
+-- Prepared cashier readback and strict settlement both consult this gate
+-- before allocating order numbers. Paid replay remains lookup-only.
+ALTER FUNCTION public.current_register_quote() RENAME TO register_quote_before_lab;
+CREATE FUNCTION public.current_register_quote() RETURNS boolean LANGUAGE plpgsql VOLATILE
+SET search_path=pg_catalog,public AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(51001,1);
+  IF EXISTS (SELECT FROM drawer_events d WHERE d.kind='count' AND d.snapshot->>'state'='hold'
+    AND NOT EXISTS (SELECT FROM table_lab.resolutions r WHERE r.count_id=d.event_id))
+    THEN RETURN false; END IF;
+  RETURN public.register_quote_before_lab();
+END $$;
+REVOKE ALL ON FUNCTION public.current_register_quote() FROM PUBLIC,taukei_app;
+
 CREATE FUNCTION table_lab.guard_hold() RETURNS trigger LANGUAGE plpgsql
 SET search_path=pg_catalog,public AS $$
 BEGIN
