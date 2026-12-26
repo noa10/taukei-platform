@@ -8,6 +8,7 @@ DECLARE
   fresh uuid:=gen_random_uuid();
   why text:='Replace revoked manager proposal';
   result jsonb;
+  retired_result jsonb;
 BEGIN
   SELECT * INTO STRICT d FROM drawer_events WHERE kind='count' AND snapshot->>'state'='hold';
   SELECT * INTO STRICT p FROM table_lab.proposals WHERE count_id=d.event_id;
@@ -46,8 +47,11 @@ BEGIN
   result:=api_drawer(d.installation_id,host,'staff-witness-a',1,NULL,clock_timestamp(),d.shift_id,
     'retire',p.id,-1,why,d.snapshot->>'observed');
   IF result->>'state' IS DISTINCT FROM 'hold' OR result ? 'proposal' OR current_register_quote()
+    OR result->'retiredProposal'->>'proposer' IS DISTINCT FROM p.proposer
+    OR result->'retiredProposal' ? 'evidence'
     OR NOT EXISTS(SELECT FROM table_lab.retired_proposals WHERE id=p.id AND original=to_jsonb(p))
     THEN RAISE EXCEPTION 'Retirement lost evidence or hold'; END IF;
+  retired_result:=result;
   IF api_drawer(d.installation_id,host,'staff-witness-a',1,NULL,clock_timestamp(),d.shift_id,
     'retire',p.id,-1,why,d.snapshot->>'observed') IS DISTINCT FROM result
     THEN RAISE EXCEPTION 'Retirement retry changed'; END IF;
@@ -65,5 +69,40 @@ BEGIN
     'witness',fresh,-1,p.reason,d.snapshot->>'observed');
   IF result->'resolution'->>'id' IS DISTINCT FROM fresh::text
     THEN RAISE EXCEPTION 'Replacement witness failed'; END IF;
+  -- A lost retirement reply remains readable after the replacement is approved.
+  IF api_drawer(d.installation_id,host,'staff-witness-a',1,NULL,clock_timestamp(),d.shift_id,
+    'retire',p.id,-1,why,d.snapshot->>'observed') IS DISTINCT FROM retired_result
+    THEN RAISE EXCEPTION 'Approved replacement changed the retirement receipt'; END IF;
+  IF api_drawer(d.installation_id,host,'staff-witness-a',1,NULL,clock_timestamp(),d.shift_id,
+      'read',p.id,-1,why,d.snapshot->>'observed') IS NOT NULL
+    OR api_drawer(d.installation_id,host,'staff-witness-a',1,NULL,clock_timestamp(),d.shift_id,
+      'retire',p.id,-2,why,d.snapshot->>'observed') IS NOT NULL
+    OR api_drawer(d.installation_id,host,'staff-witness-a',1,NULL,clock_timestamp(),d.shift_id,
+      'retire',p.id,-1,why||' changed',d.snapshot->>'observed') IS NOT NULL
+    OR api_drawer(d.installation_id,host,'staff-witness-a',1,NULL,clock_timestamp(),d.shift_id,
+      'retire',p.id,-1,why,'different observed') IS NOT NULL
+    OR api_drawer(d.installation_id,host,'replacement',1,NULL,clock_timestamp(),d.shift_id,
+      'retire',p.id,-1,why,d.snapshot->>'observed') IS NOT NULL
+    THEN RAISE EXCEPTION 'Retirement receipt accepted a changed or unauthorized readback'; END IF;
+  BEGIN
+    UPDATE table_lab.retired_proposals SET reason='Rewritten audit evidence' WHERE id=p.id;
+    RAISE EXCEPTION 'Retired proposal changed';
+  EXCEPTION WHEN object_not_in_prerequisite_state THEN NULL;
+  END;
+  BEGIN
+    DELETE FROM table_lab.retired_proposals WHERE id=p.id;
+    RAISE EXCEPTION 'Retired proposal deleted';
+  EXCEPTION WHEN object_not_in_prerequisite_state THEN NULL;
+  END;
+  BEGIN
+    UPDATE table_lab.count_basis SET basis='{}' WHERE count_id=d.event_id;
+    RAISE EXCEPTION 'Captured count basis changed';
+  EXCEPTION WHEN object_not_in_prerequisite_state THEN NULL;
+  END;
+  BEGIN
+    DELETE FROM table_lab.count_basis WHERE count_id=d.event_id;
+    RAISE EXCEPTION 'Captured count basis deleted';
+  EXCEPTION WHEN object_not_in_prerequisite_state THEN NULL;
+  END;
 END $$;
 ROLLBACK;

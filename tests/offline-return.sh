@@ -34,6 +34,7 @@ sql(){ history_sql "$@"; }
 sql -f db/migrations/0015_lab_print.sql
 sql -f db/migrations/0016_drawer_witness.sql
 sql -f db/migrations/0017_count_basis.sql
+sql -f db/migrations/0018_immutable_count_basis.sql
 sql <tests/witness.sql
 export KEY_DIR="$scratch/keys"
 mkdir -p "$KEY_DIR/runtime"
@@ -137,7 +138,7 @@ else
 fi
 stop_child "$api"; api=
 sql -c 'ALTER ROLE taukei_app NOLOGIN'
-if [ "$active" = yes ]; then sql -v phase=abandon -f tests/stale-claim.sql; fi
+if [ "$active" = yes ]; then sql -v phase=abandon -v site="$SITE" -f tests/stale-claim.sql; fi
 prior=$APP_PASSWORD
 # The source stays fenced. Each hop restores from the most recent database.
 for hop in cut back;do
@@ -210,7 +211,7 @@ fi
    echo "$SITE $hop prepared checkout and committed sales matched"
  fi
  node -e 'const ms=Number((process.hrtime.bigint()-BigInt(process.argv[1]))/1000000n);console.log(process.argv[2],"fenced dump to API checks ms",ms);if(ms>Number(process.env.DRILL_LIMIT_MS||30000)){console.error("ALERT recovery budget exceeded");process.exit(1)}' "$started" "$hop"
- if [ "$active" = yes ]; then sql -v phase=check -f tests/stale-claim.sql; fi
+ if [ "$active" = yes ]; then sql -v phase=check -v site="$SITE" -f tests/stale-claim.sql; fi
  if [[ $active = yes && $hop = cut ]]; then
    version=$(sql -c "select session_version from staff where id='staff-kitchen-a'")
    start_child listener env DRILL_STARTED="$started" node tests/kitchen-return.mjs "$scratch/tickets" 2 "$version" cut
@@ -232,9 +233,10 @@ fi
    stop_child "$worker"; worker=
    count=$(node tests/check-publications.mjs "$scratch/expected" "$log")
    echo "$SITE $hop $version publications=$count"
-   if [ "$version" = old ]; then
-     test "$count" -gt 0
-   else
+   # The inactive control has no guaranteed pending shift event; the active
+   # drill owns the positive prior-worker recovery claim.
+   if [ "$version" = old ] && [ "$active" = yes ]; then test "$count" -gt 0; fi
+   if [ "$version" = new ]; then
      test "$count" = 0
    fi
  done
@@ -257,7 +259,7 @@ fi
  fi
  stop_child "$api"; api=
  sql -c 'ALTER ROLE taukei_app NOLOGIN'
- if [ "$active" = yes ] && [ "$hop" = cut ]; then sql -v phase=abandon -f tests/stale-claim.sql; fi
+ if [ "$active" = yes ] && [ "$hop" = cut ]; then sql -v phase=abandon -v site="$SITE" -f tests/stale-claim.sql; fi
  if [ "$active" != yes ]; then sql <tests/check-resolved.sql; fi
  echo "$SITE $hop passed"
 done
