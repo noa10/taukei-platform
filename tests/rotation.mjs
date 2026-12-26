@@ -24,6 +24,9 @@ async function call(path,code){
         for await(const chunk of res)text+=chunk
         assert.equal(res.statusCode,code)
         if(path==='sales'&&code===201)assert.equal(JSON.parse(text).totalSen,1500)
+        if(path==='auth/identity')assert.deepEqual(JSON.parse(text),{
+          installationId:SITE,staffId:'staff-cashier-a',role:'cashier',
+          merchantId:'merchant-synthetic',outletId:'outlet-synthetic'})
         resolve()
       }catch(e){reject(e)}
     })
