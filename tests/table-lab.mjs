@@ -173,13 +173,20 @@ try {
     child.kill('SIGKILL')
   },30000)
   try {
-    const [code,signal]=await once(child,'exit')
+    const [code,signal]=await once(child,'exit',{signal:AbortSignal.timeout(35000)})
     assert.equal(expired,false,'Child watchdog fired')
     assert.equal(observed,'stop-201')
     assert.equal(forced,true,'Parent did not terminate the live child')
     assert.equal(signal,'SIGKILL')
     assert.equal(code,null)
-  } finally {clearTimeout(deadline)}
+  } finally {
+    clearTimeout(deadline)
+    if(child.exitCode===null && child.signalCode===null){
+      if(child.connected)child.disconnect()
+      child.unref()
+      child.kill('SIGKILL')
+    }
+  }
   const store=journal(path)
   try {
     assert.equal(store.read(SITE,counter.id).state,'closed')

@@ -1,6 +1,6 @@
 -- Disposable synthetic lab only. Stop writers before an explicit historical import.
 BEGIN;
-LOCK TABLE installations, shifts, payments, orders, receipts, kitchen_tickets,
+LOCK TABLE installations, shifts, payments, payment_allocations, orders, receipts, kitchen_tickets,
   drawer_events, table_lab.payments, table_lab.allocations IN ACCESS EXCLUSIVE MODE;
 DO $$
 BEGIN
@@ -121,6 +121,7 @@ INSERT INTO table_lab.ledger(site,shift_id,channel,payment_id,amount_sen,posted_
     JOIN installations i ON i.installation_id=k.installation_id AND i.active
       AND i.outlet_id=s.outlet_id
     WHERE p.total_sen=r.total_sen AND o.total_sen=p.total_sen AND p.checkout_id=o.checkout_id
+      AND s.opened_at<=p.created_at AND (s.closed_at IS NULL OR p.created_at<s.closed_at)
       AND (SELECT count(*)=1 AND bool_and(a.order_id=o.id AND a.amount_sen=p.total_sen)
            FROM payment_allocations a WHERE a.payment_id=p.id);
 DO $$

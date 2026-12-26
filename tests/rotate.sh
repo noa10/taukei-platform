@@ -63,9 +63,11 @@ SQL
   if history_sql -f "$migration" 2>"$scratch/refused"; then exit 1; fi
   grep -q 'Fresh drawer fixture required' "$scratch/refused"
   history_sql -c 'UPDATE payment_allocations SET amount_sen=1499'
+  corrupted_history=$(history_snapshot)
   if history_sql -c "SET taukei.lab_import='synthetic'" -f "$migration" 2>"$scratch/refused"; then exit 1; fi
   grep -q 'Incomplete counter history' "$scratch/refused"
   test "$(history_sql -c "SELECT to_regclass('table_lab.print_jobs') IS NULL")" = t
+  test "$corrupted_history" = "$(history_snapshot)"
   history_sql -c 'UPDATE payment_allocations SET amount_sen=1500'
   history_sql -c 'UPDATE table_lab.allocations SET amount=999 WHERE ticket=3'
   if history_sql -v VERBOSITY=verbose -c "SET taukei.lab_import='synthetic'" -f "$migration" 2>"$scratch/refused"; then exit 1; fi
