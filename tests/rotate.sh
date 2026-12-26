@@ -52,6 +52,9 @@ done
   fi
   up
   probe till 1 401
+  sql -c 'CREATE OR REPLACE TRIGGER no_shift_on_hold BEFORE INSERT OR UPDATE OF opening_float_sen ON shifts FOR EACH ROW EXECUTE FUNCTION table_lab.guard_hold()'
+  probe till 2 503
+  sql -c 'CREATE OR REPLACE TRIGGER no_shift_on_hold BEFORE INSERT OR UPDATE OF closed_at ON shifts FOR EACH ROW EXECUTE FUNCTION table_lab.guard_hold()'
   sql -c 'ALTER TABLE receipts DISABLE TRIGGER post_counter'
   probe till 2 503
   sql -c 'ALTER TABLE receipts ENABLE TRIGGER post_counter'

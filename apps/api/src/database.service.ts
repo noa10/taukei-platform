@@ -119,6 +119,12 @@ export class DatabaseService implements OnModuleDestroy {
                 AND f.nspname='table_lab' AND p.proname=required.fn AND t.tgtype=required.kind
                 AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal
                 AND t.tgqual IS NULL
+                AND ARRAY(SELECT a.attname::text FROM unnest(t.tgattr) k(num)
+                  JOIN pg_attribute a ON a.attrelid=t.tgrelid AND a.attnum=k.num
+                  ORDER BY a.attname) = CASE required.name
+                    WHEN 'no_shift_on_hold' THEN ARRAY['closed_at']
+                    WHEN 'fixed_site' THEN ARRAY['installation_id','merchant_id','outlet_id']
+                    ELSE ARRAY[]::text[] END
             )
           )` : ""}
           AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname=current_user AND

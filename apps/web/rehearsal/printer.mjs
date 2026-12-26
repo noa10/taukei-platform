@@ -42,14 +42,24 @@ export function spool(path, site, { create = false } = {}) {
     // Later kitchen status revisions are never new print requests.
     if (p.revision !== 1) return null;
     assert.equal(p.status, "paid");
-    db.prepare("INSERT INTO jobs(id,event,payload,created) VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING")
-      .run(jobId, p.eventId, JSON.stringify(p), Date.now());
-    const row = get(jobId);
+    db.exec("BEGIN IMMEDIATE");
+    let row;
     try {
-      assert.equal(row.event, p.eventId);
-      assert.deepEqual(JSON.parse(row.payload), p);
+      db.prepare("INSERT INTO jobs(id,event,payload,created) VALUES(?,?,?,?) ON CONFLICT DO NOTHING")
+        .run(jobId, p.eventId, JSON.stringify(p), Date.now());
+      row = get(jobId);
+      try {
+        assert.equal(row?.event, p.eventId);
+        assert.deepEqual(JSON.parse(row.payload), p);
+      } catch (error) {
+        db.prepare(`UPDATE jobs SET state='conflict' WHERE id=? OR original=? OR event=?
+          OR original IN (SELECT id FROM jobs WHERE event=?)`).run(jobId, jobId, p.eventId, p.eventId);
+        db.exec("COMMIT");
+        throw error;
+      }
+      db.exec("COMMIT");
     } catch (error) {
-      db.prepare("UPDATE jobs SET state='conflict' WHERE id=? OR original=?").run(jobId,jobId);
+      if (db.isTransaction) db.exec("ROLLBACK");
       throw error;
     }
     return row;

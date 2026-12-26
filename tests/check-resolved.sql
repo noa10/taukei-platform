@@ -2,7 +2,7 @@ BEGIN;
 DO $$
 DECLARE d drawer_events%ROWTYPE; r table_lab.resolutions%ROWTYPE; host text;
 BEGIN
-  SELECT * INTO STRICT d FROM drawer_events WHERE kind='count';
+  SELECT * INTO STRICT d FROM drawer_events WHERE kind='count' AND shift_id='shift-synthetic-001';
   SELECT allowed_host INTO STRICT host FROM installations WHERE installation_id=d.installation_id;
   SELECT * INTO r FROM table_lab.resolutions WHERE count_id=d.event_id;
   IF FOUND THEN

@@ -145,10 +145,21 @@ test("active connector and pending copy block overlapping reprints", async t => 
 
 test('conflicting delivery after send blocks copies',async t=>{
   const {q,message,id}=setup(t)
-  t.after(()=>q.close())
-  await q.deliver(id,async()=>({write(){},close(){}}))
-  assert.equal(q.get(id).state,'sent')
-  assert.throws(()=>q.ingest({...message,payload:{...message.payload,eventId:randomUUID()}}))
-  assert.equal(q.get(id).state,'conflict')
+  try {
+    await q.deliver(id,async()=>({write(){},close(){}}))
+    assert.equal(q.get(id).state,'sent')
+    assert.throws(()=>q.ingest({...message,payload:{...message.payload,eventId:randomUUID()}}))
+    assert.equal(q.get(id).state,'conflict')
   assert.throws(()=>q.reprint(id,randomUUID(),'cook','paper jam observed'))
+  } finally { q.close() }
+})
+
+test('reused event blocks dispatch across order IDs',async t=>{
+  const {q,message,id}=setup(t)
+  try {
+    const orderId=randomUUID()
+    assert.throws(()=>q.ingest({...message,jobId:'order.updated:'+orderId+':1',payload:{...message.payload,orderId}}))
+    assert.equal((await q.deliver(id,()=>assert.fail())).state,'conflict')
+    assert.throws(()=>q.reprint(id,randomUUID(),'cook','paper jam observed'))
+  } finally { q.close() }
 })

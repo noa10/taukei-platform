@@ -82,7 +82,7 @@ BEGIN
     IF NOT FOUND OR (job.original,job.actor,job.reason) IS DISTINCT FROM (target,who,note) THEN RETURN NULL; END IF;
   ELSE RETURN NULL;
   END IF;
-  IF op='claim' THEN RETURN to_jsonb(job); END IF;
+  IF op IN ('claim','stop') THEN RETURN to_jsonb(job); END IF;
   RETURN to_jsonb(job)-'attempt';
 END $$;
 REVOKE ALL ON FUNCTION public.lab_print FROM PUBLIC;
