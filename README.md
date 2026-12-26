@@ -246,8 +246,23 @@ The protected overlay requires TLS, a separate probe certificate, strict quote g
 
 Fresh Compose and native installations include `0011_membership.sql` and `0013_authority.sql`. Stop writers and workers during upgrade. Existing unpaid attempts without a recorded staff generation stay on hold for manager review. Never retry them as new sales. Back up and restore `intent_authority` alongside `cash_intents`. The table lab migration (0012) is optional. Migration 0010 is optional for drawer rehearsals. Role and activation changes advance the staff session version. Reissue credentials after revocation. Use fresh disposable databases for these revised draft migrations.
 
-With `TAUKEI_DRAWER=synthetic`, managers can GET a shift snapshot or POST an event at `/api/v1/cash/drawer/{shiftId}` over enrolled TLS with a bearer token. Use a unique UUID eventId, installationId, kind, integer amountSen and a reason of 8–240 characters. Include the opaque `observed` value from the latest GET in every new event. After a stale snapshot conflict, refresh and verify the drawer before creating another event. A movement uses a signed amount. A count uses a nonnegative amount and closes the shift, including when a discrepancy places it on hold. Retry only the identical event. The expected total includes opening float, settled cash net of change and movements. The browser's daily sales comparison remains separate. No discrepancy clearance, new-shift workflow or witnessed physical custody is implemented.
+With `TAUKEI_DRAWER=synthetic`, managers can GET a shift snapshot or POST an event at `/api/v1/cash/drawer/{shiftId}` over enrolled TLS with a bearer token. Use a unique UUID eventId, installationId, kind, integer amountSen and a reason of 8–240 characters. Include the opaque `observed` value from the latest GET in every new event. After a stale snapshot conflict, refresh and verify the drawer before creating another event. A movement uses a signed amount. A count uses a nonnegative amount and closes the shift, including when a discrepancy places it on hold. Retry only the identical event. The expected total includes opening float, settled cash net of change and movements. The browser's daily sales comparison remains separate. The optional table lab supports audited manager resolution of a discrepancy without reopening the counted shift. New-shift workflow and witnessed physical custody remain outstanding.
 
 For the Flutter loopback test run `bash tests/mobile-tls.sh` after Flutter dependencies are installed and port 3101 is free. Build from apps/mobile with `flutter build apk --debug --dart-define=TAUKEI_TRANSPORT=mtls`. This debug client loads ca.crt, till.crt and till.key from device-a or device-b under its private database directory according to TAUKEI_INSTALLATION. It locks on missing enrollment. Use only disposable test keys. This file-based fixture does not provide hardware-backed enrollment. No keys are bundled. Release builds remain disabled.
 
 The restore check stops both writers, fences the runtime login and compares a second database on the same PostgreSQL cluster. It also exercises `scripts/menu-preview.sql` against changed catalog data and checks historical lines. The preview runs in a read-only transaction and cannot enable ordering. Cross-host recovery with independent custody of current revocations and menu publication are separate work.
+
+### Printer recovery rehearsal (TK-019)
+
+Run `pnpm --filter @taukei/web test:rehearsal` with Node 22.22 or newer and Chrome.
+The isolated SQLite spool in `apps/web/rehearsal/printer.mjs` accepts synthetic
+order.updated identifiers for one outlet. Use a separate local file per outlet.
+No live worker subscription, staff authentication or printer configuration is enabled.
+
+A connection failure before sending leaves a job queued. Before writing any bytes
+the connector durably switches it to review. An interrupted send stays there across
+restart. Check the paper before requesting a copy. A successful write records sent,
+which only confirms transport. Each manual copy requires a fresh request UUID,
+operator and reason. Retry that same request ID if its result is unknown.
+The loopback test prints identifiers only. Physical ESC/POS behavior, real outlet
+routing, operator authorization and witnessed reconciliation remain outstanding.

@@ -13,7 +13,7 @@
     "e2e:concurrency": "node tests/browser-concurrency.mjs",
     "e2e:installation": "node tests/browser-installation-switch.mjs",
     "rehearsal": "node rehearsal/server.mjs",
-    "test:rehearsal": "node --test rehearsal/service.test.mjs && node rehearsal/browser.mjs"
+    "test:rehearsal": "node --test rehearsal/service.test.mjs rehearsal/printer.test.mjs && node rehearsal/browser.mjs"
   },
   "dependencies": {
     "@taukei/contracts": "workspace:*"

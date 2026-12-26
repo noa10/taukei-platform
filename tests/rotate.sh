@@ -11,7 +11,7 @@ pin(){ openssl x509 -in "$KEY_DIR/$1.crt" -noout -sha256 -fingerprint |cut -d= -
 probe(){ node tests/rotation.mjs "$@"; }
 up(){ dc up -d --no-build --wait --wait-timeout 100; }
 active=no
-cleanup(){ if [ "$active" = yes ];then dc down -v;fi; rm -rf "$scratch"; }
+cleanup(){ if [ "${bridge_owned:-}" = yes ]; then rm -f "$SHIFT_BRIDGE"/{ca.crt,till.key,till.crt,cashier.token}; fi; if declare -F control_dc >/dev/null; then control_dc down -v; fi; if [ "$active" = yes ];then dc down -v;fi; rm -rf "$scratch"; }
 trap cleanup EXIT
 image="taukei-drill-$(openssl rand -hex 6)"
 printf 'services:\n  api:\n    image: %s\n  worker:\n    image: %s\n' "$image" "$image" >"$scratch/image.yaml"
@@ -43,8 +43,21 @@ done
 
   sql <tests/membership.sql
   sql -f /fixtures/migrations/0012_table_lab.sql
+  sql -f /fixtures/migrations/0015_lab_print.sql
+  if [ "$SITE" = a ]; then
+    control_dc(){ (export SITE=b API_PORT=3102; project="$image-control"; dc "$@"); }
+    control_dc up -d --wait db
+    control(){ control_dc exec -T db pg_dump -U postgres --data-only taukei | sed '/^\\/d' | sha256sum; }
+    baseline=$(control)
+  fi
   up
   probe till 1 401
+  sql -c 'CREATE OR REPLACE TRIGGER no_shift_on_hold BEFORE INSERT OR UPDATE OF opening_float_sen ON shifts FOR EACH ROW EXECUTE FUNCTION table_lab.guard_hold()'
+  probe till 2 503
+  sql -c 'CREATE OR REPLACE TRIGGER no_shift_on_hold BEFORE INSERT OR UPDATE OF closed_at ON shifts FOR EACH ROW EXECUTE FUNCTION table_lab.guard_hold()'
+  sql -c 'ALTER TABLE receipts DISABLE TRIGGER post_counter'
+  probe till 2 503
+  sql -c 'ALTER TABLE receipts ENABLE TRIGGER post_counter'
   sql -c 'ALTER TABLE outlet_memberships DISABLE TRIGGER membership_rotation'
   probe till 2 503
   sql -c 'ALTER TABLE outlet_memberships ENABLE TRIGGER membership_rotation'
@@ -77,9 +90,9 @@ JS
     test "$(sql -c 'SELECT count(*),sum(amount) FROM table_lab.payments')" = "1|6400"
     test "$(sql -c 'SELECT count(*) FROM payments')" = 0
     # Only this freshly created disposable project, before the independent three-ticket drill.
-    sql -c 'TRUNCATE table_lab.allocations, table_lab.payments, table_lab.service'
+    sql -c 'TRUNCATE table_lab.ledger, table_lab.print_jobs, table_lab.allocations, table_lab.payments, table_lab.service'
   fi
-  probe till 2 201
+  node tests/rotation.mjs till 2 200 identity
   probe other 2 403
   (cd "$KEY_DIR"
     openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=rotated -keyout new.key -out new.csr
@@ -100,19 +113,45 @@ JS
   sql -c "UPDATE outlet_memberships SET active=false WHERE staff_id='staff-cashier-a'"
   sql -c "UPDATE outlet_memberships SET active=true WHERE staff_id='staff-cashier-a'"
   probe other 4 401
-  probe other 6 201
+  if [ "$SITE" = a ] && [ -n "${SHIFT_BRIDGE:-}" ]; then
+    test "$API_PORT" = 3101
+    mkdir -m700 "$SHIFT_BRIDGE"
+    bridge_owned=yes
+    cp "$KEY_DIR/ca.crt" "$SHIFT_BRIDGE/"
+    cp "$KEY_DIR/other.key" "$SHIFT_BRIDGE/till.key"
+    cp "$KEY_DIR/other.crt" "$SHIFT_BRIDGE/till.crt"
+    node --input-type=module -e "import {token} from './scripts/token.mjs';process.stdout.write(token(process.env.JWT_KEY,'a',undefined,6))" >"$SHIFT_BRIDGE/cashier.token"
+    touch "$SHIFT_BRIDGE/ready"
+    for i in {1..150}; do [ ! -f "$SHIFT_BRIDGE/complete" ] || break; sleep 1; done
+    test -f "$SHIFT_BRIDGE/complete"
+    rm -f "$SHIFT_BRIDGE"/{ca.crt,till.key,till.crt,cashier.token}
+  else
+    probe other 6 201
+  fi
+  sql <tests/prepared-hold.sql
   node tests/table-lab.mjs
   test "$(sql -c "SELECT count(*),sum(amount),count(distinct receipt) FROM table_lab.allocations")" = "3|8500|3"
   test "$(sql -c "SELECT count(*),sum(amount) FROM table_lab.payments")" = "1|8500"
   node tests/drawer.mjs
-  test "$(sql -c 'SELECT count(*) FROM payments')" = 2
+  sql <tests/shift-check.sql
+  RESOLVE=yes node tests/drawer.mjs
+  sql <tests/check-resolved.sql
+  test "$(sql -c 'SELECT current_register_quote()')" = t
+  test "$(sql -c 'SELECT count(*) FROM shifts WHERE closed_at IS NULL')" = 0
+  if [ "$SITE" = a ]; then
+    test "$baseline" = "$(control)"
+    control_dc down -v
+    unset -f control_dc
+    echo 'B control database data dump unchanged'
+  fi
+  test "$(sql -c 'SELECT count(*) FROM payments')" = 1
   dc stop api worker
   sql -c 'ALTER ROLE taukei_app NOLOGIN'
   dc exec -T db createdb -U postgres recovery
   dc exec -T db pg_dump -U postgres -Fc taukei | dc exec -T db pg_restore -U postgres --exit-on-error -d recovery
   sql -d recovery -c 'REVOKE TEMP ON DATABASE recovery FROM PUBLIC'
   test "$(sql -d recovery -c "select has_database_privilege('taukei_app',current_database(),'TEMP,CREATE')")" = f
-  for table in table_lab.service table_lab.payments table_lab.allocations staff shifts intent_authority cash_intents drawer_events orders order_items payments receipts checkout_requests outbox_events order_number_seq receipt_number_seq; do
+  for table in table_lab.resolutions table_lab.ledger table_lab.print_jobs table_lab.service table_lab.payments table_lab.allocations staff shifts intent_authority cash_intents drawer_events orders order_items payments receipts checkout_requests outbox_events order_number_seq receipt_number_seq; do
     q="select to_jsonb(t) from (select * from $table) t order by 1"
     case "$table" in *_seq) q="select last_value,is_called from $table";; esac
     original=$(sql -c "$q")
