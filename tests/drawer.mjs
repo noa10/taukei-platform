@@ -6,7 +6,7 @@ import {token} from '../scripts/token.mjs'
 const {SITE,API_PORT,JWT_KEY,KEY_DIR}=process.env
 const load=file=>read(KEY_DIR+'/'+file)
 async function drawer(data,code=data?201:200,cashier=false,csv=false,endpoint='cash/drawer/shift-synthetic-001'){
-  const auth=cashier?token(JWT_KEY,SITE,undefined,6):token(JWT_KEY,SITE,'staff-manager-a',2)
+  const auth=cashier==='owner'?token(JWT_KEY,SITE,'staff-witness-a',1):cashier?token(JWT_KEY,SITE,undefined,6):token(JWT_KEY,SITE,'staff-manager-a',2)
   const req=request('https://127.0.0.1:'+API_PORT+'/api/v1/'+endpoint+(csv?'/report.csv':''),{
     ca:load('ca.crt'),key:load('other.key'),cert:load('other.crt'),agent:false,
     method:data?'POST':'GET',headers:{Authorization:'Bearer '+auth,'Content-Type':'application/json'}})
@@ -26,15 +26,33 @@ async function drawer(data,code=data?201:200,cashier=false,csv=false,endpoint='c
 }
 if(process.env.RESOLVE==='yes'){
   const closed=await drawer()
-  const decision={kind:'resolve',installationId:SITE,eventId:randomUUID(),observed:closed.observed,
-    amountSen:closed.varianceSen,reason:'Synthetic recount witnessed, accept recorded variance'}
+  const decision={kind:'propose',installationId:SITE,eventId:randomUUID(),observed:closed.observed,
+    amountSen:closed.varianceSen,reason:'Synthetic count reviewed, accept recorded variance'}
   await drawer(decision,403,true)
   await drawer({...decision,amountSen:42},409)
   if(SITE==='a')await drawer(decision,409)
   else {
     const blocked=await drawer({action:'assign',table:4,previous:null},409,false,false,'table-lab/staff')
     assert.equal(blocked.code,'DRAWER_HOLD')
-    const results=await Promise.all([drawer(decision),drawer(decision)])
+    const approval={...decision,kind:'witness'}
+    await drawer({...decision,kind:'resolve'},400)
+    await drawer(approval,409,'owner')
+    await drawer(decision,409,'owner')
+    const pending=await drawer(decision)
+    assert.equal(pending.state,'hold')
+    assert.equal(pending.proposal.proposer,'staff-manager-a')
+    assert.equal(pending.proposal.count_id,closed.eventId)
+    assert.deepEqual(await drawer(decision),pending)
+    assert.deepEqual(await drawer(),pending)
+    await drawer(approval,409)
+    await drawer({...approval,observed:'0:0'},409,'owner')
+    await drawer({...approval,eventId:randomUUID()},409,'owner')
+    await drawer({...approval,reason:'Altered evidence'},409,'owner')
+    await drawer({...approval,amountSen:1},409,'owner')
+    assert.deepEqual(await drawer(),pending)
+    const results=await Promise.all([drawer(approval,201,'owner'),drawer(approval,201,'owner')])
+    assert.equal(results[0].resolution.manager,'staff-witness-a')
+    assert.deepEqual(results[0].proposal,pending.proposal)
     assert.deepEqual(results[0],results[1])
     assert.equal(results[0].state,'resolved')
     assert.equal(results[0].varianceSen,-1)
