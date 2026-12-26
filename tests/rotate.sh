@@ -85,9 +85,18 @@ SQL
   grep -q '42701:' "$scratch/refused"
   test "$original_history" = "$(history_snapshot)"
   test "$(history_sql -c 'SELECT count(*),sum(amount_sen),(SELECT count(*) FROM table_lab.print_jobs) FROM table_lab.ledger')" = '2|10000|0'
+  history_sql <tests/witness-history.sql
+  legacy=$(history_sql -c 'SELECT to_jsonb(r) FROM table_lab.resolutions r')
+  history_sql -f /fixtures/migrations/0016_drawer_witness.sql
+  test -n "$legacy"
+  test "$legacy" = "$(history_sql -c 'SELECT to_jsonb(r) FROM table_lab.resolutions r')"
+  test "$(history_sql -c 'SELECT count(*) FROM table_lab.proposals')" = 0
+  test "$original_history" = "$(history_snapshot)"
   sql -c 'DROP DATABASE lab_history'
   echo "$SITE historical import rollback and reapply passed, no print jobs"
   sql -f /fixtures/migrations/0015_lab_print.sql
+  sql -f /fixtures/migrations/0016_drawer_witness.sql
+  sql <tests/witness.sql
   if [ "$SITE" = a ]; then
     control_dc(){ (export SITE=b API_PORT=3102; project="$image-control"; dc "$@"); }
     control_dc up -d --wait db
@@ -180,6 +189,7 @@ JS
   sql <tests/shift-check.sql
   RESOLVE=yes node tests/drawer.mjs
   sql <tests/check-resolved.sql
+  if [ "$SITE" = b ]; then sql <tests/witness-hold.sql; fi
   test "$(sql -c 'SELECT current_register_quote()')" = t
   test "$(sql -c 'SELECT count(*) FROM shifts WHERE closed_at IS NULL')" = 0
   if [ "$SITE" = a ]; then
@@ -195,7 +205,7 @@ JS
   dc exec -T db pg_dump -U postgres -Fc taukei | dc exec -T db pg_restore -U postgres --exit-on-error -d recovery
   sql -d recovery -c 'REVOKE TEMP ON DATABASE recovery FROM PUBLIC'
   test "$(sql -d recovery -c "select has_database_privilege('taukei_app',current_database(),'TEMP,CREATE')")" = f
-  for table in table_lab.resolutions table_lab.ledger table_lab.print_jobs table_lab.service table_lab.payments table_lab.allocations staff shifts intent_authority cash_intents drawer_events orders order_items payments receipts checkout_requests outbox_events order_number_seq receipt_number_seq; do
+  for table in table_lab.proposals table_lab.resolutions table_lab.ledger table_lab.print_jobs table_lab.service table_lab.payments table_lab.allocations staff shifts intent_authority cash_intents drawer_events orders order_items payments receipts checkout_requests outbox_events order_number_seq receipt_number_seq; do
     q="select to_jsonb(t) from (select * from $table) t order by 1"
     case "$table" in *_seq) q="select last_value,is_called from $table";; esac
     original=$(sql -c "$q")

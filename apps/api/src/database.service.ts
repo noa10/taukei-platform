@@ -95,6 +95,7 @@ export class DatabaseService implements OnModuleDestroy {
       const { rows: [row] } = await (client ?? this.pool).query<{ ready: boolean }>(`
         SELECT current_user = 'taukei_app'
           ${process.env.TAUKEI_TABLE_LAB==="synthetic" ? `
+          AND EXISTS (SELECT FROM pg_class WHERE relnamespace='table_lab'::regnamespace AND relname='proposals' AND relkind='r')
           AND NOT EXISTS (
             SELECT FROM (VALUES
               ('public.receipts','enqueue_counter','enqueue',5),

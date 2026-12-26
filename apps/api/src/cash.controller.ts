@@ -152,7 +152,7 @@ export class CashController {
   recordDrawer(@Req() req: AuthenticatedRequest, @Param("id") id: string,
     @Body() input: Record<string, unknown>) {
     const {installationId, kind, eventId, amountSen, reason, observed} = input ?? {};
-    if (typeof observed !== "string" || !/^[0-9]{1,19}:[0-9]{1,19}$/.test(observed) || installationId !== req.staff!.installationId || (kind !== "movement" && kind !== "count" && kind !== "resolve") ||
+    if (typeof observed !== "string" || !/^[0-9]{1,19}:[0-9]{1,19}$/.test(observed) || installationId !== req.staff!.installationId || (kind !== "movement" && kind !== "count" && kind !== "propose" && kind !== "witness") ||
         typeof eventId !== "string" || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(eventId) ||
         typeof amountSen !== "number" || !Number.isInteger(amountSen) || Math.abs(amountSen)>2147483647 ||
         typeof reason !== "string" || reason.includes("\0") || reason.trim().length<8 || reason.length>240)
