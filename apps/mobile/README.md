@@ -115,3 +115,15 @@ clear app data or start a replacement sale. Ask the manager to compare the
 original checkout, receipt and payment against the observed cash handover.
 Record discrepancies for investigation. A drawer variance resolution does
 not clear this checkout. There is no supported manual unlock in this drill.
+
+### Android release pair preflight
+
+From the repository root, put Android SDK build-tools on PATH and supply the independently approved public certificate SHA-256 as 64 hex characters.
+
+```sh
+bash tests/android-release-pair.sh "$APPROVED_CERT_SHA256" previous.apk candidate.apk
+```
+
+Record the source revisions and output hashes. Both APKs must have the merchant application ID, increasing version codes, no debug flag, verified v2 or v3 signatures and the same approved certificate. This check cannot authorize distribution or qualify a signer rotation. It never loads signing keys or installs a package.
+
+Release register access stays disabled. Before enabling it, qualify enrolled TLS without an HTTP fallback and test in-place upgrades, revoked enrollment, interrupted checkout lookup and lost local storage with two supported builds. Never reset storage to bypass a custody hold.

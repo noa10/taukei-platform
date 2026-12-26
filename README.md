@@ -277,6 +277,14 @@ SITE=a bash tests/offline-return.sh
 SITE=b bash tests/offline-return.sh
 ```
 
-Each run creates three temporary clusters on private Unix sockets. It stops the synthetic API, disables database login and checks for remaining app sessions before each dump. It restores into a new cluster, compares 18 relations and two sequences, rotates the database password and checks that the prior password fails. The enrolled API must return identity successfully. The previous worker drains the pending event before the current worker starts. Both must stay quiet on the return cluster. Wait for process exit before switching workers because a stop request can leave a claimed batch in progress.
+Each run creates three temporary clusters on private Unix sockets. It stops the synthetic API, disables database login and checks for remaining app sessions before each dump. It restores into a new cluster, compares 26 relations and two sequences, rotates the database password and checks that the prior password fails. The enrolled API must return identity successfully. The previous worker drains the pending event before the current worker starts. Both must stay quiet on the return cluster. Wait for process exit before switching workers because a stop request can leave a claimed batch in progress.
 
-The sites run sequentially with closed shifts. This exercises synthetic database credentials and outbox publication only. It does not establish concurrent site availability, a new target sale, physical delivery or production failover. Keep a discrepancy held if the proposing manager loses access. Preserve the proposal for audit.
+The default runs use closed shifts. This exercises synthetic database credentials and outbox publication only. It does not establish concurrent site availability, a new target sale, physical delivery or production failover. Keep a discrepancy held if the proposing manager loses access. Preserve the proposal for audit.
+
+For an open-shift rehearsal, keep both local ports 13757 and 13758 free and use the same PRIOR_WORKER as above.
+
+```sh
+CONTROL_SITE=yes SITE=b DRILL_PORT=13758 bash tests/offline-return.sh
+```
+
+B keeps an independent API and database running while the harness samples an authenticated receipt lookup. A records one sale before cutover and a second on the restored target. Both original responses must match on the fresh return cluster, with two payments, two receipts and an open shift. This is a planned offline move with downtime on A. Successful B samples cannot establish uninterrupted availability between probes. The simulation does not test a physical printer or certify recovery time.

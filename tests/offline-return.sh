@@ -7,8 +7,9 @@ umask 077
 [[ ${SITE:-a} = a || ${SITE:-a} = b ]]
 unset PGSERVICE PGHOSTADDR PGOPTIONS PGPORT
 export PGPORT=5432
+[[ ${DRILL_PORT:-13757} = 13757 || ${DRILL_PORT:-13757} = 13758 ]]
 scratch=$(mktemp -d)
-export PGHOST=$scratch PGUSER=postgres PGDATABASE=taukei SITE=${SITE:-a} API_PORT=13757 APP_PASSWORD=$(openssl rand -hex 24)
+export PGHOST=$scratch PGUSER=postgres PGDATABASE=taukei SITE=${SITE:-a} API_PORT=${DRILL_PORT:-13757} APP_PASSWORD=$(openssl rand -hex 24)
 trap 'pg_ctl -D "$scratch/data" -m immediate stop; rm -rf "$scratch"' EXIT
 initdb -D "$scratch/data" -U postgres -A trust >/dev/null
 pg_ctl -D "$scratch/data" -l "$scratch/log" -o "-k $scratch -h ''" start
@@ -19,6 +20,7 @@ for f in db/migrations/0007* db/migrations/0010* tests/membership.sql db/migrati
 sql(){ history_sql "$@"; }
 sql -f db/migrations/0015_lab_print.sql
 sql -f db/migrations/0016_drawer_witness.sql
+sql -f db/migrations/0017_count_basis.sql
 sql <tests/witness.sql
 export KEY_DIR="$scratch/keys" JWT_KEY=$(openssl rand -hex 40)
 mkdir -p "$KEY_DIR/runtime"
@@ -45,15 +47,44 @@ pid=$!
 trap 'kill "$pid" || :; pg_ctl -D "$scratch/data" -m immediate stop; rm -rf "$scratch"' EXIT
 sleep 2
 kill -0 "$pid"
-node tests/rotation.mjs other 6 201
-sql <tests/prepared-hold.sql
-node tests/table-lab.mjs
-node tests/drawer.mjs
-sql <tests/shift-check.sql
-RESOLVE=yes node tests/drawer.mjs
-sql <tests/check-resolved.sql
-sql -c 'select current_register_quote(),(select count(*) from table_lab.proposals),(select count(*) from table_lab.resolutions)'
-if [ "$SITE" = b ]; then sql <tests/witness-hold.sql;fi
+if [ "${CONTROL_SITE:-no}" = yes ]; then
+  [[ "$SITE" = b && "$API_PORT" = 13758 ]]
+  # Keep B on its own cluster while A moves, sampling the same receipt throughout.
+  node tests/rotation.mjs other 6 201 save "$scratch/control"
+  (
+    while [ ! -f "$scratch/done" ]; do
+      node tests/rotation.mjs other 6 200 lookup "$scratch/control" || exit 1
+      sleep .25
+    done
+  ) >"$scratch/probes" &
+  monitor=$!
+  trap 'touch "$scratch/done"; wait "$monitor" || :; kill "$pid" || :; wait "$pid" || :; pg_ctl -D "$scratch/data" -m fast stop; rm -rf "$scratch"' EXIT
+  (trap - EXIT; export SITE=a ACTIVE_SHIFT=yes CONTROL_SITE=no DRILL_PORT=13757; source tests/offline-return.sh)
+  touch "$scratch/done"
+  wait "$monitor"
+  node tests/rotation.mjs other 6 200 lookup "$scratch/control"
+  test "$(sql -c 'select count(*) from payments')" = 1
+  test "$(wc -l <"$scratch/probes")" -ge 3
+  echo "B successful lookup samples: $(wc -l <"$scratch/probes")"
+  exit 0
+fi
+sql -c 'ALTER TABLE drawer_events DISABLE TRIGGER capture_count'
+node tests/rotation.mjs other 6 503
+sql -c 'ALTER TABLE drawer_events ENABLE TRIGGER capture_count'
+active=${ACTIVE_SHIFT:-no}
+if [ "$active" = yes ]; then
+  node tests/rotation.mjs other 6 201 save "$scratch/first"
+else
+  node tests/rotation.mjs other 6 201
+  sql <tests/prepared-hold.sql
+  node tests/table-lab.mjs
+  node tests/drawer.mjs
+  sql <tests/shift-check.sql
+  RESOLVE=yes node tests/drawer.mjs
+  sql <tests/check-resolved.sql
+  sql -c 'select current_register_quote(),(select count(*) from table_lab.proposals),(select count(*) from table_lab.resolutions)'
+  if [ "$SITE" = b ]; then sql <tests/witness-hold.sql;fi
+fi
 kill "$pid"; wait "$pid" || :
 trap 'pg_ctl -D "$scratch/data" -m fast stop; rm -rf "$scratch"' EXIT
 sql -c 'ALTER ROLE taukei_app NOLOGIN'
@@ -82,7 +113,7 @@ for hop in cut back;do
  target -c 'ALTER ROLE taukei_app NOLOGIN; REVOKE TEMP ON DATABASE taukei FROM PUBLIC'
  PGHOST="$dest" pg_restore --exit-on-error -d taukei "$scratch/dump"
   test "$(target -c "select has_database_privilege('taukei_app',current_database(),'TEMP,CREATE')")" = f
-  for table in table_lab.proposals table_lab.resolutions table_lab.ledger table_lab.print_jobs table_lab.service table_lab.payments table_lab.allocations staff shifts intent_authority cash_intents drawer_events orders order_items payments receipts checkout_requests outbox_events order_number_seq receipt_number_seq; do
+  for table in installations outlet_memberships checkouts payment_allocations no_cash_releases retired_idempotency_keys table_lab.count_basis table_lab.retired_proposals table_lab.proposals table_lab.resolutions table_lab.ledger table_lab.print_jobs table_lab.service table_lab.payments table_lab.allocations staff shifts intent_authority cash_intents drawer_events orders order_items payments receipts checkout_requests outbox_events order_number_seq receipt_number_seq; do
     q="select to_jsonb(t) from (select * from $table) t order by 1"
     case "$table" in *_seq) q="select last_value,is_called from $table";; esac
     original=$(sql -c "$q")
@@ -90,8 +121,10 @@ for hop in cut back;do
     test "$original" = "$restored"
     echo "$SITE verified $table"
   done
+if [ "$active" != yes ]; then
 target <tests/check-resolved.sql
 if test "$SITE" = b;then target <tests/witness-hold.sql;fi
+fi
  export PGHOST=$dest
  next=$(openssl rand -hex 24)
  echo "ALTER ROLE taukei_app LOGIN PASSWORD '$next'" | sql
@@ -104,6 +137,17 @@ if test "$SITE" = b;then target <tests/witness-hold.sql;fi
  sleep 2
  kill -0 "$api"
  node tests/rotation.mjs other 6 200 identity
+ if [ "$active" = yes ]; then
+   node tests/rotation.mjs other 6 200 lookup "$scratch/first"
+   if [ "$hop" = cut ]; then
+     node tests/rotation.mjs other 6 201 save "$scratch/second"
+   fi
+   node tests/rotation.mjs other 6 200 lookup "$scratch/second"
+   test "$(sql -c 'select count(*) from receipts')" = 2
+   test "$(sql -c 'select count(*) from payments')" = 2
+   test "$(sql -c 'select count(*) from shifts where closed_at is null')" = 1
+   echo "$SITE $hop two original sale responses matched"
+ fi
  export WORKER_ID=worker-$SITE
  for version in old new;do
    file=apps/api/dist/worker.js
@@ -127,6 +171,6 @@ if test "$SITE" = b;then target <tests/witness-hold.sql;fi
  done
  kill "$api";wait "$api" || :;api=
  sql -c 'ALTER ROLE taukei_app NOLOGIN'
- sql <tests/check-resolved.sql
+ if [ "$active" != yes ]; then sql <tests/check-resolved.sql; fi
  echo "$SITE $hop passed"
 done

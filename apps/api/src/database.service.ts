@@ -95,7 +95,12 @@ export class DatabaseService implements OnModuleDestroy {
       const { rows: [row] } = await (client ?? this.pool).query<{ ready: boolean }>(`
         SELECT current_user = 'taukei_app'
           ${process.env.TAUKEI_TABLE_LAB==="synthetic" ? `
-          AND EXISTS (SELECT FROM pg_class WHERE relnamespace='table_lab'::regnamespace AND relname='proposals' AND relkind='r')
+          AND (SELECT count(*) FROM pg_class WHERE relnamespace='table_lab'::regnamespace
+            AND relname IN ('proposals','count_basis','retired_proposals') AND relkind='r'
+            AND NOT has_table_privilege(current_user,oid,'INSERT,UPDATE,DELETE,TRUNCATE'))=3
+          AND NOT EXISTS (SELECT FROM pg_proc WHERE pronamespace='table_lab'::regnamespace
+            AND proname IN ('api_drawer','drawer_v16','basis','capture_count')
+            AND has_function_privilege(current_user,oid,'EXECUTE'))
           AND NOT EXISTS (
             SELECT FROM (VALUES
               ('public.receipts','enqueue_counter','enqueue',5),
@@ -107,6 +112,7 @@ export class DatabaseService implements OnModuleDestroy {
               ('table_lab.payments','no_table_on_hold','guard_hold',7),
               ('public.payments','no_sale_on_hold','guard_hold',7),
               ('public.cash_intents','no_intent_on_hold','guard_hold',7),
+              ('public.drawer_events','capture_count','capture_count',5),
               ('public.drawer_events','serialize_count','guard_hold',7),
               ('public.shifts','no_shift_on_hold','guard_hold',23),
               ('public.installations','fixed_site','fixed_site',31)

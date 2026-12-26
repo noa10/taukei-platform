@@ -42,6 +42,8 @@ if(process.env.RESOLVE==='yes'){
     assert.equal(pending.state,'hold')
     assert.equal(pending.proposal.proposer,'staff-manager-a')
     assert.equal(pending.proposal.count_id,closed.eventId)
+    await drawer({...decision,kind:'retire'},409,'owner')
+    await drawer({...decision,kind:'retire'},409)
     assert.deepEqual(await drawer(decision),pending)
     assert.deepEqual(await drawer(),pending)
     await drawer(approval,409)
