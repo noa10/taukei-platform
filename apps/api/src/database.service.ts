@@ -70,7 +70,7 @@ export class DatabaseService implements OnModuleDestroy {
     const strict = process.env.TAUKEI_STRICT === "required";
     const required = [
       "public.api_installation_ready(text,text[])",
-      ...(process.env.TAUKEI_TABLE_LAB==="synthetic" ? ["public.lab_open(text,text,text,integer,text)", "public.lab_store(text,text,integer,text,jsonb,text,jsonb)"] : []),
+      ...(process.env.TAUKEI_TABLE_LAB==="synthetic" ? ["public.lab_print(text,text,text,integer,text,uuid,uuid,text)", "public.lab_open(text,text,text,integer,text)", "public.lab_store(text,text,integer,text,jsonb,text,jsonb)"] : []),
       ...(strict ? ["public.api_drawer(text,text,text,integer,text,timestamptz,text,text,uuid,integer,text,text)"] : []),
       "public.api_authorize_bearer(text,text,text,integer,timestamptz)",
       "public.api_create_web_session(text,text,text,integer,text,timestamptz,timestamptz)",
@@ -94,6 +94,39 @@ export class DatabaseService implements OnModuleDestroy {
     try {
       const { rows: [row] } = await (client ?? this.pool).query<{ ready: boolean }>(`
         SELECT current_user = 'taukei_app'
+          ${process.env.TAUKEI_TABLE_LAB==="synthetic" ? `
+          AND NOT EXISTS (
+            SELECT FROM (VALUES
+              ('public.receipts','enqueue_counter','enqueue',5),
+              ('table_lab.allocations','enqueue_table','enqueue',5),
+              ('public.receipts','post_counter','post_payment',5),
+              ('table_lab.payments','post_table','post_payment',5),
+              ('table_lab.payments','bind_shift','bind_shift',7),
+              ('table_lab.service','no_service_on_hold','guard_hold',19),
+              ('table_lab.payments','no_table_on_hold','guard_hold',7),
+              ('public.payments','no_sale_on_hold','guard_hold',7),
+              ('public.cash_intents','no_intent_on_hold','guard_hold',7),
+              ('public.drawer_events','serialize_count','guard_hold',7),
+              ('public.shifts','no_shift_on_hold','guard_hold',23),
+              ('public.installations','fixed_site','fixed_site',31)
+            ) required(rel,name,fn,kind)
+            WHERE NOT EXISTS (
+              SELECT FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+              JOIN pg_namespace n ON n.oid=c.relnamespace
+              JOIN pg_proc p ON p.oid=t.tgfoid
+              JOIN pg_namespace f ON f.oid=p.pronamespace
+              WHERE n.nspname||'.'||c.relname=required.rel AND t.tgname=required.name
+                AND f.nspname='table_lab' AND p.proname=required.fn AND t.tgtype=required.kind
+                AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal
+                AND t.tgqual IS NULL
+                AND ARRAY(SELECT a.attname::text FROM unnest(t.tgattr) k(num)
+                  JOIN pg_attribute a ON a.attrelid=t.tgrelid AND a.attnum=k.num
+                  ORDER BY a.attname) = CASE required.name
+                    WHEN 'no_shift_on_hold' THEN ARRAY['closed_at']
+                    WHEN 'fixed_site' THEN ARRAY['installation_id','merchant_id','outlet_id']
+                    ELSE ARRAY[]::text[] END
+            )
+          )` : ""}
           AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname=current_user AND
             (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls))
           AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=current_user::regrole)

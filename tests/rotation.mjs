@@ -13,7 +13,7 @@ const body=JSON.stringify({checkoutId:randomUUID(),shiftId:'shift-synthetic-001'
   payment:{method:'cash',tenderedSen:2000}})
 async function call(path,code){
   const req=request('https://127.0.0.1:'+API_PORT+'/api/v1/'+path,{
-    method:'POST',agent:false,ca:load('ca.crt'),key:load(device+'.key'),cert:load(device+'.crt'),
+    method:path==='auth/identity'?'GET':'POST',agent:false,ca:load('ca.crt'),key:load(device+'.key'),cert:load(device+'.crt'),
     headers:{Authorization:'Bearer '+token(JWT_KEY,SITE,undefined,Number(version)),
       'Content-Type':'application/json','Idempotency-Key':key}})
   return new Promise((resolve,reject)=>{
@@ -27,9 +27,11 @@ async function call(path,code){
         resolve()
       }catch(e){reject(e)}
     })
-    req.end(body)
+    req.end(path==='auth/identity'?undefined:body)
   })
 }
+if(process.argv[5]==='identity'){await call('auth/identity',200)}else{
 await call('cash/intents',Number(expected))
 await call('sales',Number(expected))
+}
 console.log(SITE,device,version,expected)
