@@ -15,19 +15,35 @@ async function call(role,action,data={},status=201){
   const response=new Promise((resolve,reject)=>req.on('response',resolve).on('error',reject))
   req.end(JSON.stringify({...data,action}))
   const res=await response
+  if(status===null){
+    assert.equal(action,'settle')
+    res.destroy()
+    return res.statusCode
+  }
   if(status==='lose-stop'){
+    assert.equal(process.argv[2],'--crash-after-stop')
     assert.equal(action,'stop')
     assert.equal(res.statusCode,201)
     res.destroy()
-    throw Error('Dropped stop response body')
+    await new Promise((resolve,reject)=>process.send('stop-201',e=>e?reject(e):resolve()))
+    // Stay alive until the parent terminates us, even with no other handles.
+    await new Promise(()=>setInterval(()=>{},60000))
   }
   let text=''
   for await(const chunk of res)text+=chunk
   const body=JSON.parse(text)
   if(status==='race')return {status:res.statusCode,body}
-  if(status===null)return res.statusCode
   assert.equal(res.statusCode,status,role+' '+action+' '+res.statusCode+' '+body.code)
   return body
+}
+// Kill only the disposable connector child, after the actual stop committed.
+if(process.argv[2]==='--crash-after-stop'){
+  const {journal}=await import('../scripts/receipt-journal.mjs')
+  const {loopback}=await import('../scripts/receipt-connector.mjs')
+  const store=journal(KEY_DIR+'/dispatch.sqlite',{create:true})
+  await store.send((op,data)=>call('manager',op,data,op==='stop'?'lose-stop':201),
+    SITE,process.argv[3],'fixture',()=>loopback(Number(process.argv[4])))
+  throw Error('Expected connector crash')
 }
 await call('cashier','view',{},403)
 const menu=await call('manager','view')
@@ -125,37 +141,67 @@ try {
 const chunks=[]
 let received
 const complete=new Promise(resolve=>{received=resolve})
-const printer=createServer(socket=>socket.on('data',bytes=>chunks.push(bytes)).on('end',received))
+const printer=createServer(socket=>socket.setTimeout(10000,()=>socket.destroy()).on('data',bytes=>chunks.push(bytes)).on('end',received))
 printer.listen(0,'127.0.0.1')
 await once(printer,'listening')
 try {
-  const connect=()=>loopback(printer.address().port)
+  async function boundedEnd(end){
+    let timer
+    try {
+      await Promise.race([end,new Promise((_,reject)=>{
+        timer=setTimeout(()=>reject(Error('Loopback socket did not end')),10000)
+      })])
+    } finally {clearTimeout(timer)}
+  }
   const {journal}=await import('../scripts/receipt-journal.mjs')
   const path=KEY_DIR+'/dispatch.sqlite'
-  let store=journal(path,{create:true})
+  const {fork}=await import('node:child_process')
+  const {fileURLToPath}=await import('node:url')
   let connections=0
-  const send=()=>store.send((op,data)=>op==='stop'
-    ?call('manager',op,data,'lose-stop'):manager(op,data),SITE,counter.id,'fixture',()=>{
-      connections++
-      return connect()
-    })
+  printer.on('connection',()=>connections++)
+  const child=fork(fileURLToPath(import.meta.url),
+    ['--crash-after-stop',counter.id,String(printer.address().port)],{execArgv:[]})
+  let observed, forced=false, expired=false
+  child.once('message',value=>{
+    observed=value
+    if(value==='stop-201' && !expired && child.exitCode===null && child.signalCode===null){
+      forced=child.kill('SIGKILL')
+    }
+  })
+  const deadline=setTimeout(()=>{
+    expired=true
+    child.kill('SIGKILL')
+  },30000)
   try {
-    await assert.rejects(send(),/Dropped stop response body/)
-    store.close()
-    store=journal(path)
+    const [code,signal]=await once(child,'exit',{signal:AbortSignal.timeout(35000)})
+    assert.equal(expired,false,'Child watchdog fired')
+    assert.equal(observed,'stop-201')
+    assert.equal(forced,true,'Parent did not terminate the live child')
+    assert.equal(signal,'SIGKILL')
+    assert.equal(code,null)
+  } finally {
+    clearTimeout(deadline)
+    if(child.exitCode===null && child.signalCode===null){
+      if(child.connected)child.disconnect()
+      child.unref()
+      child.kill('SIGKILL')
+    }
+  }
+  const store=journal(path)
+  try {
     assert.equal(store.read(SITE,counter.id).state,'closed')
     const lookup=async()=>(await call('manager','jobs')).find(j=>j.id===counter.id)
     const committed=await lookup()
     assert.ok(committed.stopped_at)
-    await assert.rejects(send(),/UNIQUE/)
+    await assert.rejects(store.send(()=>assert.fail(),SITE,counter.id,'fixture',()=>assert.fail()),/UNIQUE/)
     await store.stop(manager,SITE,counter.id)
     assert.equal(store.read(SITE,counter.id).state,'paper-unverified')
     assert.deepEqual(await lookup(),committed)
+    await boundedEnd(complete)
     assert.equal(connections,1)
     console.log(SITE,'lost stop body recovered after reopen with one connection')
   } finally {store.close()}
   await assert.rejects(manager('stop',{target:counter.id,requestId:randomUUID()}))
-  await complete
   assert.deepEqual(Buffer.concat(chunks),render(counter,SITE))
   assert.match(Buffer.concat(chunks).toString(),/ORIGINAL/)
   const copyBytes=[]
@@ -166,13 +212,24 @@ try {
   await call('manager','claim',{target:first.id},409)
   await call('manager','claim',{target:counter.id},409)
   const uncertain=jobs.find(j=>j.id!==target && j.id!==counter.id).id
-  await assert.rejects(deliver(manager,SITE,uncertain,async()=>({
+  const prefix=[]
+  let finish
+  const partialEnd=new Promise(resolve=>{finish=resolve})
+  const partial=createServer(socket=>socket.setTimeout(10000,()=>socket.destroy()).on('data',bytes=>prefix.push(bytes)).on('end',finish))
+  partial.listen(0,'127.0.0.1')
+  await once(partial,'listening')
+  try {
+    await assert.rejects(deliver(manager,SITE,uncertain,async()=>({
     async write(bytes){
-      const p=await connect()
+      const p=await loopback(partial.address().port)
       try{await p.write(bytes.subarray(0,12))}finally{await p.close()}
       throw Error('partial output')
     },close(){}
-  })),/partial output/)
+    })),/partial output/)
+    await boundedEnd(partialEnd)
+    assert.equal(Buffer.concat(prefix).length,12)
+    assert.equal(connections,1)
+  } finally {partial.close()}
   await call('manager','claim',{target:uncertain},409)
   await call('manager','reprint',{...copy,target:uncertain,requestId:randomUUID()},409)
   assert.equal((await call('manager','jobs')).find(j=>j.id===uncertain).stopped_at,null)

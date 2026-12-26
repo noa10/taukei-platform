@@ -134,7 +134,7 @@ test('reset between connection and write rejects without process exit',async t=>
   await port.close().catch(()=>{})
 })
 
-test('a populated legacy journal stays fenced and byte-identical',async t=>{
+test('a cleanly closed populated v53 journal in default mode stays fenced and byte-identical',async t=>{
   const {DatabaseSync}=await import('node:sqlite')
   const {readFileSync}=await import('node:fs')
   const dir=mkdtempSync(tmpdir()+'/legacy-')

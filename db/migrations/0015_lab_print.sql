@@ -1,13 +1,25 @@
--- Disposable Table 5 profile only. Install before taking the first payment.
+-- Disposable synthetic lab only. Stop writers before an explicit historical import.
 BEGIN;
+LOCK TABLE installations, shifts, payments, payment_allocations, orders, receipts, kitchen_tickets,
+  drawer_events, table_lab.payments, table_lab.allocations IN ACCESS EXCLUSIVE MODE;
 DO $$
 BEGIN
-  IF EXISTS (SELECT FROM payments) OR EXISTS (SELECT FROM table_lab.payments)
-    OR EXISTS (SELECT FROM drawer_events) THEN
+  IF EXISTS (SELECT FROM drawer_events) OR
+    ((EXISTS (SELECT FROM payments) OR EXISTS (SELECT FROM table_lab.payments))
+      AND current_setting('taukei.lab_import',true) IS DISTINCT FROM 'synthetic') THEN
     RAISE EXCEPTION 'Fresh drawer fixture required';
   END IF;
 END $$;
-ALTER TABLE table_lab.payments ADD COLUMN shift_id text NOT NULL REFERENCES shifts;
+ALTER TABLE table_lab.payments ADD COLUMN shift_id text REFERENCES shifts;
+-- Scalar assignment rejects overlapping shifts. NOT NULL rejects missing history.
+UPDATE table_lab.payments p SET shift_id=(
+  SELECT s.id FROM shifts s JOIN installations i USING(outlet_id)
+  WHERE i.installation_id=p.site AND i.active AND s.staff_id=p.actor
+    AND s.opened_at<=p.created AND (s.closed_at IS NULL OR p.created<s.closed_at)
+    AND p.amount=(SELECT sum(a.amount) FROM table_lab.allocations a
+      WHERE a.site=p.site AND a.payment=p.payment)
+);
+ALTER TABLE table_lab.payments ALTER COLUMN shift_id SET NOT NULL;
 CREATE FUNCTION table_lab.bind_shift() RETURNS trigger LANGUAGE plpgsql
 SET search_path=pg_catalog,public AS $$
 BEGIN
@@ -97,6 +109,28 @@ CREATE TABLE table_lab.ledger(
   posted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY(site,channel,payment_id)
 );
+-- Historical receipts never enter the dispatch queue.
+INSERT INTO table_lab.ledger(site,shift_id,channel,payment_id,amount_sen,posted_at)
+  SELECT site,shift_id,'web',payment,amount,created FROM table_lab.payments
+  UNION ALL
+  SELECT k.installation_id,o.shift_id,'counter',p.id,p.total_sen,p.created_at
+    FROM payments p JOIN orders o USING(sale_id)
+    JOIN receipts r ON r.order_id=o.id AND r.payment_id=p.id
+    JOIN kitchen_tickets k ON k.order_id=o.id
+    JOIN shifts s ON s.id=o.shift_id AND s.staff_id=o.staff_id
+    JOIN installations i ON i.installation_id=k.installation_id AND i.active
+      AND i.outlet_id=s.outlet_id
+    WHERE p.total_sen=r.total_sen AND o.total_sen=p.total_sen AND p.checkout_id=o.checkout_id
+      AND s.opened_at<=p.created_at AND (s.closed_at IS NULL OR p.created_at<s.closed_at)
+      AND (SELECT count(*)=1 AND bool_and(a.order_id=o.id AND a.amount_sen=p.total_sen)
+           FROM payment_allocations a WHERE a.payment_id=p.id);
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM table_lab.ledger WHERE channel='counter')<>(SELECT count(*) FROM payments)
+    OR (SELECT count(*) FROM receipts)<>(SELECT count(*) FROM orders)
+    OR (SELECT count(*) FROM orders)<>(SELECT count(*) FROM payments)
+    THEN RAISE EXCEPTION 'Incomplete counter history'; END IF;
+END $$;
 CREATE FUNCTION table_lab.post_payment() RETURNS trigger LANGUAGE plpgsql
 SET search_path=pg_catalog,public AS $$
 DECLARE counter payments%ROWTYPE; sid text; dest text;
