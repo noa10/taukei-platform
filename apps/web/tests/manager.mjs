@@ -1,4 +1,4 @@
-// Run only against disposable native A/B fixtures. The setup creates one synthetic cash sale.
+// Run only against disposable native A/B fixtures. The setup creates synthetic cash sales.
 import assert from "node:assert/strict"
 import {readFileSync} from "node:fs"
 import {join} from "node:path"
@@ -47,6 +47,16 @@ try{
   assert(rows.every(row=>row[3]===sale.businessDate))
   const amount=i=>"RM"+(rows.reduce((sum,row)=>sum+Number(row[i]),0)/100).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2})
   assert.deepEqual(await page.locator("#totals dd").allTextContents(),[amount(5),String(rows.length),amount(6),amount(7)])
+  await page.fill("#counted",amount(5))
+  await page.waitForFunction(()=>document.querySelector("#variance").textContent.includes("matches"))
+  await page.fill("#counted","0")
+  await page.waitForFunction(()=>document.querySelector("#variance").textContent.includes("Short by"))
+  const second={...payload,headers:{...payload.headers,"Idempotency-Key":randomUUID()},
+    body:JSON.stringify({...JSON.parse(payload.body),checkoutId:randomUUID()})}
+  for(const path of ["/cash/intents","/sales"])assert.equal((await fetch(root+path,second)).status,201)
+  await page.fill("#counted","30")
+  await page.waitForFunction(()=>document.querySelector("#variance").textContent.includes("Refresh and recount"))
+  assert.equal(await page.inputValue("#counted"),"")
   async function lookup(value,expected=""){
     await page.fill("#checkout",value)
     await page.fill("#expected",expected)
@@ -116,6 +126,8 @@ try{
   await page.unrouteAll({behavior:"wait"})
   assert.equal(await page.isVisible("#workspace"),false)
   assert.equal(await page.textContent("#totals"),"")
+  assert.equal(await page.inputValue("#counted"),"")
+  assert.equal(await page.textContent("#variance"),"")
   assert.equal(await page.inputValue("#token"),"")
   assert.deepEqual(writes,["POST","POST"])
   console.log("Manager dashboard passed: access, daily totals, CSV, missing/mismatch/match, mobile width, date change, sign-out, paid confirmation and no-cash release")

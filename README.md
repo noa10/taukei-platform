@@ -108,7 +108,7 @@ The legacy compatibility and kitchen probes run before cutover. The test populat
 a legacy receipt, a released intent and a pending intent, rolls back the migration transaction,
 checks the existing release, then commits migration 0007 and tests replay and rejection.
 Use `node scripts/native.mjs up --strict-cash --mobile-proof` for interactive tests.
-Native and Docker defaults apply 0006 and then 0008 in compatibility mode. The optional native
+Native and Docker defaults apply 0006, 0008 and 0009 in compatibility mode. The optional native
 `--strict-cash` flag adds 0007. Apply 0008 before updating clients, including installations that
 already applied 0007. Do not remove the strict guards from an upgraded database.
 
@@ -128,6 +128,18 @@ production rollback or independent cluster recovery.
 
 Run `node scripts/native.mjs smoke --kitchen --intents --strict-cash --restore-strict`
 with matching PostgreSQL tools including pg_dump and free loopback port 55433.
+For a second run, build the trusted prior revision (1bd4b7f) in a separate
+checkout with dependencies installed. Set TAUKEI_PREVIOUS_DIST to its absolute
+apps/api/dist path. The harness executes both old entrypoints from this directory.
+It stops them per site after the abort check, commits 0008, installs 0009 and
+starts the current processes before replay. Run the normal smoke separately for
+readiness fault injection. With the previous build configured, append `--installed-strict` to the smoke command above.
+This starts with populated 0006, commits 0007, settles a prepared sale under
+strict rules, then aborts and reapplies 0008. The API restarts at cutover. The test
+checks receipt replay, denial of unprepared sales, audit records, both sequences
+and runtime privileges. This rehearses transaction rollback on disposable
+databases. It does not downgrade a committed schema or a mobile app.
+
 Both installations reuse the same checkout IDs and keys to test isolation. Each
 runs both forced orderings and ten concurrent settlement/release attempts.
 The additional restore step deliberately disables the disposable A application login
@@ -161,3 +173,81 @@ fault and restart coverage for malformed or conflicting responses, and observed
 physical-device handover and signed-device acceptance. A host SQLite experiment does
 not establish mobile filesystem durability. Real TLS, deployment and production
 rollback remain separate gates.
+
+### Existing synthetic volumes and readiness
+
+Docker initialization runs once. Keep the same project name, volume and credentials.
+Stop traffic, drain the outbox, stop API and worker, and take an owner backup.
+Verify restoration in isolation before proceeding. Check the installation, bound
+host, migration history and strict policy against independent records. If unknown
+or partially applied, keep writers fenced. Never reinitialize a populated volume.
+
+For a verified 0008 volume missing 0009, from the project root with the original
+site environment and Compose project selected, run once as the migration owner.
+
+```sh
+docker compose -f infrastructure/docker/compose.yaml exec -T db \
+  psql -X -v ON_ERROR_STOP=1 -U postgres -d taukei -f /fixtures/migrations/0009_readiness.sql
+```
+
+For a populated 0009 installation, keep traffic fenced and API and workers stopped. Back up and verify the restore first. Check the migration record and inspect `SELECT tgname FROM pg_trigger WHERE tgrelid='public.outlet_memberships'::regclass AND tgname='membership_rotation';`. Only for a confirmed pre-0011 schema, run once as owner from the matching checkout with the original project and environment selected.
+
+```sh
+docker compose -f infrastructure/docker/compose.yaml exec -T db \
+  psql -X -v ON_ERROR_STOP=1 -U postgres -d taukei -f /fixtures/migrations/0011_membership.sql
+docker compose -f infrastructure/docker/compose.yaml exec -T db \
+  psql -X -v ON_ERROR_STOP=1 -U postgres -d taukei -f /fixtures/migrations/0013_authority.sql
+docker compose -f infrastructure/docker/compose.yaml exec -T db \
+  psql -X -v ON_ERROR_STOP=1 -U postgres -d taukei -f /fixtures/migrations/0014_lifecycle.sql
+```
+
+Confirm the membership_rotation and staff_rotation triggers are enabled and each staff session version advanced once. Reissue credentials for the resulting versions and confirm previous credentials fail. The CLI examples assume version 2 on fresh fixtures. Never replay 0011 on an initialized site. For conflicting migration history or earlier draft versions, keep the site fenced pending a reviewed forward migration.
+
+Older installations need the reviewed 0008 upgrade first. Preserve 0007 where
+installed. Do not run competing migrations. On failure leave services stopped,
+inspect the transaction and verify the schema before retry. Rebuild both services.
+Workers now require API_ALLOWED_HOSTS including the canonical bound host.
+Check readiness, fresh worker heartbeat, original receipt replay and unchanged
+payment counts before allowing more synthetic writes. Readiness does not prevent
+direct API calls. Keep traffic fenced separately. Loss of the entire optional
+strict policy cannot be distinguished from compatibility mode by this probe.
+
+For recovery, stop both processes, disable the source runtime login, verify zero
+sessions, dump, and fence source connections from a maintenance database. Restore
+into a fresh cluster with restricted roles. Compare ledger, outbox and sequences
+before starting replacement processes. Return by repeating the procedure with
+the latest writer into another fresh cluster. Never reopen a stale writer.
+
+Android remains a loopback debug fixture. A missing remote checkout after a stored
+receipt requires manager reconciliation even after a subsequent match. Preserve
+the journal and change evidence. Never clear app data to release a hold. External
+TLS, trusted device enrollment, secure session custody and witnessed cash/change
+reconciliation remain prerequisites for any live pilot.
+
+### Synthetic device and cash checks
+
+For a standalone API rehearsal, supply all four environment variables together.
+
+- TAUKEI_MTLS_KEY and TAUKEI_MTLS_CERT point to the PEM server key and certificate chain.
+- TAUKEI_MTLS_CA points to a dedicated client CA PEM.
+- TAUKEI_MTLS_PINS contains comma-separated colon-delimited SHA256 leaf fingerprints for this installation. Obtain each from a separately verified client certificate with `openssl x509 -in device.crt -noout -fingerprint -sha256`, taking only the value after the equals sign.
+
+Keep keys out of source control. With any of these variables present incomplete configuration stops startup. With none present the existing HTTP mode remains. Bind API_HOST to 127.0.0.1 for testing. TLS 1.3 requires a trusted client certificate, and each request requires an enrolled fingerprint including health and docs. Staff access still requires normal credentials. To remove a device remove its pin and restart all listeners, terminating old sessions. Stop the service if no enrolled devices remain. Never clear all variables to revoke access.
+
+Run `bash tests/device.sh` after `pnpm build` with OpenSSL 3. This standalone test exercises the device gate. See T43 below for Compose and Android fixtures.
+
+The manager daily cash check compares counted net sales cash with the selected outlet day's recorded cash sales. Refresh after stopping sales and exclude float and other movements. The count clears on report reload or lock. There is no persisted count, drawer close, custody transfer or payment adjustment.
+
+### T43 synthetic acceptance
+
+The API defaults to loopback. The Compose network uses an explicit container bind with a loopback-only published port. For Linux use a non-root Docker user with Compose v2, OpenSSL 3, Node 24+ and free port 13491. From the repository root run `bash tests/rotate.sh`. This builds one image, uses disposable projects sequentially and removes their volumes. It requires registry access and generates temporary certificates outside the build context. Never use existing store data or credentials.
+
+The protected overlay requires TLS, a separate probe certificate, strict quote guards and migration 0010. The drill initializes 0008 and 0009, then applies 0007 and 0010 before starting the API and worker. Use the base Compose file alone for compatibility testing. The protected mode checks schema and permissions before authenticated requests and worker mutations. Health checks do not guarantee continuous availability or exactly-once delivery.
+
+Fresh Compose and native installations include `0011_membership.sql` and `0013_authority.sql`. Stop writers and workers during upgrade. Existing unpaid attempts without a recorded staff generation stay on hold for manager review. Never retry them as new sales. Back up and restore `intent_authority` alongside `cash_intents`. The table lab migration (0012) is optional. Migration 0010 is optional for drawer rehearsals. Role and activation changes advance the staff session version. Reissue credentials after revocation. Use fresh disposable databases for these revised draft migrations.
+
+With `TAUKEI_DRAWER=synthetic`, managers can GET a shift snapshot or POST an event at `/api/v1/cash/drawer/{shiftId}` over enrolled TLS with a bearer token. Use a unique UUID eventId, installationId, kind, integer amountSen and a reason of 8–240 characters. Include the opaque `observed` value from the latest GET in every new event. After a stale snapshot conflict, refresh and verify the drawer before creating another event. A movement uses a signed amount. A count uses a nonnegative amount and closes the shift, including when a discrepancy places it on hold. Retry only the identical event. The expected total includes opening float, settled cash net of change and movements. The browser's daily sales comparison remains separate. No discrepancy clearance, new-shift workflow or witnessed physical custody is implemented.
+
+For the Flutter loopback test run `bash tests/mobile-tls.sh` after Flutter dependencies are installed and port 3101 is free. Build from apps/mobile with `flutter build apk --debug --dart-define=TAUKEI_TRANSPORT=mtls`. This debug client loads ca.crt, till.crt and till.key from device-a or device-b under its private database directory according to TAUKEI_INSTALLATION. It locks on missing enrollment. Use only disposable test keys. This file-based fixture does not provide hardware-backed enrollment. No keys are bundled. Release builds remain disabled.
+
+The restore check stops both writers, fences the runtime login and compares a second database on the same PostgreSQL cluster. It also exercises `scripts/menu-preview.sql` against changed catalog data and checks historical lines. The preview runs in a read-only transaction and cannot enable ordering. Cross-host recovery with independent custody of current revocations and menu publication are separate work.

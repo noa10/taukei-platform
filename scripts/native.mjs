@@ -21,6 +21,16 @@ assert.ok(process.env.TAUKEI_PG_BIN,"Set TAUKEI_PG_BIN to the PostgreSQL bin dir
 const bin = realpathSync(process.env.TAUKEI_PG_BIN);
 const tool = name => join(bin,name+(process.platform==="win32"?".exe":""));
 const env = Object.fromEntries(Object.entries(process.env).filter(([name])=>!/^PG|^TAUKEI_|^AUTH_/i.test(name)));
+const installedStrict = process.argv.includes("--installed-strict");
+if (installedStrict) assert.ok(command==="smoke" && process.argv.includes("--strict-cash") && process.argv.includes("--intents"),
+  "--installed-strict requires smoke --intents --strict-cash");
+if (installedStrict) {
+  const previous = process.env.TAUKEI_PREVIOUS_DIST;
+  assert.ok(previous && isAbsolute(previous), "Set TAUKEI_PREVIOUS_DIST to the absolute trusted pre-upgrade API dist directory");
+  for (const entry of ["main.js", "worker.js"]) {
+    assert.ok(statSync(join(previous, entry)).isFile());
+  }
+}
 const restoreStrict = process.argv.includes("--restore-strict");
 if (restoreStrict) assert.ok(command==="smoke" && process.argv.includes("--strict-cash") && process.argv.includes("--intents"));
 const versions = new Set();
@@ -642,7 +652,7 @@ function startSite(site,port,apiPort) {
   const owner = secret();
   const app = secret();
   const jwt = secret();
-  const state = sites[site] = {site,parent,root,data,port,postgresExe,heartbeat,events:"",token:token(jwt,site),jwt,apiPort,started:false,pid:null,launchAttempted:false,launchChildCreated:null,launchOutcome:null,postmaster:null,parentIdentity:null,rootIdentity:null,dataIdentity:null};
+  const state = sites[site] = {site,sessionVersion:1,parent,root,data,port,postgresExe,heartbeat,events:"",token:token(jwt,site),jwt,apiPort,started:false,pid:null,launchAttempted:false,launchChildCreated:null,launchOutcome:null,postmaster:null,parentIdentity:null,rootIdentity:null,dataIdentity:null};
   if (process.platform === "win32") {
     state.parentIdentity = pathIdentity(parent);
     state.rootIdentity = pathIdentity(root);
@@ -664,6 +674,12 @@ function startSite(site,port,apiPort) {
     return execFileSync(tool("psql"),["-XqAtw","-v","ON_ERROR_STOP=1","-h",host,"-p",String(port),"-U",user,"-d",database],{
       input,encoding:"utf8",env:{...env,PGPASSWORD:user==="postgres"?owner:app}
     }).trim();
+  }
+  if(command==="smoke" && process.argv.includes("--intents")){
+    state.authorityRace=async(first,second,prepare)=>{
+      const {authorityRace}=await import("../tests/authority-race.mjs");
+      return authorityRace({host,port,user:"postgres",database:"taukei",password:owner},state,first,second,prepare);
+    };
   }
   const verified = Date.now();
   assert.equal(realpathSync(query("SHOW data_directory","postgres","postgres")),realpathSync(data));
@@ -693,10 +709,18 @@ function startSite(site,port,apiPort) {
     \\i db/migrations/0006_intents.sql`);
   state.query = query;
   if (command === "smoke" && process.argv.includes("--intents")) {
-    state.preReviewCases = installPopulatedCashReview(state);
+    state.preReviewCases = installPopulatedCashReview(state,installedStrict);
   } else query("\\i db/migrations/0008_cash_review.sql");
   query(`\\set site ${site}
     \\i db/seeds/0004_kitchen.sql`);
+  if(!installedStrict) { query("\\i db/migrations/0009_readiness.sql"); rotateMembership(); }
+  function rotateMembership(){
+    query("\\i db/migrations/0011_membership.sql");
+    query("\\i db/migrations/0013_authority.sql");
+    query("\\i db/migrations/0014_lifecycle.sql");
+    state.sessionVersion=2;
+    state.token=token(jwt,site,undefined,2);
+  }
   if ((command === "restore" || restoreStrict) && site === "a") {
     const args = ["-h",host,"-p",String(port),"-U","postgres","-w"];
     const options = {env:{...env,PGPASSWORD:owner}};
@@ -707,21 +731,39 @@ function startSite(site,port,apiPort) {
       ...options, stdio:["pipe","pipe","inherit"], timeout:60000
     });
   }
-  for (const entry of ["main","worker"]) {
-    const child = spawn(process.execPath,[`apps/api/dist/${entry}.js`],{
-      stdio:["ignore","pipe","inherit"],env:{...env,NODE_ENV:"development",
-        PORT:String(apiPort),API_HOST:host,INSTALLATION_ID:site,BRAND_NAME:`Synthetic ${site}`,
-        DATABASE_URL:`postgres://taukei_app:${app}@${host}:${port}/taukei`,
-        WORKER_ID:`worker-${site}`,WORKER_HEARTBEAT:heartbeat,AUTH_JWT_SECRET:entry==="main"?jwt:"",
-        API_ALLOWED_HOSTS:entry==="main"?`${host}:${apiPort}`:""}
-    });
-    children.push(child);
-    child.stdout.on("data",chunk=>{
-      if (entry==="worker") state.events = (state.events+chunk).slice(-65536);
-    });
-    child.once("exit",()=>stop.abort());
-    child.once("error",()=>stop.abort());
-  }
+  const launch = legacy => {
+    const running=[];
+    for (const entry of ["main","worker"]) {
+      const child = spawn(process.execPath,[resolve(legacy ? process.env.TAUKEI_PREVIOUS_DIST : "apps/api/dist",entry+".js")],{
+        stdio:["ignore","pipe","inherit"],env:{...env,NODE_ENV:"development",
+          PORT:String(apiPort),API_HOST:host,INSTALLATION_ID:site,BRAND_NAME:`Synthetic ${site}`,
+          DATABASE_URL:`postgres://taukei_app:${app}@${host}:${port}/taukei`,
+          WORKER_ID:`worker-${site}`,WORKER_HEARTBEAT:heartbeat,AUTH_JWT_SECRET:entry==="main"?jwt:"",
+          API_ALLOWED_HOSTS:`${host}:${apiPort}`}
+      });
+      children.push(child);
+      child.stdout.on("data",chunk=>{
+        if (entry==="worker") state.events = (state.events+chunk).slice(-65536);
+      });
+      running.push(child);
+      child.once("exit",()=>{if(!child.killed)stop.abort()});
+      child.once("error",()=>stop.abort());
+    }
+    return running;
+  };
+  const initial=launch(installedStrict);
+  if(installedStrict) state.upgradeRuntime=async commit=>{
+    await Promise.all(initial.map(async child=>{
+      const closed=once(child,"close");
+      child.kill();
+      await closed;
+    }));
+    commit();
+    query("\\i db/migrations/0009_readiness.sql");
+    rotateMembership();
+    launch(false);
+    await ready(site);
+  };
 }
 
 async function ready(site) {
@@ -742,7 +784,13 @@ try {
   startSite("a",55431,3101);
   startSite("b",55432,3102);
   await Promise.all(["a","b"].map(ready));
+  if (!installedStrict && command === "smoke") {
+    const { readinessChecks } = await import("../tests/readiness.mjs");
+    await readinessChecks(sites.a, sites.b.apiPort);
+    await readinessChecks(sites.b, sites.a.apiPort);
+  }
   await smoke((site,input)=>sites[site].query(input),{a:sites.a.token,b:sites.b.token},{
+    sessionVersion:installedStrict?1:2,
     jwtKeys:{a:sites.a.jwt,b:sites.b.jwt},
     readWorkerLogs:site=>{
       const log = sites[site].events;
@@ -753,6 +801,7 @@ try {
     const { restoreDrill } = await import("./restore-drill.mjs");
     await restoreDrill(sites.a, sites.b);
   } else await authChecks((site,input)=>sites[site].query(input),{a:sites.a.token,b:sites.b.token},{
+    sessionVersion:installedStrict?1:2,
     jwtKeys:{a:sites.a.jwt,b:sites.b.jwt},
   });
   await Promise.all(["a","b"].map(ready));
@@ -760,8 +809,8 @@ try {
     const { kitchenChecks } = await import("../tests/kitchen/live.mjs");
     await kitchenChecks(sites);
   }
-  // Run populated 0008 compatibility probes before the optional strict cutover.
-  if (command === "smoke" && process.argv.includes("--intents")) {
+  // The installed path delays 0008 until after strict cutover.
+  if (!installedStrict && command === "smoke" && process.argv.includes("--intents")) {
     for (const site of Object.values(sites)) {
       stop.signal.throwIfAborted();
       await checkPreReviewCases(site,"compatibility",stop.signal);
@@ -771,7 +820,7 @@ try {
     const { cutover } = await import("../tests/cash-upgrade.mjs");
     for (const site of Object.values(sites)) {
       stop.signal.throwIfAborted();
-      if (command === "smoke") await cutover(site,stop.signal);
+      if (command === "smoke") await cutover(site,stop.signal,installedStrict);
       else site.query("\\i db/migrations/0007_strict_cash.sql");
       if (command === "smoke" && process.argv.includes("--intents")) {
         await checkPreReviewCases(site,"strict",stop.signal);
@@ -791,9 +840,11 @@ try {
       const target = sites.recovery;
       const identity = "SELECT system_identifier FROM pg_control_system()";
       assert.notEqual(source.query(identity),target.query(identity));
+      target.query("REVOKE TEMP ON DATABASE taukei FROM PUBLIC");
       target.query(source.dump());
+      assert.equal(target.query("SELECT has_database_privilege('taukei_app',current_database(),'TEMP,CREATE')"),"f");
       target.query(readFileSync("tests/restored-cash.sql","utf8"));
-      for (const table of ["cash_intents","no_cash_releases","cash_resolutions","retired_idempotency_keys","checkouts","orders","payments","payment_allocations","receipts","checkout_requests","outbox_events"]) {
+      for (const table of ["intent_authority","cash_intents","no_cash_releases","cash_resolutions","retired_idempotency_keys","checkouts","orders","payments","payment_allocations","receipts","checkout_requests","outbox_events"]) {
         const sql = "SELECT count(*),md5(string_agg(row_to_json(t)::text,',' ORDER BY row_to_json(t)::text)) FROM "+table+" t";
         const expected = source.query(sql);
         assert.ok(Number(expected.split("|")[0])>0);
@@ -805,15 +856,15 @@ try {
       }
       assert.equal(target.query("SELECT count(*) FROM no_cash_releases r JOIN checkouts c ON c.id=r.checkout_id"),"0");
       assert.equal(target.query("SELECT has_table_privilege('taukei_app','payments','INSERT')"),"f");
-      console.log("Distinct cluster restore passed with eleven matching tables, both sequences and release isolation");
+      console.log("Distinct cluster restore passed with twelve matching tables, both sequences and release isolation");
     }
   }
   if (command !== "restore") console.log("Native A/B passed including job isolation, post-commit loss, SQL reconciliation and auth/role boundaries");
   if (command==="up") {
     for (const state of Object.values(sites)) {
-      writeFileSync(join(state.root,"kitchen.token"),token(state.jwt,state.site,"staff-kitchen-a"),{flag:"wx",mode:0o600});
+      writeFileSync(join(state.root,"kitchen.token"),token(state.jwt,state.site,"staff-kitchen-a",2),{flag:"wx",mode:0o600});
       writeFileSync(join(state.root,"cashier.token"),state.token,{flag:"wx",mode:0o600});
-      writeFileSync(join(state.root,"manager.token"),token(state.jwt,state.site,"staff-manager-a"),{flag:"wx",mode:0o600});
+      writeFileSync(join(state.root,"manager.token"),token(state.jwt,state.site,"staff-manager-a",2),{flag:"wx",mode:0o600});
     }
     const closeProof = process.argv.includes("--mobile-proof")
       ? await (await import("../tests/mobile/response-loss.mjs")).serveResponseLoss(sites)

@@ -76,7 +76,7 @@ export function loadConfig(worker = false): AppConfig {
     authIssuer: process.env.AUTH_ISSUER ?? "taukei-local-auth",
     authAudience: process.env.AUTH_AUDIENCE ?? "taukei-api",
     installationId,
-    allowedHosts: worker ? [] : parseAllowedHosts(),
+    allowedHosts: parseAllowedHosts(),
     authSessionTtlSeconds: sessionTtl,
     authCookieSecure: parseBoolean("AUTH_COOKIE_SECURE", nodeEnv === "production"),
     brandName: process.env.BRAND_NAME ?? "Synthetic Restaurant",

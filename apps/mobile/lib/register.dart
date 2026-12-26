@@ -323,13 +323,13 @@ class Register extends ChangeNotifier {
         _note = 'Earlier handover may have started. Ask a manager to reconcile. Do not collect again.';
         return;
       }
-      // Classified uncertainty, denied access or a typed miss supplies no
+      // Classified uncertainty, denied access or a miss without a receipt supplies no
       // contradictory receipt. A POST-side miss is not resend authority: only
       // the later verified GET branch can grant that. Unexpected errors,
       // malformed successes and release/conflict evidence keep the marker.
       final recoverable = error == Failure.uncertain ||
           error == Failure.access ||
-          error == Failure.missing;
+          (error == Failure.missing && pending.receipt == null);
       if (inspecting && disk != pending && recoverable) {
         await journal.replace(disk, pending);
         disk = pending;

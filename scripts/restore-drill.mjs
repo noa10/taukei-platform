@@ -86,7 +86,7 @@ export async function restoreDrill(a, b) {
     verifyTarget(a, "a", "restore_a");
     assert.deepEqual(ledger(a, "restore_a"), snapshot);
     const exportTotal = a.query(`SELECT sum(total_sen) FROM api_export_sales(
-      'a','127.0.0.1:3101','staff-manager-a',1,NULL,now())`, "taukei_app", "restore_a");
+      'a','127.0.0.1:3101','staff-manager-a',2,NULL,now())`, "taukei_app", "restore_a");
     assert.equal(Number(exportTotal), snapshot.totalSen);
     const hasReceipt = (site, id, db) =>
       site.query(`SELECT count(*) FROM receipts WHERE id='${id}'`, "postgres", db);

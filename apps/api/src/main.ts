@@ -1,3 +1,4 @@
+import { deviceGate } from "./device";
 import "reflect-metadata";
 import { ValidationPipe } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
@@ -8,10 +9,15 @@ import { APP_CONFIG, AppConfig } from "./config";
 import { ProblemFilter } from "./errors";
 
 async function bootstrap(): Promise<void> {
+  const gate = deviceGate(process.env);
+  if ((process.env.TAUKEI_REQUIRE_TLS || process.env.TAUKEI_DRAWER === "synthetic") && !gate)
+    throw new Error("Client TLS credentials required");
   const app = await NestFactory.create(AppModule, {
     logger: ["log", "warn", "error"],
     rawBody: true,
+    httpsOptions: gate?.httpsOptions,
   });
+  if (gate) app.use(gate.verify);
   const config = app.get<AppConfig>(APP_CONFIG);
   app.setGlobalPrefix(API_PREFIX);
   app.useGlobalPipes(
@@ -34,7 +40,7 @@ async function bootstrap(): Promise<void> {
   const document = SwaggerModule.createDocument(app, openApiConfig);
   SwaggerModule.setup("api/v1/docs", app, document);
 
-  await app.listen(config.port, process.env.API_HOST ?? "0.0.0.0");
+  await app.listen(config.port, process.env.API_HOST ?? "127.0.0.1");
   console.log(
     JSON.stringify({
       event: "api_started",

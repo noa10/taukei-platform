@@ -565,7 +565,7 @@ void main() {
         await restored.check();
         expect(
           restored.view,
-          result is SaleResponseDto ? TillView.checking : TillView.paid,
+          result == Failure.uncertain ? TillView.paid : TillView.checking,
         );
         expect(api.posts, hasLength(1));
       },

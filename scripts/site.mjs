@@ -15,9 +15,9 @@ if (!existsSync(file)) {
 }
 const env = parseEnv(readFileSync(file,"utf8"));
 if (args[0] === "kitchen-token") {
-  console.log(token(env.JWT_KEY, site, "staff-kitchen-a"));
+  console.log(token(env.JWT_KEY, site, "staff-kitchen-a", 2));
 } else if (args[0] === "token") {
-  console.log(token(env.JWT_KEY, site));
+  console.log(token(env.JWT_KEY, site, undefined, 2));
 } else {
   execFileSync("docker",["compose","-p",`taukei-smoke-${site}`,"-f","infrastructure/docker/compose.yaml","--env-file",file,...args],{stdio:"inherit",env:{...process.env,...env}});
 }

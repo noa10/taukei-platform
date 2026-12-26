@@ -1,5 +1,10 @@
 // Called only by the disposable native harness. Never run this owner-level
 // rollback and crash simulation against an existing installation.
+import { execFileSync } from "node:child_process"
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
@@ -8,7 +13,7 @@ import { makeSaleBody } from "../../scripts/auth-checks.mjs"
 import { KitchenBoard } from "../../apps/web/src/kitchen-board.ts"
 
 const bearer = value => ({ authorization: "Bearer " + value })
-const cook = site => bearer(token(site.jwt, site.site, "staff-kitchen-a"))
+const cook = site => bearer(token(site.jwt, site.site, "staff-kitchen-a",site.sessionVersion))
 const call = (site, path, headers = cook(site), options = {}) =>
   fetch(`http://127.0.0.1:${site.apiPort}/api/v1${path}`, {
     headers, signal: AbortSignal.timeout(8000), ...options,
@@ -79,6 +84,17 @@ const ledger = site => site.query(`SELECT
 async function checkSite(site, other) {
   const sql = site.query
   const cookAuth = cook(site)
+  if (site.sessionVersion === 2) {
+    const cwd = mkdtempSync(join(tmpdir(), "taukei-token-"))
+    try {
+      mkdirSync(join(cwd, ".runtime"))
+      writeFileSync(join(cwd, ".runtime", site.site + ".env"), "JWT_KEY=" + site.jwt, {mode:0o600})
+      const script = fileURLToPath(new URL("../../scripts/site.mjs", import.meta.url))
+      const issued = execFileSync(process.execPath,[script,site.site,"kitchen-token"],{cwd,encoding:"utf8"}).trim()
+      assert.equal((await call(site,"/kitchen/tickets",bearer(issued))).status,200)
+      console.log(site.site,"kitchen-token accepted")
+    } finally { rmSync(cwd,{recursive:true,force:true}) }
+  }
   const foreign = await snapshot(other)
   const advance = (order, revision, auth = cookAuth) =>
     call(site, "/kitchen/tickets/" + order + "/advance", { ...auth, "content-type":"application/json" },
@@ -115,7 +131,7 @@ async function checkSite(site, other) {
     // Even a completed worker notification inside a rolled-back transaction
     // cannot make a ticket appear. The next frame must be the real sale.
     sql(`BEGIN;
-      SELECT api_create_sale_scoped('${site.site}','127.0.0.1:${site.apiPort}','staff-cashier-a',1,NULL,
+      SELECT api_create_sale_scoped('${site.site}','127.0.0.1:${site.apiPort}','staff-cashier-a',${site.sessionVersion},NULL,
         '${checkout}', 'shift-synthetic-001','${key}',repeat('d',64),
         '${JSON.stringify(payment.items)}','cash',2000,now());
       UPDATE outbox_events SET status='publishing',claimed_by='rollback'
@@ -209,7 +225,7 @@ async function checkSite(site, other) {
       assert.equal(await second.next(),null)
       assert.equal((await call(site,"/kitchen/tickets")).status,401)
     } finally {
-      sql("UPDATE staff SET session_version=1 WHERE id='staff-kitchen-a'")
+      site.sessionVersion++
     }
     assert.equal(ledger(site),held)
     assert.deepEqual(await snapshot(other),foreign)

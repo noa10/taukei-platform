@@ -1,3 +1,4 @@
+import { DatabaseService } from "./database.service";
 import {
   CanActivate,
   ExecutionContext,
@@ -43,6 +44,7 @@ export class AuthGuard implements CanActivate {
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly reflector: Reflector,
+    private readonly database: DatabaseService,
     private readonly auth: AuthService,
   ) {}
 
@@ -72,6 +74,8 @@ export class AuthGuard implements CanActivate {
       },
       mode,
     );
+    if (!await this.database.ready())
+      throw new ApiProblem("DATABASE_UNAVAILABLE","Register not ready",503);
     request.staff = staff;
     return true;
   }

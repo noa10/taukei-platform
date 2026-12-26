@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# Disposable Linux Compose projects only. Run from repository root.
+set -euo pipefail
+umask 077
+scratch=$(mktemp -d)
+export TLS_UID=$(id -u) TLS_GID=$(id -g)
+test "$TLS_UID" != 0
+dc(){ docker compose -p "$project" -f infrastructure/docker/compose.yaml -f infrastructure/docker/mtls.yaml -f "$scratch/image.yaml" "$@"; }
+sql(){ dc exec -T db psql -XqAt -U postgres -d taukei -v ON_ERROR_STOP=1 "$@"; }
+pin(){ openssl x509 -in "$KEY_DIR/$1.crt" -noout -sha256 -fingerprint |cut -d= -f2; }
+probe(){ node tests/rotation.mjs "$@"; }
+up(){ dc up -d --no-build --wait --wait-timeout 100; }
+active=no
+cleanup(){ if [ "$active" = yes ];then dc down -v;fi; rm -rf "$scratch"; }
+trap cleanup EXIT
+image="taukei-drill-$(openssl rand -hex 6)"
+printf 'services:\n  api:\n    image: %s\n  worker:\n    image: %s\n' "$image" "$image" >"$scratch/image.yaml"
+docker build -t "$image" -f infrastructure/docker/Dockerfile .
+docker image inspect "$image" --format '{{.Id}}'
+for SITE in a b; do
+  project="$image-$SITE"
+  export SITE API_PORT=${LAB_PORT:-13491}
+  export KEY_DIR="$scratch/$SITE" TLS_DIR="$scratch/$SITE/runtime"
+  mkdir -p "$TLS_DIR"
+  (
+    cd "$KEY_DIR"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj /CN=Test -keyout ca.key -out ca.crt
+for id in server till other probe; do
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN="$id" -keyout "$id.key" -out "$id.csr"
+  echo "extendedKeyUsage=clientAuth" >ext
+  if [ "$id" = server ]; then printf 'extendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n' >ext; fi
+  openssl x509 -req -in "$id.csr" -CA ca.crt -CAkey ca.key -CAcreateserial -days 1 -extfile ext -out "$id.crt"
+done
+    cp ca.crt server.key server.crt probe.key probe.crt runtime/
+  )
+  export PROBE_PIN=$(pin probe) DEVICE_PINS=$(pin till)
+  export OWNER_PASSWORD=$(openssl rand -hex 32) APP_PASSWORD=$(openssl rand -hex 32) JWT_KEY=$(openssl rand -hex 40)
+  export TAUKEI_DRAWER=synthetic TAUKEI_TABLE_LAB=synthetic
+  active=yes
+  dc up -d --wait db
+  sql -f /fixtures/migrations/0007_strict_cash.sql
+  sql -f /fixtures/migrations/0010_drawer.sql
+
+  sql <tests/membership.sql
+  sql -f /fixtures/migrations/0012_table_lab.sql
+  up
+  probe till 1 401
+  sql -c 'ALTER TABLE outlet_memberships DISABLE TRIGGER membership_rotation'
+  probe till 2 503
+  sql -c 'ALTER TABLE outlet_memberships ENABLE TRIGGER membership_rotation'
+  sql -c 'GRANT USAGE ON SCHEMA table_lab TO taukei_app'
+  probe till 2 503
+  sql -c 'REVOKE USAGE ON SCHEMA table_lab FROM taukei_app'
+  sql -c 'GRANT UPDATE(price_sen) ON menu_items TO taukei_app'
+  probe till 2 503
+  sql -c 'REVOKE UPDATE(price_sen) ON menu_items FROM taukei_app'
+  for routine in admin_bind_installation api_retire_idempotency_key; do
+    sql -c "GRANT EXECUTE ON FUNCTION $routine TO taukei_app"
+    probe till 2 503
+    sql -c "REVOKE EXECUTE ON FUNCTION $routine FROM taukei_app"
+  done
+  sql -c 'ALTER TABLE cash_intents DISABLE TRIGGER register_quote'
+  probe till 2 503
+  sql -c 'ALTER TABLE cash_intents ENABLE TRIGGER register_quote'
+  sql -c 'REVOKE EXECUTE ON FUNCTION api_confirm_cash FROM taukei_app'
+  probe till 2 503
+  sql -c 'GRANT EXECUTE ON FUNCTION api_confirm_cash TO taukei_app'
+  if [ "${TABLE_BROWSER:-no}" = yes ]; then
+    node --input-type=module <<'JS'
+import {token} from './scripts/token.mjs'
+import {writeFileSync} from 'node:fs'
+for(const role of ['manager','cashier','kitchen']){
+  writeFileSync(process.env.KEY_DIR+'/'+role+'.token',token(process.env.JWT_KEY,process.env.SITE,'staff-'+role+'-a',2),{mode:0o600,flag:'wx'})
+}
+JS
+    TAUKEI_LAB_DIR="$KEY_DIR" node apps/web/rehearsal/browser.mjs
+    test "$(sql -c 'SELECT count(*),sum(amount) FROM table_lab.payments')" = "1|6400"
+    test "$(sql -c 'SELECT count(*) FROM payments')" = 0
+    # Only this freshly created disposable project, before the independent three-ticket drill.
+    sql -c 'TRUNCATE table_lab.allocations, table_lab.payments, table_lab.service'
+  fi
+  probe till 2 201
+  probe other 2 403
+  (cd "$KEY_DIR"
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=rotated -keyout new.key -out new.csr
+    printf 'extendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n' >ext
+    openssl x509 -req -in new.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 1 -extfile ext -out new.crt
+    dcpath="$TLS_DIR"
+    cp new.crt "$dcpath/server.crt"
+    cp new.key "$dcpath/server.key"
+  )
+  export DEVICE_PINS=$(pin other)
+  up
+  probe till 2 403
+  sql -c "UPDATE staff SET active=false,session_version=session_version+1 WHERE id='staff-cashier-a'"
+  probe other 2 401
+  sql -c "UPDATE staff SET active=true WHERE id='staff-cashier-a'"
+  probe other 2 401
+  probe other 3 401
+  sql -c "UPDATE outlet_memberships SET active=false WHERE staff_id='staff-cashier-a'"
+  sql -c "UPDATE outlet_memberships SET active=true WHERE staff_id='staff-cashier-a'"
+  probe other 4 401
+  probe other 6 201
+  node tests/table-lab.mjs
+  test "$(sql -c "SELECT count(*),sum(amount),count(distinct receipt) FROM table_lab.allocations")" = "3|8500|3"
+  test "$(sql -c "SELECT count(*),sum(amount) FROM table_lab.payments")" = "1|8500"
+  node tests/drawer.mjs
+  test "$(sql -c 'SELECT count(*) FROM payments')" = 2
+  dc stop api worker
+  sql -c 'ALTER ROLE taukei_app NOLOGIN'
+  dc exec -T db createdb -U postgres recovery
+  dc exec -T db pg_dump -U postgres -Fc taukei | dc exec -T db pg_restore -U postgres --exit-on-error -d recovery
+  sql -d recovery -c 'REVOKE TEMP ON DATABASE recovery FROM PUBLIC'
+  test "$(sql -d recovery -c "select has_database_privilege('taukei_app',current_database(),'TEMP,CREATE')")" = f
+  for table in table_lab.service table_lab.payments table_lab.allocations staff shifts intent_authority cash_intents drawer_events orders order_items payments receipts checkout_requests outbox_events order_number_seq receipt_number_seq; do
+    q="select to_jsonb(t) from (select * from $table) t order by 1"
+    case "$table" in *_seq) q="select last_value,is_called from $table";; esac
+    original=$(sql -c "$q")
+    restored=$(sql -d recovery -c "$q")
+    test "$original" = "$restored"
+    echo "$SITE verified $table"
+  done
+  test "$(sql -d recovery -c "select session_version from staff where id='staff-cashier-a'")" = 6
+  before=$(sql -d recovery -c 'select to_jsonb(i) from order_items i order by 1')
+  sql -d recovery -c "update menu_items set active=false,price_sen=1400 where id='nasi-lemak-ayam'"
+  sql -d recovery <scripts/menu-preview.sql | node -e '
+    const menu=JSON.parse(require("node:fs").readFileSync(0,"utf8"))
+    const item=menu.items.find(i=>i.id==="nasi-lemak-ayam")
+    if(menu.checkoutEnabled!==false||item.available||item.priceSen!==1400||!item.modifiers.length||item.modifiers.some(m=>m.available))process.exit(1)'
+  after=$(sql -d recovery -c 'select to_jsonb(i) from order_items i order by 1')
+  test -n "$before" && test "$before" = "$after" || exit 1
+  echo "$SITE fenced same-cluster restore and menu preview passed"
+  dc down -v
+  active=no
+done
+docker image rm "$image"

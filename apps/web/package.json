@@ -11,7 +11,9 @@
     "test": "vitest run --config vitest.config.ts",
     "e2e": "node tests/browser-recovery.mjs",
     "e2e:concurrency": "node tests/browser-concurrency.mjs",
-    "e2e:installation": "node tests/browser-installation-switch.mjs"
+    "e2e:installation": "node tests/browser-installation-switch.mjs",
+    "rehearsal": "node rehearsal/server.mjs",
+    "test:rehearsal": "node --test rehearsal/service.test.mjs && node rehearsal/browser.mjs"
   },
   "dependencies": {
     "@taukei/contracts": "workspace:*"
@@ -19,6 +21,7 @@
   "devDependencies": {
     "@types/node": "25.0.3",
     "playwright-core": "1.66.1",
+    "qrcode": "1.5.4",
     "vite": "8.4.4",
     "vitest": "5.1.2"
   }

@@ -1,3 +1,4 @@
+import { ApiProblem } from "./errors";
 import { Inject, Injectable, OnModuleDestroy } from "@nestjs/common";
 import { Pool, PoolClient, QueryResultRow } from "pg";
 import { APP_CONFIG, AppConfig } from "./config";
@@ -6,11 +7,11 @@ import { APP_CONFIG, AppConfig } from "./config";
 export class DatabaseService implements OnModuleDestroy {
   private readonly pool: Pool;
 
-  constructor(@Inject(APP_CONFIG) config: AppConfig) {
+  constructor(@Inject(APP_CONFIG) private readonly config: AppConfig) {
     this.pool = new Pool({
       connectionString: config.databaseUrl,
       max: 10,
-      connectionTimeoutMillis: 5000,
+      connectionTimeoutMillis: 2500,
       idleTimeoutMillis: 30000,
       application_name: `taukei-api-${config.installationId}`,
     });
@@ -42,8 +43,118 @@ export class DatabaseService implements OnModuleDestroy {
     }
   }
 
-  async ready(): Promise<boolean> {
-    return this.query("SELECT id FROM menu_items LIMIT 0").then(() => true, () => false);
+  async guardedQuery<T extends QueryResultRow>(text: string, values: readonly unknown[]): Promise<T[]> {
+    return this.transaction(async client => {
+      const guard = async () => {
+        if (!await this.ready(client)) throw new ApiProblem("DATABASE_UNAVAILABLE","Register not ready",503);
+      };
+      await guard();
+      const result = await client.query<T>(text, [...values]);
+      await guard();
+      return result.rows;
+    });
+  }
+
+  async checkedQuery<T extends QueryResultRow>(text:string, values:unknown[], beforeWrite?:()=>void):Promise<T[]> {
+    return this.transaction(async client => {
+      await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+      if (!await this.ready(client)) throw new Error("Worker database not ready");
+      beforeWrite?.();
+      return (await client.query<T>(text, values)).rows;
+    });
+  }
+
+  async ready(client?: PoolClient): Promise<boolean> {
+    const intent = "(text,text,text,integer,text,timestamptz,text,text,text,text,text,integer,text,text)";
+    const sale = "(text,text,text,text,text,jsonb,text,integer,timestamptz)";
+    const strict = process.env.TAUKEI_STRICT === "required";
+    const required = [
+      "public.api_installation_ready(text,text[])",
+      ...(process.env.TAUKEI_TABLE_LAB==="synthetic" ? ["public.lab_open(text,text,text,integer,text)", "public.lab_store(text,text,integer,text,jsonb,text,jsonb)"] : []),
+      ...(strict ? ["public.api_drawer(text,text,text,integer,text,timestamptz,text,text,uuid,integer,text,text)"] : []),
+      "public.api_authorize_bearer(text,text,text,integer,timestamptz)",
+      "public.api_create_web_session(text,text,text,integer,text,timestamptz,timestamptz)",
+      "public.api_resolve_web_session(text,text,text,timestamptz)",
+      "public.api_revoke_web_session(text,text,text,timestamptz)",
+      "public.api_get_checkout_scoped(text,text,text,text,integer,text,timestamptz)",
+      "public.api_export_sales(text,text,text,integer,text,timestamptz)",
+      "public.api_cash_shift(text,text,text,integer,text,timestamptz,text)",
+      "public.api_confirm_cash(text,text,text,integer,text,timestamptz,text,text,text)",
+      "public.api_kitchen_tickets(text,text,text,integer,text,timestamptz)",
+      "public.api_advance_kitchen(text,text,text,integer,text,timestamptz,uuid,integer)",
+      "public.worker_claim_events(text,text,integer)",
+      "public.worker_complete_event(uuid,text)",
+      "public.worker_fail_event(uuid,text,text)",
+      "public.api_cash_intent" + intent,
+      "public.api_paid_review(text,text,text,integer,text,timestamptz,text)",
+      "public.api_create_sale_scoped(text,text,text,integer,text,text,text,text,text,jsonb,text,integer,timestamptz)",
+    ];
+    const forbidden = ["public.worker_claim_events(text,integer)", "public.admin_bind_installation(text,text,text,text)", "public.api_retire_idempotency_key(text)", "public.api_get_checkout(text,text)", "public.cash_intent_v6" + intent, "public.api_create_sale" + sale,
+      "public.create_sale_v6" + sale];
+    try {
+      const { rows: [row] } = await (client ?? this.pool).query<{ ready: boolean }>(`
+        SELECT current_user = 'taukei_app'
+          AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname=current_user AND
+            (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls))
+          AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=current_user::regrole)
+          AND NOT EXISTS (SELECT FROM pg_proc WHERE pronamespace NOT IN ('pg_catalog'::regnamespace,'information_schema'::regnamespace)
+            AND (proowner=current_user::regrole OR (prosecdef AND has_function_privilege(oid,'EXECUTE')
+              AND NOT oid = ANY(ARRAY(SELECT to_regprocedure(sig)::oid FROM unnest($3::text[]) f(sig))))))
+          AND NOT has_table_privilege('public.payments', 'INSERT,UPDATE,DELETE,TRUNCATE')
+          AND NOT has_sequence_privilege('public.receipt_number_seq','USAGE,UPDATE')
+          AND NOT has_sequence_privilege('public.order_number_seq','USAGE,UPDATE')
+          AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.checkout_requests'::regclass
+            AND tgname='cash_intent_guard' AND tgenabled IN ('O','A')
+            AND tgfoid='public.enforce_cash_intent()'::regprocedure AND tgtype=7 AND tgqual IS NULL)
+          AND NOT EXISTS (SELECT FROM pg_class c WHERE c.relnamespace NOT IN ('pg_catalog'::regnamespace,'information_schema'::regnamespace) AND c.relnamespace::regnamespace::text !~ '^pg_'
+            AND c.relkind IN ('r','p','v','m','f') AND (has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE')
+              OR has_any_column_privilege(c.oid,'INSERT,UPDATE')
+              OR (has_any_column_privilege(c.oid,'SELECT') AND NOT (
+                c.relnamespace='public'::regnamespace AND c.relname IN ('menu_items','modifiers','product_modifiers')))))
+          AND
+            EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.outlet_memberships'::regclass
+              AND tgname='membership_rotation' AND tgenabled IN ('O','A') AND tgtype=25 AND tgqual IS NULL
+              AND tgfoid=to_regprocedure('public.revoke_membership_sessions()')) AND
+            EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.staff'::regclass
+              AND tgname='staff_rotation' AND tgenabled IN ('O','A') AND tgtype=19 AND tgqual IS NULL
+              AND tgfoid=to_regprocedure('public.advance_staff_version()')) AND
+            (NOT $5::boolean OR (to_regprocedure('public.require_register_quote()') IS NOT NULL AND
+            EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.cash_intents'::regclass
+              AND tgname='drawer_open' AND tgenabled IN ('O','A') AND tgtype=7 AND tgqual IS NULL
+              AND tgfoid=to_regprocedure('public.guard_drawer_intent()'))))
+          AND (to_regprocedure('public.require_register_quote()') IS NULL OR
+            (SELECT count(*)=3 FROM pg_trigger WHERE tgfoid=to_regprocedure('public.require_register_quote()')
+              AND tgenabled IN ('O','A') AND tgtype=7 AND tgqual IS NULL AND (tgrelid,tgname) IN
+                (('public.checkouts'::regclass,'register_checkout'),('public.cash_intents'::regclass,'register_quote'),
+                 ('public.checkout_requests'::regclass,'register_settlement'))))
+          AND NOT EXISTS (SELECT FROM pg_namespace n WHERE n.nspname='table_lab'
+            AND has_schema_privilege(n.oid,'USAGE,CREATE'))
+          AND NOT has_schema_privilege('public','CREATE')
+          AND NOT has_database_privilege(current_database(),'TEMP,CREATE')
+          AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.cash_intents'::regclass
+            AND tgname='bind_authority' AND tgenabled IN ('O','A') AND tgtype=5 AND tgqual IS NULL
+            AND tgfoid=to_regprocedure('public.bind_intent_authority()'))
+          AND (SELECT count(*)=3 FROM pg_trigger
+            WHERE tgfoid=to_regprocedure('public.rotate_scope_staff()') AND tgenabled IN ('O','A')
+              AND tgtype=17 AND tgqual IS NULL AND (tgrelid,tgname) IN (
+                ('public.installations'::regclass,'site_rotation'),('public.outlets'::regclass,'outlet_rotation'),
+                ('public.merchants'::regclass,'merchant_rotation')))
+          AND to_regclass('public.one_live_site_per_outlet') IS NOT NULL
+          AND public.api_installation_ready($1, $2)
+          AND has_table_privilege('public.menu_items', 'SELECT')
+          AND NOT EXISTS (
+            SELECT FROM unnest($3::text[]) AS f(signature)
+            WHERE has_function_privilege(to_regprocedure(signature), 'EXECUTE') IS NOT TRUE
+          )
+          AND NOT EXISTS (
+            SELECT FROM unnest($4::text[]) AS f(signature)
+            WHERE has_function_privilege(to_regprocedure(signature), 'EXECUTE') IS NOT FALSE
+          ) AS ready`,
+        [this.config.installationId, this.config.allowedHosts, required, forbidden, strict]);
+      return row?.ready === true;
+    } catch {
+      return false;
+    }
   }
 
   async onModuleDestroy(): Promise<void> {

@@ -1,0 +1,189 @@
+@font-face {
+  font-family: DM;
+  src: url(/dm);
+}
+@font-face {
+  font-family: Fraunces;
+  src: url(/fraunces);
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #faf7ed;
+  color: #092718;
+  font:
+    16px/1.45 DM,
+    sans-serif;
+}
+header,
+main {
+  max-width: 1100px;
+  margin: auto;
+  padding: 18px 5%;
+}
+header,
+nav,
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+header {
+  border-bottom: 1px solid #c4d3c5;
+}
+header b {
+  font: 700 32px Fraunces;
+  letter-spacing: -2px;
+}
+small {
+  margin-left: auto;
+  color: #286149;
+}
+nav {
+  gap: 6px;
+}
+h1,
+h2 {
+  font-family: Fraunces;
+  line-height: 1.1;
+}
+h1 {
+  font-size: clamp(34px, 5vw, 54px);
+  letter-spacing: -1.5px;
+  margin: 18px 0 22px;
+}
+h2 {
+  font-size: 24px;
+  margin: 0 0 12px;
+}
+p {
+  margin: 8px 0;
+}
+button,
+input,
+select {
+  font: inherit;
+  padding: 10px 14px;
+  min-height: 44px;
+  border: 1px solid #a9bdb0;
+  border-radius: 10px;
+  max-width: 100%;
+  background: white;
+  color: inherit;
+}
+button,
+a {
+  cursor: pointer;
+  font-weight: 650;
+}
+button:hover {
+  border-color: #005a35;
+}
+button.primary,
+nav .selected {
+  background: #005a35;
+  color: white;
+  border-color: #005a35;
+}
+button:disabled {
+  opacity: 0.55;
+}
+a {
+  color: #005a35;
+}
+input[type="checkbox"] {
+  accent-color: #005a35;
+  width: 20px;
+  min-height: 20px;
+  vertical-align: middle;
+}
+input[type="number"] {
+  width: 105px;
+}
+label {
+  display: block;
+  margin: 9px 0;
+}
+label input:not([type="checkbox"]) {
+  display: block;
+  width: 100%;
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(265px, 100%), 1fr));
+  gap: 16px;
+}
+article,
+form,
+aside {
+  padding: 22px;
+  background: #fffffa;
+  border: 1px solid #d7e0d6;
+  border-radius: 18px;
+  overflow-wrap: anywhere;
+}
+article {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  gap: 8px;
+}
+article button {
+  margin-top: auto;
+}
+article h2 {
+  margin: 6px 0;
+}
+article label {
+  margin: 0;
+}
+aside {
+  background: #dcf6de;
+  margin: 16px 0;
+}
+form {
+  max-width: 680px;
+}
+form button {
+  margin: 6px 6px 0 0;
+}
+#notice {
+  color: #973710;
+  font-weight: bold;
+}
+#notice:empty {
+  display: none;
+}
+.tag {
+  background: #ffebbc;
+  padding: 4px 10px;
+  border-radius: 12px;
+  font-size: 14px;
+}
+img {
+  max-width: 100%;
+  height: auto;
+}
+.price {
+  font-size: 21px;
+  font-weight: 700;
+}
+.row {
+  justify-content: space-between;
+}
+@media (max-width: 500px) {
+  header span {
+    display: none;
+  }
+  nav button {
+    padding: 8px 12px;
+  }
+  article,
+  form,
+  aside {
+    padding: 16px;
+  }
+}

@@ -19,7 +19,10 @@ enum Installation {
 
   const Installation(this.port);
   final int port;
-  String get origin => 'http://127.0.0.1:$port';
+  String get secureOrigin => 'https://127.0.0.1:$port';
+  String get origin => const String.fromEnvironment('TAUKEI_TRANSPORT') == 'mtls'
+      ? secureOrigin
+      : 'http://127.0.0.1:$port';
 }
 
 final _uuid = RegExp(

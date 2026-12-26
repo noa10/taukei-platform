@@ -173,7 +173,7 @@ export class AuthService {
     const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
     const now = this.now();
     const expiresAt = new Date(now.getTime() + this.config.authSessionTtlSeconds * 1000);
-    const rows = await this.database.query<{ context: unknown }>(
+    const rows = await this.database.guardedQuery<{ context: unknown }>(
       `SELECT api_create_web_session(
         $1::text, $2::text, $3::text, $4::integer, $5::text, $6::timestamptz, $7::timestamptz
       ) AS context`,
@@ -206,7 +206,7 @@ export class AuthService {
     if (staff.authMethod !== "cookie" || !staff.sessionHash) {
       throw new ApiProblem("UNAUTHENTICATED", "A web session is required", 401);
     }
-    const rows = await this.database.query<{ revoked: boolean }>(
+    const rows = await this.database.guardedQuery<{ revoked: boolean }>(
       `SELECT api_revoke_web_session($1::text, $2::text, $3::text, $4::timestamptz) AS revoked`,
       [this.config.installationId, staff.host, staff.sessionHash, this.now().toISOString()],
     );

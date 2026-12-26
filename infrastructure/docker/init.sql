@@ -18,3 +18,7 @@ COMMIT;
 \i /fixtures/migrations/0005_cash.sql
 \i /fixtures/migrations/0006_intents.sql
 \i /fixtures/migrations/0008_cash_review.sql
+\i /fixtures/migrations/0009_readiness.sql
+\i /fixtures/migrations/0011_membership.sql
+\i /fixtures/migrations/0013_authority.sql
+\i /fixtures/migrations/0014_lifecycle.sql

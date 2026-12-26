@@ -43,7 +43,7 @@ export class SalesService {
     request: CreateSaleRequest,
     idempotencyKey: string,
   ): Promise<SaleResponse> {
-    const rows = await this.database.query<{ sale: SaleResponse }>(
+    const rows = await this.database.guardedQuery<{ sale: SaleResponse }>(
       `SELECT api_create_sale_scoped(
         $1::text, $2::text, $3::text, $4::integer, $5::text,
         $6::text, $7::text, $8::text, $9::text, $10::jsonb,

@@ -77,13 +77,13 @@ export function missingWorkerOrders(site,workerLog,ownOrders,otherOrders) {
   return {started, missing:ownOrders.filter(id=>!seen.has(id))};
 }
 
-export async function smoke(sql,tokens,{jwtKeys,readWorkerLogs}={}) {
+export async function smoke(sql,tokens,{jwtKeys,readWorkerLogs,sessionVersion=2}={}) {
 const keyFor = (site) => jwtKeys?.[site] ?? parseEnv(readFileSync(`.runtime/${site}.env`, "utf8")).JWT_KEY;
 const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const tokenFor = (site, sub, {header, payload} = {}) => {
   const now = Math.floor(Date.now()/1000);
   const data = encode(header ?? {alg:"HS256",typ:"JWT"})+"."+encode({
-    sub, iss:"taukei-local-auth", aud:"taukei-api", sv:1, iat:now, exp:now+3600, inst:site, ...payload
+    sub, iss:"taukei-local-auth", aud:"taukei-api", sv:sub.endsWith("-test")?1:sessionVersion, iat:now, exp:now+3600, inst:site, ...payload
   });
   return data+"."+createHmac("sha256", keyFor(site)).update(data).digest("base64url");
 };
@@ -202,7 +202,7 @@ for (const site of ["a","b"]) {
     ["expired", tokenFor(site,"staff-cashier-a",{payload:{iat:now-100,exp:now-10}})],
     ["issuer", tokenFor(site,"staff-cashier-a",{payload:{iss:"wrong-issuer"}})],
     ["audience", tokenFor(site,"staff-cashier-a",{payload:{aud:"wrong-audience"}})],
-    ["sessionVersion", tokenFor(site,"staff-cashier-a",{payload:{sv:2}})]
+    ["sessionVersion", tokenFor(site,"staff-cashier-a",{payload:{sv:sessionVersion+1}})]
   ];
   for (const [label, token] of invalidTokens) {
     assert.equal((await fetchCheckout(token)).status,401,label);
@@ -231,7 +231,7 @@ for (const site of ["a","b"]) {
   const apiHost = `127.0.0.1:${site==="a"?3101:3102}`;
   const rollback = sql(site,`BEGIN; SET LOCAL ROLE taukei_app;
     SELECT api_create_sale_scoped(
-      '${site}','${apiHost}','staff-cashier-a',1,NULL,'${randomUUID()}','${body.shiftId}','${randomUUID()}',
+      '${site}','${apiHost}','staff-cashier-a',${sessionVersion},NULL,'${randomUUID()}','${body.shiftId}','${randomUUID()}',
       repeat('a',64),'${JSON.stringify(body.items)}','cash',2000,now()
     )->>'totalSen'; ROLLBACK;`);
   assert.equal(rollback,"1500");
