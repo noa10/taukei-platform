@@ -94,6 +94,32 @@ export class DatabaseService implements OnModuleDestroy {
     try {
       const { rows: [row] } = await (client ?? this.pool).query<{ ready: boolean }>(`
         SELECT current_user = 'taukei_app'
+          ${process.env.TAUKEI_TABLE_LAB==="synthetic" ? `
+          AND NOT EXISTS (
+            SELECT FROM (VALUES
+              ('public.receipts','enqueue_counter','enqueue',5),
+              ('table_lab.allocations','enqueue_table','enqueue',5),
+              ('public.receipts','post_counter','post_payment',5),
+              ('table_lab.payments','post_table','post_payment',5),
+              ('table_lab.payments','bind_shift','bind_shift',7),
+              ('table_lab.payments','no_table_on_hold','guard_hold',7),
+              ('public.payments','no_sale_on_hold','guard_hold',7),
+              ('public.cash_intents','no_intent_on_hold','guard_hold',7),
+              ('public.drawer_events','serialize_count','guard_hold',7),
+              ('public.shifts','no_shift_on_hold','guard_hold',23),
+              ('public.installations','fixed_site','fixed_site',31)
+            ) required(rel,name,fn,kind)
+            WHERE NOT EXISTS (
+              SELECT FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+              JOIN pg_namespace n ON n.oid=c.relnamespace
+              JOIN pg_proc p ON p.oid=t.tgfoid
+              JOIN pg_namespace f ON f.oid=p.pronamespace
+              WHERE n.nspname||'.'||c.relname=required.rel AND t.tgname=required.name
+                AND f.nspname='table_lab' AND p.proname=required.fn AND t.tgtype=required.kind
+                AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal
+                AND (t.tgqual IS NULL OR t.tgname IN ('serialize_count','no_shift_on_hold'))
+            )
+          )` : ""}
           AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname=current_user AND
             (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls))
           AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=current_user::regrole)

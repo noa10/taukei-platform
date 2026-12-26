@@ -50,8 +50,9 @@ export class TableController {
           throw new ApiProblem("INVALID_COMMAND","Invalid print request",400);
         const {rows:[printed]}=await client.query("SELECT public.lab_print($1,$2,$3,$4,$5,$6,$7,$8) AS result",
           [site,req.staff!.host,actor,req.staff!.sessionVersion,action,action==="jobs"?null:target,
-           action==="reprint"?requestId:null,action==="reprint"?reason:null]);
+           action==="reprint" || (action==="stop" && uuid(requestId))?requestId:null,action==="reprint"?reason:null]);
         if (!printed.result) throw new ApiProblem("PRINT_CONFLICT","Check existing job",409);
+        if(!await this.db.ready(client))throw new ApiProblem("UNAVAILABLE","Register not ready",503);
         return printed.result;
       }
       const {rows:[row]}=await client.query("SELECT public.lab_open($1,$2,$3,$4,$5) AS doc",

@@ -12,11 +12,18 @@ END $$;
 CREATE TRIGGER bind_shift BEFORE INSERT ON table_lab.payments
 FOR EACH ROW EXECUTE FUNCTION table_lab.bind_shift();
 
+CREATE FUNCTION table_lab.fixed_site() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'Use a fresh lab for a different installation';
+END $$;
+CREATE TRIGGER fixed_site BEFORE INSERT OR DELETE OR UPDATE OF installation_id,merchant_id,outlet_id ON installations
+FOR EACH ROW EXECUTE FUNCTION table_lab.fixed_site();
+
 CREATE TABLE table_lab.print_jobs(
   site text NOT NULL REFERENCES installations, id uuid PRIMARY KEY,
   original uuid REFERENCES table_lab.print_jobs, document jsonb NOT NULL,
   actor text REFERENCES staff, reason text, created timestamptz NOT NULL DEFAULT clock_timestamp(),
-  claimed_by text REFERENCES staff, claimed_at timestamptz, stopped_at timestamptz,
+  attempt uuid UNIQUE, claimed_by text REFERENCES staff, claimed_at timestamptz, stopped_at timestamptz,
   CHECK ((original IS NULL AND actor IS NULL AND reason IS NULL) OR
          (original IS NOT NULL AND actor IS NOT NULL AND reason IS NOT NULL))
 );
@@ -49,15 +56,15 @@ BEGIN
   ctx:=taukei_auth_context(inst,hostname,who,ver,NULL,clock_timestamp());
   IF coalesce(ctx->>'role','') NOT IN ('manager','owner') THEN RETURN NULL; END IF;
   IF op='jobs' THEN
-    RETURN (SELECT coalesce(jsonb_agg(to_jsonb(j) ORDER BY created,id),'[]') FROM table_lab.print_jobs j WHERE site=inst);
+    RETURN (SELECT coalesce(jsonb_agg(to_jsonb(j) - 'attempt' ORDER BY created,id),'[]') FROM table_lab.print_jobs j WHERE site=inst);
   ELSIF op='claim' THEN
     -- Commit a review hold before returning bytes to a connector. Never requeue on timeout.
-    UPDATE table_lab.print_jobs SET claimed_by=who,claimed_at=clock_timestamp()
+    UPDATE table_lab.print_jobs SET attempt=gen_random_uuid(),claimed_by=who,claimed_at=clock_timestamp()
       WHERE site=inst AND id=target AND claimed_at IS NULL RETURNING * INTO job;
     IF NOT FOUND THEN RETURN NULL; END IF;
   ELSIF op='stop' THEN
     UPDATE table_lab.print_jobs SET stopped_at=clock_timestamp()
-      WHERE site=inst AND id=target AND claimed_by=who AND stopped_at IS NULL RETURNING * INTO job;
+      WHERE site=inst AND id=target AND attempt=request_id AND claimed_by=who AND stopped_at IS NULL RETURNING * INTO job;
     IF NOT FOUND THEN RETURN NULL; END IF;
   ELSIF op='reprint' AND request_id IS NOT NULL AND length(btrim(note)) BETWEEN 8 AND 240 THEN
     INSERT INTO table_lab.print_jobs(site,id,original,document,actor,reason)
@@ -68,10 +75,64 @@ BEGIN
     IF NOT FOUND OR (job.original,job.actor,job.reason) IS DISTINCT FROM (target,who,note) THEN RETURN NULL; END IF;
   ELSE RETURN NULL;
   END IF;
-  RETURN to_jsonb(job);
+  IF op='claim' THEN RETURN to_jsonb(job); END IF;
+  RETURN to_jsonb(job)-'attempt';
 END $$;
 REVOKE ALL ON FUNCTION public.lab_print FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.lab_print TO taukei_app;
+
+-- One row per payment, never one row per receipt. Keep the source as part of the key.
+CREATE TABLE table_lab.ledger(
+  site text NOT NULL REFERENCES installations,
+  shift_id text NOT NULL REFERENCES shifts,
+  channel text NOT NULL CHECK(channel IN ('web','counter')),
+  payment_id uuid NOT NULL, amount_sen bigint NOT NULL CHECK(amount_sen>0),
+  posted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY(site,channel,payment_id)
+);
+CREATE FUNCTION table_lab.post_payment() RETURNS trigger LANGUAGE plpgsql
+SET search_path=pg_catalog,public AS $$
+DECLARE counter payments%ROWTYPE; sid text; dest text;
+BEGIN
+  IF TG_TABLE_SCHEMA='table_lab' THEN
+    INSERT INTO table_lab.ledger(site,shift_id,channel,payment_id,amount_sen)
+      VALUES(NEW.site,NEW.shift_id,'web',NEW.payment,NEW.amount);
+  ELSE
+    SELECT * INTO STRICT counter FROM payments WHERE id=NEW.payment_id AND sale_id=(SELECT sale_id FROM orders WHERE id=NEW.order_id);
+    SELECT o.shift_id,k.installation_id INTO STRICT sid,dest FROM orders o
+      JOIN kitchen_tickets k ON k.order_id=o.id WHERE o.id=NEW.order_id;
+    IF counter.total_sen<>NEW.total_sen THEN RAISE EXCEPTION 'Payment mismatch'; END IF;
+    INSERT INTO table_lab.ledger(site,shift_id,channel,payment_id,amount_sen)
+      VALUES(dest,sid,'counter',counter.id,counter.total_sen);
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER post_table AFTER INSERT ON table_lab.payments
+FOR EACH ROW EXECUTE FUNCTION table_lab.post_payment();
+CREATE TRIGGER post_counter AFTER INSERT ON receipts
+FOR EACH ROW EXECUTE FUNCTION table_lab.post_payment();
+
+-- The strict profile has one installation per database. Serialize against
+-- closing counts, including attempts to open a replacement shift.
+CREATE FUNCTION table_lab.guard_hold() RETURNS trigger LANGUAGE plpgsql
+SET search_path=pg_catalog,public AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(51001,1);
+  IF TG_TABLE_NAME<>'drawer_events' AND EXISTS
+    (SELECT FROM drawer_events WHERE kind='count' AND snapshot->>'state'='hold')
+    THEN RAISE EXCEPTION 'DRAWER_HOLD'; END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER serialize_count BEFORE INSERT ON drawer_events
+FOR EACH ROW WHEN (NEW.kind='count') EXECUTE FUNCTION table_lab.guard_hold();
+CREATE TRIGGER no_shift_on_hold BEFORE INSERT OR UPDATE OF closed_at ON shifts
+FOR EACH ROW WHEN (NEW.closed_at IS NULL) EXECUTE FUNCTION table_lab.guard_hold();
+CREATE TRIGGER no_table_on_hold BEFORE INSERT ON table_lab.payments
+FOR EACH ROW EXECUTE FUNCTION table_lab.guard_hold();
+CREATE TRIGGER no_intent_on_hold BEFORE INSERT ON cash_intents
+FOR EACH ROW EXECUTE FUNCTION table_lab.guard_hold();
+CREATE TRIGGER no_sale_on_hold BEFORE INSERT ON payments
+FOR EACH ROW EXECUTE FUNCTION table_lab.guard_hold();
 
 CREATE OR REPLACE FUNCTION api_drawer(inst text, hostname text, who text, ver integer, sess text,
   at_time timestamptz, sid text, operation text, eid uuid, amount integer, evidence text, observed text)
@@ -81,7 +142,7 @@ DECLARE
   sh shifts%ROWTYPE;
   prior drawer_events%ROWTYPE;
   sales bigint;
-  web bigint; web_count bigint;
+  web bigint;
   moved bigint;
   expected bigint;
   result jsonb;
@@ -111,13 +172,12 @@ BEGIN
     END IF;
   END IF;
   IF sh.closed_at IS NOT NULL THEN RETURN NULL; END IF;
-  SELECT coalesce(sum(p.total_sen),0) INTO sales FROM payments p JOIN orders o USING(sale_id)
-    WHERE o.shift_id=sid AND p.status='settled' AND p.method='cash';
-  SELECT coalesce(sum(lp.amount),0),count(*) INTO web,web_count FROM table_lab.payments lp WHERE site=inst AND shift_id=sid;
+  IF EXISTS (SELECT FROM table_lab.ledger WHERE shift_id=sid AND site<>inst) THEN RETURN NULL; END IF;
+  SELECT coalesce(sum(l.amount_sen) FILTER (WHERE channel='counter'),0),
+         coalesce(sum(l.amount_sen) FILTER (WHERE channel='web'),0),
+         count(*)::text || ':' || (SELECT count(*) FROM drawer_events WHERE shift_id=sid)
+    INTO sales,web,revision FROM table_lab.ledger l WHERE l.site=inst AND l.shift_id=sid;
   SELECT coalesce(sum(amount_sen),0) INTO moved FROM drawer_events WHERE shift_id=sid AND kind='movement';
-  SELECT (count(*)+web_count)::text || ':' || (SELECT count(*) FROM drawer_events WHERE shift_id=sid)
-    INTO revision FROM payments p JOIN orders o USING(sale_id)
-    WHERE o.shift_id=sid AND p.status='settled' AND p.method='cash';
   IF operation<>'read' AND observed IS DISTINCT FROM revision THEN RETURN NULL; END IF;
   IF operation='movement' THEN moved:=moved+amount; END IF;
   expected:=sh.opening_float_sen+sales+web+moved;

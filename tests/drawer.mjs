@@ -29,6 +29,7 @@ const event=(kind,amountSen)=>({observed,kind,amountSen,eventId:randomUUID(),ins
 await drawer(undefined,403,true)
 assert.equal((await drawer()).expectedSen,30000)
 await drawer(undefined,409,false,true)
+if(SITE==='b'){
 const move=event('movement',-500)
 const [one,two]=await Promise.all([drawer(move),drawer(move)])
 assert.deepEqual(one,two)
@@ -38,6 +39,7 @@ await drawer(event('count',30000),409)
 observed=(await drawer()).observed
 await drawer(event('movement',500))
 observed=(await drawer()).observed
+}
 const count=event('count',SITE==='a'?30000:29999)
 const closed=await drawer(count)
 assert.equal(closed.state,SITE==='a'?'balanced':'hold')

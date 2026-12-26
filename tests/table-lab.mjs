@@ -18,6 +18,7 @@ async function call(role,action,data={},status=201){
   let text=''
   for await(const chunk of res)text+=chunk
   const body=JSON.parse(text)
+  if(status==='race')return {status:res.statusCode,body}
   if(status===null)return res.statusCode
   assert.equal(res.statusCode,status,role+' '+action+' '+res.statusCode+' '+body.code)
   return body
@@ -74,11 +75,16 @@ const copy={target,requestId:randomUUID(),reason:'Synthetic paper jam'}
 await call('cashier','jobs',{},403)
 await call('kitchen','claim',{target},403)
 await call('manager','reprint',copy,409)
-const claims=await Promise.all([1,2].map(()=>call('manager','claim',{target},null)))
+const results=await Promise.all([1,2].map(()=>call('manager','claim',{target},'race')))
+const claims=results.map(r=>r.status)
+const requestId=results.find(r=>r.status===201).body.attempt
+assert.ok(requestId)
+assert.ok((await call('manager','jobs')).every(j=>!('attempt' in j)))
 assert.deepEqual(claims.sort(),[201,409])
 await call('cashier','reprint',copy,403)
 await call('manager','reprint',copy,409)
-await call('manager','stop',{target})
+await call('manager','stop',{target,requestId:randomUUID()},409)
+await call('manager','stop',{target,requestId})
 await call('manager','stop',{target},409)
 const first=await call('manager','reprint',copy)
 await call('manager','reprint',{...copy,requestId:randomUUID()},409)
@@ -90,3 +96,41 @@ await call('manager','reprint',{...copy,reason:'Another reason'},409)
 assert.equal((await call('manager','jobs')).length,5)
 assert.deepEqual((await call('cashier','bills')).payments,[a])
 console.log(SITE,'four originals, one audited copy, Ready and RM100 passed')
+
+const {deliver,loopback,render,managerSession}=await import('../scripts/receipt-connector.mjs')
+const {createServer}=await import('node:net')
+const {once}=await import('node:events')
+const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs')
+const dir=mkdtempSync(KEY_DIR+'/manager-')
+let manager
+try {
+  for(const file of ['other.crt','other.key','ca.crt'])
+    writeFileSync(dir+'/'+file.replace('other','till'),load(file),{mode:0o600})
+  writeFileSync(dir+'/manager.token',token(JWT_KEY,SITE,'staff-manager-a',2),{mode:0o600})
+  manager=await managerSession(SITE,Number(API_PORT),dir)
+} finally {rmSync(dir,{recursive:true})}
+const chunks=[]
+const printer=createServer(socket=>socket.on('data',bytes=>chunks.push(bytes)))
+printer.listen(0,'127.0.0.1')
+await once(printer,'listening')
+try {
+  const connect=()=>loopback(printer.address().port)
+  const delivered=await deliver(manager,SITE,first.id,connect)
+  assert.equal(delivered.state,'paper-unverified')
+  assert.deepEqual(Buffer.concat(chunks),render(first,SITE))
+  assert.match(Buffer.concat(chunks).toString(),/REPRINT/)
+  await call('manager','claim',{target:first.id},409)
+  const uncertain=jobs[1].id
+  await assert.rejects(deliver(manager,SITE,uncertain,async()=>({
+    async write(bytes){
+      const p=await connect()
+      try{await p.write(bytes.subarray(0,12))}finally{await p.close()}
+      throw Error('partial output')
+    },close(){}
+  })),/partial output/)
+  await call('manager','claim',{target:uncertain},409)
+  await call('manager','reprint',{...copy,target:uncertain,requestId:randomUUID()},409)
+  assert.equal((await call('manager','jobs')).find(j=>j.id===uncertain).stopped_at,null)
+  assert.deepEqual((await call('cashier','bills')).payments,[a])
+  console.log(SITE,'manager connector, one copy and partial delivery hold passed')
+} finally {printer.close()}

@@ -1,0 +1,92 @@
+// Synthetic only. The caller supplies a manager mTLS session and a fixed outlet transport.
+// Never take an address or printer control bytes from a job.
+import assert from 'node:assert/strict'
+import {createConnection} from 'node:net'
+import {once} from 'node:events'
+
+export function render(job,site) {
+  assert.equal(job.site,site)
+  const {channel,amountSen,receipt}=job.document
+  assert.ok(['counter','web'].includes(channel))
+  assert.ok(Number.isSafeInteger(amountSen)&&amountSen>0)
+  assert.equal(receipt,job.original??job.id)
+  assert.match(receipt,/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/)
+  const ref=receipt.slice(-12)
+  return Buffer.from([
+    'TAUKEI TEST',job.original?'REPRINT':'ORIGINAL','NOT A SALE',channel.toUpperCase(),
+    'RM '+(amountSen/100).toFixed(2),'REF '+ref,'NO PAYMENT DUE','END '+ref,
+  ].join('\n')+'\n'.repeat(10),'ascii')
+}
+
+export async function deliver(call,site,target,connect) {
+  const job=await call('claim',{target})
+  assert.equal(job.id,target)
+  assert.match(job.attempt,/^[0-9a-f-]{36}$/)
+  const bytes=render(job,site)
+  const port=await connect()
+  try {
+    await port.write(bytes)
+  } finally {
+    await port.close()
+  }
+  // A throw, timeout or process death above leaves a claimed, unresolved job.
+  // Never reconnect or infer delivery from a successful transport close.
+  await call('stop',{target,requestId:job.attempt})
+  return {target,state:'paper-unverified'}
+}
+
+export async function loopback(port) {
+  return transport('127.0.0.1',port)
+}
+
+export function testPrinter(ip) {
+  // Dedicated isolated LAN fixture only. No DNS, arbitrary port or URL.
+  assert.match(ip,/^192\.168\.[0-9]{1,3}\.[0-9]{1,3}$/)
+  assert.ok(ip.split('.').every(part=>String(Number(part))===part&&Number(part)<255))
+  assert.ok(!ip.endsWith('.0'))
+  return transport(ip,9100)
+}
+
+async function transport(host,port) {
+  const socket=createConnection({host,port})
+  const closed=new Promise(resolve=>socket.once('close',resolve))
+  socket.setTimeout(4000,()=>socket.destroy(Error('Print timeout')))
+  try {
+    await once(socket,'connect')
+    return {
+      async write(bytes) {
+        const end=once(socket,'end')
+        socket.end(bytes)
+        await end
+      },
+      async close(){socket.destroy();await closed}
+    }
+  } catch(error){socket.destroy();throw error}
+}
+
+// Single job only. No polling, fallback endpoint, retry or automatic copy.
+export async function managerSession(site,port,dir) {
+  const {readFileSync}=await import('node:fs')
+  const {request}=await import('node:https')
+  assert.ok(['a','b'].includes(site))
+  assert.ok(Number.isInteger(port)&&port>0&&port<=65535)
+  const tls={ca:readFileSync(dir+'/ca.crt'),cert:readFileSync(dir+'/till.crt'),
+    key:readFileSync(dir+'/till.key'),minVersion:'TLSv1.3',agent:false}
+  const token=readFileSync(dir+'/manager.token','utf8').trim()
+  return async(action,{target,requestId})=>{
+    assert.ok(['claim','stop'].includes(action))
+    const req=request('https://127.0.0.1:'+port+'/api/v1/table-lab/staff',{
+      ...tls,method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'}})
+    req.setTimeout(6000,()=>req.destroy(Error('Session timeout')))
+    const response=once(req,'response')
+    req.end(JSON.stringify({action,target,requestId}))
+    const [res]=await response
+    let body=''
+    for await(const part of res)body+=part
+    assert.equal(res.statusCode,201)
+    const job=JSON.parse(body)
+    assert.equal(job.site,site)
+    assert.equal(job.id,target)
+    return job
+  }
+}
