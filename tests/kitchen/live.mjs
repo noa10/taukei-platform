@@ -223,13 +223,27 @@ async function checkSite(site, other) {
     } finally { idle.close() }
     const closeMs = Date.now()-revokedAt
     assert.ok(closeMs<5000)
+    const beforeUnhealthy = await snapshot(site)
+    const unhealthy = await subscribe(site)
+    sql("ALTER TABLE orders DISABLE TRIGGER route_ticket")
+    try {
+      assert.equal(await unhealthy.next(), null)
+      assert.equal((await call(site, "/kitchen/tickets")).status, 503)
+    } finally {
+      sql("ALTER TABLE orders ENABLE TRIGGER route_ticket")
+      unhealthy.close()
+    }
+    assert.equal((await call(site, "/kitchen/tickets")).status, 200)
+    assert.deepEqual(await snapshot(site), beforeUnhealthy)
+    const afterUnhealthy = await subscribe(site)
     sql("UPDATE staff SET session_version=session_version+1 WHERE id='staff-kitchen-a'")
     try {
-      assert.equal((await second.next()).event,"access-ended")
-      assert.equal(await second.next(),null)
-      assert.equal((await call(site,"/kitchen/tickets")).status,401)
+      assert.equal((await afterUnhealthy.next()).event,"access-ended")
+      assert.equal(await afterUnhealthy.next(),null)
+      assert.equal((await call(site,"/kitchen/tickets",cook(site))).status,401)
     } finally {
       site.sessionVersion++
+      afterUnhealthy.close()
     }
     assert.equal(ledger(site),held)
     assert.deepEqual(await snapshot(other),foreign)

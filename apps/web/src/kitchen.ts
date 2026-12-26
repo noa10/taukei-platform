@@ -1,5 +1,6 @@
 import "./kitchen.css"
 import { KitchenBoard, TicketConflict, type Stage, type Ticket } from "./kitchen-board"
+import { KitchenRecovery } from "./kitchen-guard"
 
 const root = "/api/v1"
 const expected = import.meta.env.VITE_TAUKEI_INSTALLATION_ID?.trim()
@@ -21,11 +22,11 @@ const empty: Record<Stage, string> = {
 class AccessEnded extends Error {}
 type Session = { installationId: string; outletId: string; staffId: string; csrfToken: string }
 let session: Session | undefined
-let watchdog: number | undefined
 let stream: EventSource | undefined
-let generation = 0
-let retry: number | undefined
-let failures = 0
+const recovery = new KitchenRecovery({
+  setTimeout: (callback, milliseconds) => window.setTimeout(callback, milliseconds),
+  clearTimeout: handle => window.clearTimeout(handle),
+}, generation => lost(new Error("Kitchen timeout"), generation))
 
 async function request(path: string, options: RequestInit = {}) {
   const response = await fetch(root + path, {
@@ -43,9 +44,7 @@ function status(text: string, live = false) {
 }
 
 function disconnect() {
-  generation++
-  clearTimeout(watchdog)
-  clearTimeout(retry)
+  recovery.disconnect()
   stream?.close()
   stream = undefined
   workspace.hidden = true
@@ -63,7 +62,7 @@ function askForAccess(reason = "") {
 }
 
 function lost(error: unknown, current: number) {
-  if (generation !== current) return
+  if (recovery.current() !== current) return
   if (error instanceof AccessEnded) {
     askForAccess("Kitchen access ended. Sign in with a kitchen staff token.")
     return
@@ -73,7 +72,7 @@ function lost(error: unknown, current: number) {
   message.textContent = error instanceof TicketConflict ?
     "The order changed. Checking the kitchen again…" :
     "Connection interrupted. Waiting for current orders…"
-  retry = window.setTimeout(connect, Math.min(1000 * 2 ** failures++, 10000))
+  recovery.scheduleReconnect(recovery.current(), connect)
 }
 
 function element(tag: string, text: string, className = "") {
@@ -120,7 +119,7 @@ function render(board: KitchenBoard, current: number) {
 }
 
 async function advance(ticket: Ticket, button: HTMLButtonElement, current: number) {
-  if (!session || current !== generation) return
+  if (!session || current !== recovery.current()) return
   button.disabled = true
   button.textContent = "Updating…"
   try {
@@ -130,7 +129,7 @@ async function advance(ticket: Ticket, button: HTMLButtonElement, current: numbe
     })
     // The outbox is asynchronous. Never infer the next stage from a click.
     window.setTimeout(() => {
-      if (current === generation && button.isConnected) void connect()
+      if (current === recovery.current() && button.isConnected) void connect()
     }, 5000)
   } catch (error) {
     lost(error, current)
@@ -139,12 +138,12 @@ async function advance(ticket: Ticket, button: HTMLButtonElement, current: numbe
 
 async function connect() {
   disconnect()
-  const current = generation
+  const current = recovery.current()
   status("Connecting…")
   const board = new KitchenBoard()
   try {
     const identity: Session = await request("/auth/session")
-    if (generation !== current) return
+    if (recovery.current() !== current) return
     if (!expected || identity.installationId !== expected || !identity.outletId || !identity.csrfToken ||
         (session && (session.staffId !== identity.staffId || session.outletId !== identity.outletId))) {
       throw new AccessEnded()
@@ -159,16 +158,12 @@ async function connect() {
     }
     const source = new EventSource(root + "/kitchen/stream")
     stream = source
-    const arm = () => {
-      clearTimeout(watchdog)
-      watchdog = window.setTimeout(() => lost(new Error("Kitchen timeout"), current), 6000)
-    }
-    arm()
+    recovery.watch(current)
     source.addEventListener("heartbeat", event => {
-      if (generation !== current) return
+      if (recovery.current() !== current) return
       try {
         verify(JSON.parse(event.data))
-        if (ready) arm()
+        recovery.heartbeat(current)
       } catch (error) {
         lost(error, current)
       }
@@ -176,7 +171,7 @@ async function connect() {
     source.onerror = () => lost(new Error("Disconnected"), current)
     source.addEventListener("access-ended", () => lost(new AccessEnded(), current))
     source.addEventListener("order.updated", event => {
-      if (generation !== current) return
+      if (recovery.current() !== current) return
       try {
         const ticket = JSON.parse(event.data)
         if (ticket.eventId !== event.lastEventId) throw new TicketConflict()
@@ -187,16 +182,15 @@ async function connect() {
     })
     // Subscribe first. While REST is in flight the board buffers newer events.
     source.addEventListener("ready", async event => {
-      if (generation !== current) return
+      if (recovery.current() !== current) return
       try {
         verify(JSON.parse(event.data))
         const snapshot = await request("/kitchen/tickets")
-        if (generation !== current) return
+        if (recovery.current() !== current) return
         verify(snapshot)
         board.merge(snapshot.tickets)
         ready = true
-        arm()
-        failures = 0
+        recovery.live(current)
         render(board, current)
         workspace.hidden = false
         message.textContent = ""
@@ -206,7 +200,7 @@ async function connect() {
       }
     })
   } catch (error) {
-    if (!session && error instanceof AccessEnded && generation === current) askForAccess()
+    if (!session && error instanceof AccessEnded && recovery.current() === current) askForAccess()
     else lost(error, current)
   }
 }

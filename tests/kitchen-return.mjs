@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {get} from 'node:https'
 import {readFileSync,writeFileSync} from 'node:fs'
 import {token} from '../scripts/token.mjs'
+import {assertWithinBudget} from './recovery-budget.mjs'
 const {SITE,API_PORT,JWT_KEY,KEY_DIR}=process.env
 const [file,count,version]=process.argv.slice(2)
 const load=name=>readFileSync(KEY_DIR+'/'+name)
@@ -17,6 +18,7 @@ function open(path){
 const stream=await open('stream')
 assert.equal(stream.statusCode,200)
 const cut=process.argv[5]==='cut'
+let timed=false
 const events=new Map()
 let pending='',ready=false,heartbeat=false
 stream.setEncoding('utf8')
@@ -32,6 +34,7 @@ for await(const chunk of stream){
       if(fields.event==='ready'){
         ready=true
         if(cut)writeFileSync(file+'.ready','ok',{flag:'wx'})
+        if(!timed&&process.env.DRILL_STARTED){assertWithinBudget(process.env.DRILL_STARTED,SITE+' kitchen-return SSE ready');timed=true}
       }else heartbeat=true
     }else{
       assert.ok(ready&&cut)

@@ -16,6 +16,9 @@ export async function readinessChecks({query,heartbeat,apiPort}, otherPort) {
     ["ALTER TABLE outlet_memberships DISABLE TRIGGER membership_rotation","ALTER TABLE outlet_memberships ENABLE TRIGGER membership_rotation"],
     ["GRANT EXECUTE ON FUNCTION cash_intent_v6 TO taukei_app","REVOKE EXECUTE ON FUNCTION cash_intent_v6 FROM taukei_app"],
     ["ALTER TABLE checkout_requests DISABLE TRIGGER cash_intent_guard","ALTER TABLE checkout_requests ENABLE TRIGGER cash_intent_guard"],
+    ["ALTER TABLE orders DISABLE TRIGGER route_ticket","ALTER TABLE orders ENABLE TRIGGER route_ticket"],
+    ["ALTER TABLE outbox_events DISABLE TRIGGER publish_ticket","ALTER TABLE outbox_events ENABLE TRIGGER publish_ticket"],
+    ["ALTER TABLE outbox_events DISABLE TRIGGER event_destination","ALTER TABLE outbox_events ENABLE TRIGGER event_destination"],
   ]) {
     query(breakScope);
     try {

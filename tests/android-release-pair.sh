@@ -8,24 +8,39 @@ export LC_ALL=C
 }
 expected=$(printf '%s' "$1" | tr A-F a-f)
 shift
+[[ ${APPROVED_PREVIOUS_SHA256:-} =~ ^[0-9a-fA-F]{64}$ ]] || {
+  echo 'Missing or invalid previous APK digest' >&2
+  exit 2
+}
+[[ ${APPROVED_CANDIDATE_SHA256:-} =~ ^[0-9a-fA-F]{64}$ ]] || {
+  echo 'Missing or invalid candidate APK digest' >&2
+  exit 2
+}
 previous=0
-approved=("${APPROVED_PREVIOUS_SHA256:?missing previous APK digest}" "${APPROVED_CANDIDATE_SHA256:?missing candidate APK digest}")
+approved=(
+  "$(printf '%s' "$APPROVED_PREVIOUS_SHA256" | tr A-F a-f)"
+  "$(printf '%s' "$APPROVED_CANDIDATE_SHA256" | tr A-F a-f)"
+)
 index=0
 for apk in "$@"; do
-  [[ -f "$apk" && "$apk" != -* ]]
-  digest=$(openssl dgst -sha256 -binary "$apk" | od -An -tx1 | tr -d '[:space:]')
+  [[ -f "$apk" && "$apk" != -* ]] || { echo "Artifact missing: $apk" >&2; exit 1; }
+  digest=$(openssl dgst -sha256 -binary "$apk" | od -An -tx1 | tr -d '[:space:]') || {
+    echo "Unable to hash $apk" >&2
+    exit 1
+  }
   [[ $digest =~ ^[a-f0-9]{64}$ && $digest = "${approved[$index]}" ]] || { echo 'Artifact mismatch' >&2; exit 1; }
   index=$((index+1))
-  manifest=$(aapt dump badging "$apk")
+  manifest=$(aapt dump badging "$apk") || { echo "Unable to inspect manifest in $apk" >&2; exit 1; }
   package=$(sed -n "s/^package: name='\\([^']*\\)'.*/\\1/p" <<<"$manifest")
   version=$(sed -n "s/^package: .*versionCode='\\([0-9]*\\)'.*/\\1/p" <<<"$manifest")
-  [[ "$package" = com.taukei.tauke_merchant && "$version" =~ ^[1-9][0-9]{0,9}$ ]]
+  [[ "$package" = com.taukei.tauke_merchant ]] || { echo 'Unexpected package' >&2; exit 1; }
+  [[ "$version" =~ ^[1-9][0-9]{0,9}$ ]] || { echo 'Invalid version code' >&2; exit 1; }
   (( version > previous && version <= 2100000000 )) || { echo 'Invalid version progression' >&2; exit 1; }
   previous=$version
   if grep -q '^application-debuggable' <<<"$manifest"; then echo 'Debug build rejected' >&2; exit 1; fi
   echo "$package versionCode=$version"
   echo "SHA256 $digest"
-  report=$(apksigner verify --verbose --print-certs "$apk")
+  report=$(apksigner verify --verbose --print-certs "$apk") || { echo "Unable to verify signature in $apk" >&2; exit 1; }
   grep -Eq '^Verified using v(2|3) scheme .*: true$' <<<"$report"
   fingerprints=$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' <<<"$report" | tr A-F a-f)
   [[ "$fingerprints" = "$expected" ]] || { echo 'Unexpected signing identity' >&2; exit 1; }

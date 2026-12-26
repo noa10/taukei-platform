@@ -134,6 +134,27 @@ export class DatabaseService implements OnModuleDestroy {
                     ELSE ARRAY[]::text[] END
             )
           )` : ""}
+          AND EXISTS (SELECT FROM pg_trigger t
+            WHERE t.tgrelid='public.orders'::regclass AND t.tgname='route_ticket'
+              AND t.tgfoid=to_regprocedure('public.taukei_route_ticket()')
+              AND t.tgtype=5 AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal
+              AND t.tgqual IS NULL)
+          AND EXISTS (SELECT FROM pg_trigger t
+            WHERE t.tgrelid='public.outbox_events'::regclass AND t.tgname='publish_ticket'
+              AND t.tgfoid=to_regprocedure('public.taukei_publish_ticket()')
+              AND t.tgtype=17 AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal
+              AND t.tgqual IS NOT NULL
+              AND ARRAY(SELECT a.attname::text FROM unnest(t.tgattr) k(num)
+                JOIN pg_attribute a ON a.attrelid=t.tgrelid AND a.attnum=k.num
+                ORDER BY a.attname)=ARRAY['status'])
+          AND EXISTS (SELECT FROM pg_trigger t
+            WHERE t.tgrelid='public.outbox_events'::regclass AND t.tgname='event_destination'
+              AND t.tgfoid=to_regprocedure('public.guard_event_destination()')
+              AND t.tgtype=19 AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal
+              AND t.tgqual IS NULL
+              AND ARRAY(SELECT a.attname::text FROM unnest(t.tgattr) k(num)
+                JOIN pg_attribute a ON a.attrelid=t.tgrelid AND a.attnum=k.num
+                ORDER BY a.attname)=ARRAY['status'])
           AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname=current_user AND
             (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls))
           AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=current_user::regrole)

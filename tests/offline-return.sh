@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Run from repository root with a built API and an independently built prior worker.
 set -euo pipefail
+on_drill_error() {
+  local rc=$?
+  echo "ALERT offline-return failed at line $1 status $rc: $2" >&2
+}
+trap 'on_drill_error "$LINENO" "$BASH_COMMAND"' ERR
 umask 077
 : "${PRIOR_WORKER:?set PRIOR_WORKER to the previous absolute dist/worker.js}"
 [[ "$PRIOR_WORKER" = /* && -f "$PRIOR_WORKER" && -f apps/api/dist/main.js ]]
@@ -53,28 +58,60 @@ export TAUKEI_MTLS_CA=$KEY_DIR/ca.crt TAUKEI_MTLS_CERT=$KEY_DIR/server.crt TAUKE
 TAUKEI_MTLS_PINS=$(openssl x509 -in "$KEY_DIR/other.crt" -noout -sha256 -fingerprint |cut -d= -f2)
 [[ $TAUKEI_MTLS_PINS =~ ^([a-fA-F0-9]{2}:){31}[a-fA-F0-9]{2}$ ]]
 export TAUKEI_MTLS_PINS
-node apps/api/dist/main.js >"$scratch/source.log" 2>&1 &
-api=$!
-sleep 2
-kill -0 "$api"
+wait_api(){
+  local attempt
+  for attempt in {1..100}; do
+    if node tests/rotation.mjs other 6 200 identity >/dev/null 2>&1; then return 0; fi
+    kill -0 "$api" 2>/dev/null || break
+    sleep .1
+  done
+  tail -5 "$1" | cut -c1-140 >&2 || true
+  echo "ALERT API did not answer identity" >&2
+  return 1
+}
+track(){
+  [ -z "${DRILL_CHECKOUT_IDS:-}" ] || node --input-type=module -e "import fs from 'node:fs';fs.appendFileSync(process.argv[1],JSON.parse(fs.readFileSync(process.argv[2],'utf8')).checkoutId+'\n')" "$DRILL_CHECKOUT_IDS" "$1"
+}
+start_child api node apps/api/dist/main.js >"$scratch/source.log" 2>&1
+wait_api "$scratch/source.log"
 if [ "${CONTROL_SITE:-no}" = yes ]; then
   [[ "$SITE" = b && "$API_PORT" = 13758 ]]
-  # Keep B on its own cluster while A moves, sampling the same receipt throughout.
+  # Keep B on its own cluster while A moves, reading the first sale and taking new payments.
   node tests/rotation.mjs other 6 201 save "$scratch/control"
-  (
+  : >"$scratch/from-a"
+  start_child monitor bash -c '
+    scratch=$1
+    n=0
     while [ ! -f "$scratch/done" ]; do
-      node tests/rotation.mjs other 6 200 lookup "$scratch/control" || exit 1
-      sleep .25
+      node tests/rotation.mjs other 6 200 lookup "$scratch/control" >>"$scratch/probes" || exit 1
+      n=$((n+1))
+      node tests/rotation.mjs other 6 201 save "$scratch/sale$n" || exit 1
+      sleep .5
     done
-  ) >"$scratch/probes" &
-  monitor=$!
-  (trap - EXIT; export SITE=a ACTIVE_SHIFT=yes CONTROL_SITE=no DRILL_PORT=13757; source tests/offline-return.sh)
+  ' bash "$scratch" >"$scratch/monitor.log" 2>&1
+  start_child drill env SITE=a ACTIVE_SHIFT=yes CONTROL_SITE=no DRILL_PORT=13757     PRIOR_WORKER="$PRIOR_WORKER" DRILL_CHECKOUT_IDS="$scratch/from-a"     DRILL_LIMIT_MS="${DRILL_LIMIT_MS:-30000}" bash tests/offline-return.sh
+  finish_child "$drill" || drill_status=$?
   touch "$scratch/done"
-  wait "$monitor"; monitor=
+  finish_child "$monitor" || monitor_status=$?
+  if [ "${drill_status:-0}" != 0 ] || [ "${monitor_status:-0}" != 0 ]; then
+    tail -5 "$scratch/monitor.log" | cut -c1-140 >&2 || true
+    echo "ALERT B control run failed drill=${drill_status:-0} monitor=${monitor_status:-0}" >&2
+    exit 1
+  fi
   node tests/rotation.mjs other 6 200 lookup "$scratch/control"
-  test "$(sql -c 'select count(*) from payments')" = 1
-  test "$(wc -l <"$scratch/probes")" -ge 3
-  echo "B successful lookup samples: $(wc -l <"$scratch/probes")"
+  b_sales=0
+  for file in "$scratch"/sale[0-9]*; do [ -e "$file" ] || continue; b_sales=$((b_sales+1)); done
+  test "$b_sales" -ge 1
+  test "$(sql -c 'select count(*) from payments')" = "$((b_sales+1))"
+  test "$(sql -c 'select count(*) from receipts')" = "$((b_sales+1))"
+  test "$(sql -c 'select count(distinct checkout_id) from payments')" = "$((b_sales+1))"
+  test "$(wc -l <"$scratch/probes" | tr -d ' ')" -ge 3
+  test -s "$scratch/from-a"
+  test "$(wc -l <"$scratch/from-a" | tr -d ' ')" -ge 4
+  while IFS= read -r id; do
+    test "$(sql -c "select count(*) from payments where checkout_id='$id'")" = 0
+  done <"$scratch/from-a"
+  echo "B new sales: $b_sales; lookup samples: $(wc -l <"$scratch/probes" | tr -d ' '); A checkout IDs disjoint"
   exit 0
 fi
 sql -c 'ALTER TABLE drawer_events DISABLE TRIGGER capture_count'
@@ -82,9 +119,11 @@ node tests/rotation.mjs other 6 503
 sql -c 'ALTER TABLE drawer_events ENABLE TRIGGER capture_count'
 active=${ACTIVE_SHIFT:-no}
 if [ "$active" = yes ]; then
-  node tests/rotation.mjs other 6 201 save "$scratch/first"
-  kitchen(){ node tests/kitchen-return.mjs "$scratch/tickets" "$1" "$(sql -c "select session_version from staff where id='staff-kitchen-a'")" "$2"; }
-  sql <tests/pending-return.sql
+  node tests/rotation.mjs other 6 201 save "$scratch/first"; track "$scratch/first"
+  node tests/rotation.mjs other 6 201 prepare "$scratch/intent"; track "$scratch/intent"
+  node tests/rotation.mjs other 6 201 prepare "$scratch/handover"; track "$scratch/handover"
+  node tests/rotation.mjs other 6 201 drop "$scratch/dropped"; track "$scratch/dropped"
+  kitchen(){ DRILL_STARTED="${started:-}" node tests/kitchen-return.mjs "$scratch/tickets" "$1" "$(sql -c "select session_version from staff where id='staff-kitchen-a'")" "$2"; }
 else
   node tests/rotation.mjs other 6 201
   sql <tests/prepared-hold.sql
@@ -98,6 +137,7 @@ else
 fi
 stop_child "$api"; api=
 sql -c 'ALTER ROLE taukei_app NOLOGIN'
+if [ "$active" = yes ]; then sql -v phase=abandon -f tests/stale-claim.sql; fi
 prior=$APP_PASSWORD
 # The source stays fenced. Each hop restores from the most recent database.
 for hop in cut back;do
@@ -136,28 +176,44 @@ fi
  grep -q 'password authentication failed' "$scratch/reject"
  prior=$next
  export DATABASE_URL="postgres://taukei_app:$next@localhost/taukei?host=$dest"
- node apps/api/dist/main.js >"$scratch/api" 2>&1 &
- api=$!
- sleep 2
- kill -0 "$api"
+ start_child api node apps/api/dist/main.js >"$scratch/api" 2>&1
+ wait_api "$scratch/api"
  node tests/rotation.mjs other 6 200 identity
  if [ "$active" = yes ]; then
+   node tests/rotation.mjs other 6 200 inspect "$scratch/intent"
    node tests/rotation.mjs other 6 200 lookup "$scratch/first"
    if [ "$hop" = cut ]; then
-     node tests/rotation.mjs other 6 201 save "$scratch/second"
+     node tests/rotation.mjs other 6 201 replay "$scratch/dropped" "$scratch/replayed"
+     paid=2
+     unpaid=2
+   else
+     node tests/rotation.mjs other 6 200 lookup "$scratch/handover-result"
+     paid=3
+     unpaid=1
    fi
-   node tests/rotation.mjs other 6 200 lookup "$scratch/second"
-   test "$(sql -c 'select count(*) from receipts')" = 2
-   test "$(sql -c 'select count(*) from payments')" = 2
+   node tests/rotation.mjs other 6 200 lookup "$scratch/replayed"
+   test "$(sql -c 'select count(*) from receipts')" = "$paid"
+   test "$(sql -c 'select count(*) from payments')" = "$paid"
+   test "$(sql -c 'select count(distinct checkout_id) from payments')" = "$paid"
    test "$(sql -c 'select count(*) from shifts where closed_at is null')" = 1
-   test "$(sql -c 'select count(*) from cash_intents where fingerprint=repeat(chr(97),64)')" = 1
-   echo "$SITE $hop two original sale responses matched"
+   unpaid_check="select count(*) from cash_intents i where not exists (select from payments p where p.checkout_id=i.checkout_id) and not exists (select from no_cash_releases n where n.checkout_id=i.checkout_id)"
+   test "$(sql -c "$unpaid_check")" = "$unpaid"
+   if [ "$hop" = back ]; then
+     DRAWER_CHECK=blocked node tests/drawer.mjs
+     node tests/rotation.mjs other 6 201 commit "$scratch/intent" "$scratch/late"
+     node tests/rotation.mjs other 6 200 lookup "$scratch/late"
+     test "$(sql -c "$unpaid_check")" = 0
+     test "$(sql -c 'select count(*) from payments')" = 4
+     test "$(sql -c 'select count(*) from receipts')" = 4
+     test "$(sql -c 'select count(distinct checkout_id) from payments')" = 4
+   fi
+   echo "$SITE $hop prepared checkout and committed sales matched"
  fi
  node -e 'const ms=Number((process.hrtime.bigint()-BigInt(process.argv[1]))/1000000n);console.log(process.argv[2],"fenced dump to API checks ms",ms);if(ms>Number(process.env.DRILL_LIMIT_MS||30000)){console.error("ALERT recovery budget exceeded");process.exit(1)}' "$started" "$hop"
+ if [ "$active" = yes ]; then sql -v phase=check -f tests/stale-claim.sql; fi
  if [[ $active = yes && $hop = cut ]]; then
    version=$(sql -c "select session_version from staff where id='staff-kitchen-a'")
-   node tests/kitchen-return.mjs "$scratch/tickets" 2 "$version" cut &
-   listener=$!
+   start_child listener env DRILL_STARTED="$started" node tests/kitchen-return.mjs "$scratch/tickets" 2 "$version" cut
    for i in {1..50}; do [[ -f $scratch/tickets.ready ]] && break; sleep .1; done
    test -f "$scratch/tickets.ready"
  fi
@@ -168,27 +224,40 @@ fi
    export WORKER_HEARTBEAT=$scratch/$hop-$version.poll
    log=$scratch/$hop-$version.log
    sql -c "SELECT jsonb_build_object('event',topic,'installationId','$SITE','jobId',job_id,
-     'attempts',attempts+1,'payload',payload) FROM outbox_events WHERE status='pending'" >"$scratch/expected"
-   node "$file"  >"$log" 2>&1 &
-   worker=$!
+     'attempts',attempts+1,'payload',payload) FROM outbox_events WHERE status IN ('pending','publishing')" >"$scratch/expected"
+   start_child worker node "$file" >"$log" 2>&1
    for i in {1..40};do if test -f "$WORKER_HEARTBEAT" && test "$(sql -c "select count(*) from outbox_events where status!='published'")" = 0;then break;fi;sleep .25;done
    if ! test -f "$WORKER_HEARTBEAT";then tail -5 "$log"|cut -c1-120;exit 1;fi
    test "$(sql -c "select count(*) from outbox_events where status!='published'")" = 0
    stop_child "$worker"; worker=
    count=$(node tests/check-publications.mjs "$scratch/expected" "$log")
    echo "$SITE $hop $version publications=$count"
-   if [ "$hop-$version" = cut-old ]; then
+   if [ "$version" = old ]; then
      test "$count" -gt 0
-     test "$count" = "$(sql -c 'select count(*) from outbox_events')"
    else
      test "$count" = 0
    fi
  done
  if [[ $active = yes ]]; then
-   if [[ $hop = cut ]]; then wait "$listener"; listener=; else kitchen 2 "$hop"; fi
+   if [[ $hop = cut ]]; then
+     finish_child "$listener" || listener_status=$?
+     if [ "${listener_status:-0}" != 0 ]; then
+       echo "ALERT kitchen listener failed status=${listener_status:-0}" >&2
+       exit 1
+     fi
+     listener=
+     node tests/rotation.mjs other 6 201 commit "$scratch/handover" "$scratch/handover-result"
+     node tests/rotation.mjs other 6 200 lookup "$scratch/handover-result"
+     test "$(sql -c 'select count(*) from payments')" = 3
+     test "$(sql -c 'select count(*) from receipts')" = 3
+   else
+     kitchen 4 "$hop"
+     DRAWER_CHECK=count node tests/drawer.mjs
+   fi
  fi
  stop_child "$api"; api=
  sql -c 'ALTER ROLE taukei_app NOLOGIN'
+ if [ "$active" = yes ] && [ "$hop" = cut ]; then sql -v phase=abandon -f tests/stale-claim.sql; fi
  if [ "$active" != yes ]; then sql <tests/check-resolved.sql; fi
  echo "$SITE $hop passed"
 done
