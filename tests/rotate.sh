@@ -43,6 +43,7 @@ done
 
   sql <tests/membership.sql
   sql -f /fixtures/migrations/0012_table_lab.sql
+  sql -f /fixtures/migrations/0015_lab_print.sql
   up
   probe till 1 401
   sql -c 'ALTER TABLE outlet_memberships DISABLE TRIGGER membership_rotation'
@@ -77,9 +78,9 @@ JS
     test "$(sql -c 'SELECT count(*),sum(amount) FROM table_lab.payments')" = "1|6400"
     test "$(sql -c 'SELECT count(*) FROM payments')" = 0
     # Only this freshly created disposable project, before the independent three-ticket drill.
-    sql -c 'TRUNCATE table_lab.allocations, table_lab.payments, table_lab.service'
+    sql -c 'TRUNCATE table_lab.print_jobs, table_lab.allocations, table_lab.payments, table_lab.service'
   fi
-  probe till 2 201
+  node tests/rotation.mjs till 2 200 identity
   probe other 2 403
   (cd "$KEY_DIR"
     openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=rotated -keyout new.key -out new.csr
@@ -105,14 +106,14 @@ JS
   test "$(sql -c "SELECT count(*),sum(amount),count(distinct receipt) FROM table_lab.allocations")" = "3|8500|3"
   test "$(sql -c "SELECT count(*),sum(amount) FROM table_lab.payments")" = "1|8500"
   node tests/drawer.mjs
-  test "$(sql -c 'SELECT count(*) FROM payments')" = 2
+  test "$(sql -c 'SELECT count(*) FROM payments')" = 1
   dc stop api worker
   sql -c 'ALTER ROLE taukei_app NOLOGIN'
   dc exec -T db createdb -U postgres recovery
   dc exec -T db pg_dump -U postgres -Fc taukei | dc exec -T db pg_restore -U postgres --exit-on-error -d recovery
   sql -d recovery -c 'REVOKE TEMP ON DATABASE recovery FROM PUBLIC'
   test "$(sql -d recovery -c "select has_database_privilege('taukei_app',current_database(),'TEMP,CREATE')")" = f
-  for table in table_lab.service table_lab.payments table_lab.allocations staff shifts intent_authority cash_intents drawer_events orders order_items payments receipts checkout_requests outbox_events order_number_seq receipt_number_seq; do
+  for table in table_lab.print_jobs table_lab.service table_lab.payments table_lab.allocations staff shifts intent_authority cash_intents drawer_events orders order_items payments receipts checkout_requests outbox_events order_number_seq receipt_number_seq; do
     q="select to_jsonb(t) from (select * from $table) t order by 1"
     case "$table" in *_seq) q="select last_value,is_called from $table";; esac
     original=$(sql -c "$q")

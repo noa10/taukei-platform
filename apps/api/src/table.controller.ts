@@ -39,6 +39,21 @@ export class TableController {
     const site=this.config.installationId;
     return this.db.transaction(async client=>{
       if(!await this.db.ready(client))throw new ApiProblem("UNAVAILABLE","Register not ready",503);
+      if (["jobs","claim","stop","reprint"].includes(action)) {
+        if (!staff || !["manager","owner"].includes(req.staff!.role))
+          throw new ApiProblem("FORBIDDEN","Manager required",403);
+        const {target,requestId,reason}=data as Record<string,unknown>;
+        const uuid=(v:unknown)=>typeof v==="string" && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
+        if ((action!=="jobs" && !uuid(target)) ||
+            (action==="reprint" && (!uuid(requestId) || typeof reason!=="string" ||
+              reason.trim().length<8 || reason.length>240 || /[\x00-\x1f]/.test(reason))))
+          throw new ApiProblem("INVALID_COMMAND","Invalid print request",400);
+        const {rows:[printed]}=await client.query("SELECT public.lab_print($1,$2,$3,$4,$5,$6,$7,$8) AS result",
+          [site,req.staff!.host,actor,req.staff!.sessionVersion,action,action==="jobs"?null:target,
+           action==="reprint"?requestId:null,action==="reprint"?reason:null]);
+        if (!printed.result) throw new ApiProblem("PRINT_CONFLICT","Check existing job",409);
+        return printed.result;
+      }
       const {rows:[row]}=await client.query("SELECT public.lab_open($1,$2,$3,$4,$5) AS doc",
         [site,req.headers.host?.toLowerCase(),actor,staff?req.staff!.sessionVersion:null,action]);
       if(!row.doc)throw new ApiProblem("FORBIDDEN","Staff or table scope denied",403);

@@ -19,3 +19,13 @@ Run `bash tests/rotate.sh` from the repository root on disposable Linux Compose 
 For a local browser exercise against an already running synthetic API, enable TAUKEI_TABLE_LAB=synthetic with strict mode and enrolled TLS. Set API_PORT to the loopback API port and TAUKEI_LAB_DIR to a private directory outside the checkout containing ca.crt, till.crt, till.key and current manager.token, kitchen.token and cashier.token. Start the same rehearsal command. Only use throwaway credentials. One private operator link controls all three staff roles. The gateway keeps their tokens out of the browser. Stopping it rotates that link but does not clear PostgreSQL. Never forward the port.
 
 The lab trusts the API to write the JSON document, serializes commands per site and has no archival policy. It is unsuitable for live guest traffic, actual settlement or printing. TK-014 and independent register review remain open.
+
+## Synthetic shift and print queue
+
+Use fresh disposable projects only. The rotation script installs 0015 after 0012, before any payments. Do not apply it to populated or production databases. Each table payment must bind to exactly one open cashier shift. The manager drawer projection adds the two distinct payment sources once each. It does not move table orders into the register ledger. The existing daily sales export is register-only. For a completed synthetic shift, use the manager bearer endpoint GET /api/v1/cash/drawer/:id/report.csv. It reports one row in sen. A variance closes the shift on hold. This does not lock all other shifts.
+
+Run the rotation drill with TABLE_BROWSER=yes for Chrome coverage. After that separate fixture is cleared, the drill expects three table allocations totaling RM85 and one API counter receipt for RM15. Two opposite RM5 test movements cancel out. With RM200 opening, site A balances at RM300. Site B runs separately and deliberately counts one sen short. This does not exercise a simultaneous untouched second site, a physical count or Flutter.
+
+The synthetic staff route accepts manager or owner actions jobs, claim, stop and reprint. A claim can succeed once per job. Stop only after the original writer is fenced and the transport has closed. Stop is an operator assertion and cannot prove delivery. Keep uncertain claims locked. A reprint uses the original target UUID, a fresh requestId and a reason. Reuse that requestId on retry. Only one unresolved copy can exist for an original. Never infer paper output from queue state.
+
+The SQLite connector is a separate test fixture. Initialize a new file explicitly with spool(path, site, {create:true}) only once. Missing files and interrupted writes require investigation. There is no automatic transport from PostgreSQL to a LAN printer.

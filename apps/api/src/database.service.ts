@@ -70,7 +70,7 @@ export class DatabaseService implements OnModuleDestroy {
     const strict = process.env.TAUKEI_STRICT === "required";
     const required = [
       "public.api_installation_ready(text,text[])",
-      ...(process.env.TAUKEI_TABLE_LAB==="synthetic" ? ["public.lab_open(text,text,text,integer,text)", "public.lab_store(text,text,integer,text,jsonb,text,jsonb)"] : []),
+      ...(process.env.TAUKEI_TABLE_LAB==="synthetic" ? ["public.lab_print(text,text,text,integer,text,uuid,uuid,text)", "public.lab_open(text,text,text,integer,text)", "public.lab_store(text,text,integer,text,jsonb,text,jsonb)"] : []),
       ...(strict ? ["public.api_drawer(text,text,text,integer,text,timestamptz,text,text,uuid,integer,text,text)"] : []),
       "public.api_authorize_bearer(text,text,text,integer,timestamptz)",
       "public.api_create_web_session(text,text,text,integer,text,timestamptz,timestamptz)",

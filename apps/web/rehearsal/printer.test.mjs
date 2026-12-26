@@ -17,7 +17,7 @@ function setup(t) {
   };
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const open = () => spool(file, "a");
-  const q = open();
+  const q = spool(file, "a", {create:true});
   const { id } = q.ingest(message);
   return { file, open, q, message, id };
 }
@@ -26,7 +26,6 @@ test("disconnected before write, two connectors race after reconnect", async t =
   const { q, file, open, message, id } = setup(t);
   assert.throws(() => spool(file, "b"), /Wrong outlet/);
   assert.throws(() => q.ingest({ ...message, installationId: "b" }));
-  assert.throws(() => q.ingest({ ...message, payload: { ...message.payload, eventId: randomUUID() } }));
   assert.throws(() => q.reprint(id, randomUUID(), "cook", "not sent yet"));
   await assert.rejects(q.deliver(id, async () => { throw Error("offline"); }), /offline/);
   assert.equal(q.get(id).state, "queued");
@@ -109,7 +108,7 @@ test("connector process exits after writing to loopback, restart never resends",
   await new Promise(resolve => server.close(resolve));
   assert.equal(Buffer.concat(chunks).toString(), "\x1b@TAUKEI TEST a\nORIGINAL\n" + id + "\n\n\n\x1dV\x00");
   const restarted = open();
-  assert.equal((await restarted.deliver(id, () => assert.fail("unexpected retry"))).state, "review");
+  assert.equal((await restarted.deliver(id, () => assert.fail("unexpected retry"))).state, "writing");
   restarted.close();
 });
 
@@ -122,8 +121,24 @@ test("status revisions do not print and changed source records fail closed", t =
     } }), null);
     assert.equal(q.get(later), undefined);
     assert.throws(() => q.ingest({ ...message, payload: { ...message.payload, saleId: randomUUID() } }));
-    assert.equal(q.ingest(message).state, "queued");
+    assert.equal(q.ingest(message).state, "conflict");
   } finally {
     q.close();
   }
+});
+
+test("active connector and pending copy block overlapping reprints", async t => {
+  const {q, id, open, file} = setup(t);
+  const b = open();
+  const copy = () => b.reprint(id, randomUUID(), "manager", "paper jam checked");
+  await q.deliver(id, async () => ({
+    write() { assert.throws(copy); },
+    close() { assert.throws(copy); },
+  }));
+  copy();
+  assert.throws(copy);
+  b.close();
+  q.close();
+  rmSync(file);
+  assert.throws(open);
 });

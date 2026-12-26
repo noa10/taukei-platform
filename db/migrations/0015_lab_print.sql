@@ -1,0 +1,143 @@
+-- Disposable Table 5 profile only. Install before taking the first payment.
+BEGIN;
+ALTER TABLE table_lab.payments ADD COLUMN shift_id text NOT NULL REFERENCES shifts;
+CREATE FUNCTION table_lab.bind_shift() RETURNS trigger LANGUAGE plpgsql
+SET search_path=pg_catalog,public AS $$
+BEGIN
+  SELECT s.id INTO STRICT NEW.shift_id FROM shifts s JOIN installations i USING(outlet_id)
+    WHERE i.installation_id=NEW.site AND i.active AND s.staff_id=NEW.actor
+      AND s.closed_at IS NULL AND s.opened_at<=clock_timestamp() FOR SHARE OF s;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER bind_shift BEFORE INSERT ON table_lab.payments
+FOR EACH ROW EXECUTE FUNCTION table_lab.bind_shift();
+
+CREATE TABLE table_lab.print_jobs(
+  site text NOT NULL REFERENCES installations, id uuid PRIMARY KEY,
+  original uuid REFERENCES table_lab.print_jobs, document jsonb NOT NULL,
+  actor text REFERENCES staff, reason text, created timestamptz NOT NULL DEFAULT clock_timestamp(),
+  claimed_by text REFERENCES staff, claimed_at timestamptz, stopped_at timestamptz,
+  CHECK ((original IS NULL AND actor IS NULL AND reason IS NULL) OR
+         (original IS NOT NULL AND actor IS NOT NULL AND reason IS NOT NULL))
+);
+CREATE UNIQUE INDEX pending_copy ON table_lab.print_jobs(original)
+  WHERE original IS NOT NULL AND stopped_at IS NULL;
+CREATE FUNCTION table_lab.enqueue() RETURNS trigger LANGUAGE plpgsql
+SET search_path=pg_catalog,public AS $$
+DECLARE dest text;
+BEGIN
+  IF TG_TABLE_SCHEMA='table_lab' THEN
+    INSERT INTO table_lab.print_jobs(site,id,document) VALUES(NEW.site,NEW.receipt,
+      jsonb_build_object('channel','web','amountSen',NEW.amount,'ticket',NEW.ticket,'receipt',NEW.receipt));
+  ELSE
+    SELECT installation_id INTO STRICT dest FROM kitchen_tickets WHERE order_id=NEW.order_id;
+    INSERT INTO table_lab.print_jobs(site,id,document) VALUES(dest,NEW.id,
+      jsonb_build_object('channel','counter','amountSen',NEW.total_sen,'ticket',NEW.receipt_number,'receipt',NEW.id));
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER enqueue_table AFTER INSERT ON table_lab.allocations
+FOR EACH ROW EXECUTE FUNCTION table_lab.enqueue();
+CREATE TRIGGER enqueue_counter AFTER INSERT ON receipts
+FOR EACH ROW EXECUTE FUNCTION table_lab.enqueue();
+
+CREATE FUNCTION public.lab_print(inst text, hostname text, who text, ver integer, op text,
+  target uuid, request_id uuid, note text) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog,public AS $$
+DECLARE ctx jsonb; job table_lab.print_jobs%ROWTYPE;
+BEGIN
+  ctx:=taukei_auth_context(inst,hostname,who,ver,NULL,clock_timestamp());
+  IF coalesce(ctx->>'role','') NOT IN ('manager','owner') THEN RETURN NULL; END IF;
+  IF op='jobs' THEN
+    RETURN (SELECT coalesce(jsonb_agg(to_jsonb(j) ORDER BY created,id),'[]') FROM table_lab.print_jobs j WHERE site=inst);
+  ELSIF op='claim' THEN
+    -- Commit a review hold before returning bytes to a connector. Never requeue on timeout.
+    UPDATE table_lab.print_jobs SET claimed_by=who,claimed_at=clock_timestamp()
+      WHERE site=inst AND id=target AND claimed_at IS NULL RETURNING * INTO job;
+    IF NOT FOUND THEN RETURN NULL; END IF;
+  ELSIF op='stop' THEN
+    UPDATE table_lab.print_jobs SET stopped_at=clock_timestamp()
+      WHERE site=inst AND id=target AND claimed_by=who AND stopped_at IS NULL RETURNING * INTO job;
+    IF NOT FOUND THEN RETURN NULL; END IF;
+  ELSIF op='reprint' AND request_id IS NOT NULL AND length(btrim(note)) BETWEEN 8 AND 240 THEN
+    INSERT INTO table_lab.print_jobs(site,id,original,document,actor,reason)
+      SELECT inst,request_id,target,document,who,note FROM table_lab.print_jobs
+      WHERE site=inst AND id=target AND original IS NULL AND stopped_at IS NOT NULL
+      ON CONFLICT DO NOTHING;
+    SELECT * INTO job FROM table_lab.print_jobs WHERE site=inst AND id=request_id;
+    IF NOT FOUND OR (job.original,job.actor,job.reason) IS DISTINCT FROM (target,who,note) THEN RETURN NULL; END IF;
+  ELSE RETURN NULL;
+  END IF;
+  RETURN to_jsonb(job);
+END $$;
+REVOKE ALL ON FUNCTION public.lab_print FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.lab_print TO taukei_app;
+
+CREATE OR REPLACE FUNCTION api_drawer(inst text, hostname text, who text, ver integer, sess text,
+  at_time timestamptz, sid text, operation text, eid uuid, amount integer, evidence text, observed text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+DECLARE
+  ctx jsonb;
+  sh shifts%ROWTYPE;
+  prior drawer_events%ROWTYPE;
+  sales bigint;
+  web bigint; web_count bigint;
+  moved bigint;
+  expected bigint;
+  result jsonb;
+  revision text;
+BEGIN
+  ctx := taukei_auth_context(inst,hostname,who,ver,sess,at_time);
+  IF coalesce(ctx->>'role','') NOT IN ('manager','owner') THEN RETURN NULL; END IF;
+  SELECT * INTO sh FROM shifts WHERE id=sid AND outlet_id=ctx->>'outletId'
+    AND opened_at<=at_time AND staff_id<>who FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  IF EXISTS (SELECT FROM drawer_events WHERE shift_id=sid AND installation_id<>inst)
+    OR EXISTS (SELECT FROM cash_intents WHERE shift_id=sid AND installation_id<>inst)
+    THEN RETURN NULL; END IF;
+  IF operation='read' THEN
+    SELECT * INTO prior FROM drawer_events WHERE shift_id=sid AND kind='count';
+    IF FOUND THEN RETURN prior.snapshot; END IF;
+  ELSE
+    IF operation IS NULL OR operation NOT IN ('count','movement') OR eid IS NULL
+      OR amount IS NULL OR evidence IS NULL OR length(btrim(evidence)) NOT BETWEEN 8 AND 240
+      OR (operation='movement' AND amount=0) OR (operation='count' AND amount<0)
+      THEN RETURN NULL; END IF;
+    SELECT * INTO prior FROM drawer_events WHERE event_id=eid;
+    IF FOUND THEN
+      IF prior.snapshot->>'observed' IS DISTINCT FROM observed OR (prior.shift_id,prior.actor,prior.kind,prior.amount_sen,prior.note)
+        IS DISTINCT FROM (sid,who,operation,amount,evidence) THEN RETURN NULL; END IF;
+      RETURN prior.snapshot;
+    END IF;
+  END IF;
+  IF sh.closed_at IS NOT NULL THEN RETURN NULL; END IF;
+  SELECT coalesce(sum(p.total_sen),0) INTO sales FROM payments p JOIN orders o USING(sale_id)
+    WHERE o.shift_id=sid AND p.status='settled' AND p.method='cash';
+  SELECT coalesce(sum(lp.amount),0),count(*) INTO web,web_count FROM table_lab.payments lp WHERE site=inst AND shift_id=sid;
+  SELECT coalesce(sum(amount_sen),0) INTO moved FROM drawer_events WHERE shift_id=sid AND kind='movement';
+  SELECT (count(*)+web_count)::text || ':' || (SELECT count(*) FROM drawer_events WHERE shift_id=sid)
+    INTO revision FROM payments p JOIN orders o USING(sale_id)
+    WHERE o.shift_id=sid AND p.status='settled' AND p.method='cash';
+  IF operation<>'read' AND observed IS DISTINCT FROM revision THEN RETURN NULL; END IF;
+  IF operation='movement' THEN moved:=moved+amount; END IF;
+  expected:=sh.opening_float_sen+sales+web+moved;
+  IF expected<0 OR expected>2147483647 THEN RETURN NULL; END IF;
+  result:=jsonb_build_object('observed',revision,'shiftId',sid,'installationId',inst,'openingSen',sh.opening_float_sen,
+    'cashSalesSen',sales+web,'webSen',web,'counterSen',sales,'movementSen',moved,'expectedSen',expected,'state','open');
+  IF operation='read' THEN RETURN result; END IF;
+  result:=result||jsonb_build_object('eventId',eid,'manager',who,'recordedAt',clock_timestamp());
+  IF operation='count' THEN
+    IF EXISTS (SELECT FROM cash_intents i WHERE i.shift_id=sid
+      AND NOT EXISTS (SELECT FROM payments p WHERE p.checkout_id=i.checkout_id)
+      AND NOT EXISTS (SELECT FROM no_cash_releases n WHERE n.checkout_id=i.checkout_id))
+      OR EXISTS (SELECT FROM checkouts WHERE shift_id=sid AND status<>'paid') THEN RETURN NULL; END IF;
+    UPDATE shifts SET closed_at=clock_timestamp() WHERE id=sid;
+    result:=result||jsonb_build_object('countedSen',amount,'varianceSen',amount-expected,
+      'state',CASE WHEN amount=expected THEN 'balanced' ELSE 'hold' END);
+  END IF;
+  INSERT INTO drawer_events(event_id,installation_id,shift_id,actor,kind,amount_sen,note,snapshot)
+    VALUES(eid,inst,sid,who,operation,amount,evidence,result) ON CONFLICT DO NOTHING;
+  IF NOT FOUND THEN RAISE EXCEPTION 'IDEMPOTENCY_CONFLICT' USING ERRCODE='P0001'; END IF;
+  RETURN result;
+END $$;
+COMMIT;

@@ -126,6 +126,21 @@ export class CashController {
     return row.result;
   }
 
+  @Get("drawer/:id/report.csv")
+  @Header("Cache-Control", "no-store")
+  @Header("Content-Type", "text/csv; charset=utf-8")
+  @Header("Content-Disposition", "attachment; filename=drawer.csv")
+  async drawerReport(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
+    const snapshot = await this.drawer(req,id,"read") as Record<string,unknown>;
+    const fields = ["openingSen","webSen","counterSen","cashSalesSen","movementSen",
+      "expectedSen","countedSen","varianceSen"];
+    if (!["balanced","hold"].includes(String(snapshot.state)) ||
+        fields.some(key => !Number.isSafeInteger(snapshot[key])))
+      throw new ApiProblem("DRAWER_INCOMPLETE","Completed channel count required",409);
+    return [...fields,"state"].join(",") + "\r\n" +
+      [...fields.map(key => snapshot[key]),snapshot.state].join(",") + "\r\n";
+  }
+
   @Get("drawer/:id")
   @Header("Cache-Control", "no-store")
   readDrawer(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
