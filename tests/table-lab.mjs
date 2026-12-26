@@ -117,6 +117,7 @@ try {
   const connect=()=>loopback(printer.address().port)
   const delivered=await deliver(manager,SITE,first.id,connect)
   assert.equal(delivered.state,'paper-unverified')
+  assert.ok((await manager('stop',{target:first.id,requestId:randomUUID()})).stopped_at)
   assert.deepEqual(Buffer.concat(chunks),render(first,SITE))
   assert.match(Buffer.concat(chunks).toString(),/REPRINT/)
   await call('manager','claim',{target:first.id},409)

@@ -24,6 +24,27 @@ async function drawer(data,code=data?201:200,cashier=false,csv=false){
   assert.equal(res.statusCode,code,body.code)
   return body
 }
+if(process.env.RESOLVE==='yes'){
+  const closed=await drawer()
+  const decision={kind:'resolve',installationId:SITE,eventId:randomUUID(),observed:closed.observed,
+    amountSen:closed.varianceSen,reason:'Synthetic recount witnessed, accept recorded variance'}
+  await drawer(decision,403,true)
+  await drawer({...decision,amountSen:42},409)
+  if(SITE==='a')await drawer(decision,409)
+  else {
+    const results=await Promise.all([drawer(decision),drawer(decision)])
+    assert.deepEqual(results[0],results[1])
+    assert.equal(results[0].state,'resolved')
+    assert.equal(results[0].varianceSen,-1)
+    assert.equal(results[0].resolution.id,decision.eventId)
+    await drawer({...decision,eventId:randomUUID()},409)
+    await drawer({...decision,reason:'Changed reason'},409)
+    assert.deepEqual(await drawer(),results[0])
+    assert.match(await drawer(undefined,200,false,true),/29999,-1,resolved/)
+  }
+  console.log(SITE,'variance decision checks passed')
+  process.exit(0)
+}
 let observed=(await drawer()).observed
 const event=(kind,amountSen)=>({observed,kind,amountSen,eventId:randomUUID(),installationId:SITE,reason:'Synthetic count rehearsal'})
 await drawer(undefined,403,true)

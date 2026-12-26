@@ -1,5 +1,12 @@
 -- Disposable Table 5 profile only. Install before taking the first payment.
 BEGIN;
+DO $$
+BEGIN
+  IF EXISTS (SELECT FROM payments) OR EXISTS (SELECT FROM table_lab.payments)
+    OR EXISTS (SELECT FROM drawer_events) THEN
+    RAISE EXCEPTION 'Fresh drawer fixture required';
+  END IF;
+END $$;
 ALTER TABLE table_lab.payments ADD COLUMN shift_id text NOT NULL REFERENCES shifts;
 CREATE FUNCTION table_lab.bind_shift() RETURNS trigger LANGUAGE plpgsql
 SET search_path=pg_catalog,public AS $$
@@ -114,12 +121,17 @@ FOR EACH ROW EXECUTE FUNCTION table_lab.post_payment();
 
 -- The strict profile has one installation per database. Serialize against
 -- closing counts, including attempts to open a replacement shift.
+CREATE TABLE table_lab.resolutions(
+  count_id uuid PRIMARY KEY REFERENCES drawer_events, id uuid UNIQUE NOT NULL,
+  manager text NOT NULL REFERENCES staff, reason text NOT NULL,
+  resolved_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
 CREATE FUNCTION table_lab.guard_hold() RETURNS trigger LANGUAGE plpgsql
 SET search_path=pg_catalog,public AS $$
 BEGIN
   PERFORM pg_advisory_xact_lock(51001,1);
   IF TG_TABLE_NAME<>'drawer_events' AND EXISTS
-    (SELECT FROM drawer_events WHERE kind='count' AND snapshot->>'state'='hold')
+    (SELECT FROM drawer_events WHERE kind='count' AND snapshot->>'state'='hold' AND NOT EXISTS (SELECT FROM table_lab.resolutions WHERE count_id=event_id))
     THEN RAISE EXCEPTION 'DRAWER_HOLD'; END IF;
   RETURN NEW;
 END $$;
@@ -141,6 +153,7 @@ DECLARE
   ctx jsonb;
   sh shifts%ROWTYPE;
   prior drawer_events%ROWTYPE;
+  decision table_lab.resolutions%ROWTYPE;
   sales bigint;
   web bigint;
   moved bigint;
@@ -156,9 +169,25 @@ BEGIN
   IF EXISTS (SELECT FROM drawer_events WHERE shift_id=sid AND installation_id<>inst)
     OR EXISTS (SELECT FROM cash_intents WHERE shift_id=sid AND installation_id<>inst)
     THEN RETURN NULL; END IF;
-  IF operation='read' THEN
+  IF operation IN ('read','resolve') THEN
     SELECT * INTO prior FROM drawer_events WHERE shift_id=sid AND kind='count';
-    IF FOUND THEN RETURN prior.snapshot; END IF;
+    IF operation='resolve' THEN
+      IF NOT FOUND OR sh.closed_at IS NULL OR prior.snapshot->>'state' IS DISTINCT FROM 'hold'
+        OR observed IS DISTINCT FROM prior.snapshot->>'observed'
+        OR amount IS DISTINCT FROM (prior.snapshot->>'varianceSen')::integer
+        OR eid IS NULL OR evidence IS NULL OR length(btrim(evidence)) NOT BETWEEN 8 AND 240
+        OR EXISTS(SELECT FROM drawer_events WHERE event_id=eid) THEN RETURN NULL; END IF;
+      PERFORM pg_advisory_xact_lock(51001,1);
+      INSERT INTO table_lab.resolutions(count_id,id,manager,reason)
+        VALUES(prior.event_id,eid,who,evidence) ON CONFLICT DO NOTHING;
+    END IF;
+    IF prior.event_id IS NOT NULL THEN
+      SELECT * INTO decision FROM table_lab.resolutions WHERE count_id=prior.event_id;
+      IF operation='resolve' AND (decision.id,decision.manager,decision.reason)
+        IS DISTINCT FROM (eid,who,evidence) THEN RETURN NULL; END IF;
+      IF FOUND THEN RETURN prior.snapshot || jsonb_build_object('state','resolved','resolution',to_jsonb(decision)); END IF;
+      RETURN prior.snapshot;
+    END IF;
   ELSE
     IF operation IS NULL OR operation NOT IN ('count','movement') OR eid IS NULL
       OR amount IS NULL OR evidence IS NULL OR length(btrim(evidence)) NOT BETWEEN 8 AND 240

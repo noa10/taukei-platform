@@ -130,6 +130,7 @@ JS
   test "$(sql -c "SELECT count(*),sum(amount) FROM table_lab.payments")" = "1|8500"
   node tests/drawer.mjs
   sql <tests/shift-check.sql
+  RESOLVE=yes node tests/drawer.mjs
   if [ "$SITE" = a ]; then
     test "$baseline" = "$(control)"
     control_dc down -v
@@ -143,7 +144,7 @@ JS
   dc exec -T db pg_dump -U postgres -Fc taukei | dc exec -T db pg_restore -U postgres --exit-on-error -d recovery
   sql -d recovery -c 'REVOKE TEMP ON DATABASE recovery FROM PUBLIC'
   test "$(sql -d recovery -c "select has_database_privilege('taukei_app',current_database(),'TEMP,CREATE')")" = f
-  for table in table_lab.ledger table_lab.print_jobs table_lab.service table_lab.payments table_lab.allocations staff shifts intent_authority cash_intents drawer_events orders order_items payments receipts checkout_requests outbox_events order_number_seq receipt_number_seq; do
+  for table in table_lab.resolutions table_lab.ledger table_lab.print_jobs table_lab.service table_lab.payments table_lab.allocations staff shifts intent_authority cash_intents drawer_events orders order_items payments receipts checkout_requests outbox_events order_number_seq receipt_number_seq; do
     q="select to_jsonb(t) from (select * from $table) t order by 1"
     case "$table" in *_seq) q="select last_value,is_called from $table";; esac
     original=$(sql -c "$q")

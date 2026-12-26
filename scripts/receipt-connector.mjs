@@ -13,7 +13,7 @@ export function render(job,site) {
   assert.match(receipt,/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/)
   const ref=receipt.slice(-12)
   return Buffer.from([
-    'TAUKEI TEST',job.original?'REPRINT':'ORIGINAL','NOT A SALE',channel.toUpperCase(),
+    'TAUKEI TEST T52',job.original?'REPRINT':'ORIGINAL','NOT A SALE',channel.toUpperCase(),
     'RM '+(amountSen/100).toFixed(2),'REF '+ref,'NO PAYMENT DUE','END '+ref,
   ].join('\n')+'\n'.repeat(10),'ascii')
 }
@@ -50,6 +50,8 @@ export function testPrinter(ip) {
 async function transport(host,port) {
   const socket=createConnection({host,port})
   const closed=new Promise(resolve=>socket.once('close',resolve))
+  const deadline=setTimeout(()=>socket.destroy(Error('Printer deadline')),8000)
+  socket.once('close',()=>clearTimeout(deadline))
   socket.setTimeout(4000,()=>socket.destroy(Error('Print timeout')))
   try {
     await once(socket,'connect')
@@ -73,8 +75,8 @@ export async function managerSession(site,port,dir) {
   const tls={ca:readFileSync(dir+'/ca.crt'),cert:readFileSync(dir+'/till.crt'),
     key:readFileSync(dir+'/till.key'),minVersion:'TLSv1.3',agent:false}
   const token=readFileSync(dir+'/manager.token','utf8').trim()
-  return async(action,{target,requestId})=>{
-    assert.ok(['claim','stop'].includes(action))
+  return async function call(action,{target,requestId}={}){
+    assert.ok(['claim','stop','jobs'].includes(action))
     const req=request('https://127.0.0.1:'+port+'/api/v1/table-lab/staff',{
       ...tls,method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'}})
     req.setTimeout(6000,()=>req.destroy(Error('Session timeout')))
@@ -83,8 +85,15 @@ export async function managerSession(site,port,dir) {
     const [res]=await response
     let body=''
     for await(const part of res)body+=part
+    if(action==='stop' && res.statusCode===409){
+      // Acknowledgement may have committed before the response was lost.
+      // Read only. A job can never be reclaimed within this database.
+      const prior=(await call('jobs')).find(j=>j.site===site&&j.id===target)
+      if(prior?.stopped_at)return prior
+    }
     assert.equal(res.statusCode,201)
     const job=JSON.parse(body)
+    if(action==='jobs')return job
     assert.equal(job.site,site)
     assert.equal(job.id,target)
     return job

@@ -34,3 +34,35 @@ for(const failure of ['claim','connect','write','close','stop','none']){
     assert.deepEqual(events,all.slice(0,failure==='none'?5:failure==='write'?4:all.indexOf(failure)+1))
   })
 }
+
+import {journal} from '../scripts/receipt-journal.mjs'
+import {mkdtempSync,rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+for(const failure of ['write','stop']){
+  test('reopen journal after '+failure+' without another write',async t=>{
+    const dir=mkdtempSync(tmpdir()+'/slip-')
+    t.after(()=>rmSync(dir,{recursive:true}))
+    let db=journal(dir+'/test.db')
+    let writes=0
+    const send=()=>db.send(async op=>{
+      if(op==='stop')throw Error('lost acknowledgement')
+      return job
+    },'a',id,'fixture',async()=>({
+      write(){writes++;if(failure==='write')throw Error('partial')},close(){}
+    }))
+    await assert.rejects(send(),/partial|lost acknowledgement/)
+    db.close()
+    db=journal(dir+'/test.db')
+    await assert.rejects(send(),/UNIQUE/)
+    await assert.rejects(db.send(()=>assert.fail('second claim'),'a',randomUUID(),'fixture',()=>{}),/UNIQUE/)
+    const resume=()=>db.stop(async(op,data)=>{
+      assert.equal(op,'stop')
+      assert.equal(data.requestId,job.attempt)
+    },'a',id)
+    if(failure==='write')await assert.rejects(resume(),/Review required/)
+    else await resume()
+    assert.equal(db.read('a',id).state,failure==='write'?'writing':'paper-unverified')
+    assert.equal(writes,1)
+    db.close()
+  })
+}
