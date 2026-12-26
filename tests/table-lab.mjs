@@ -15,6 +15,12 @@ async function call(role,action,data={},status=201){
   const response=new Promise((resolve,reject)=>req.on('response',resolve).on('error',reject))
   req.end(JSON.stringify({...data,action}))
   const res=await response
+  if(status==='lose-stop'){
+    assert.equal(action,'stop')
+    assert.equal(res.statusCode,201)
+    res.destroy()
+    throw Error('Dropped stop response body')
+  }
   let text=''
   for await(const chunk of res)text+=chunk
   const body=JSON.parse(text)
@@ -70,7 +76,13 @@ assert.equal(jobs.length,4)
 assert.equal(jobs.reduce((sum,j)=>sum+j.document.amountSen,0),10000)
 assert.equal(jobs.filter(j=>j.document.channel==='counter').length,1)
 for(const line of a.allocations)assert.ok(jobs.some(j=>j.id===line.receipt&&j.document.amountSen===line.amount))
-const target=jobs[0].id
+const counter=jobs.find(j=>j.document.channel==='counter')
+if(SITE==='a' && process.env.SHIFT_BRIDGE){
+  assert.equal(read(process.env.SHIFT_BRIDGE+'/receipt','utf8').trim(),counter.id)
+  console.log('Flutter receipt matched counter job')
+}
+const source=jobs.find(j=>j.id!==counter.id)
+const target=source.id
 const copy={target,requestId:randomUUID(),reason:'Synthetic paper jam'}
 await call('cashier','jobs',{},403)
 await call('kitchen','claim',{target},403)
@@ -91,7 +103,7 @@ const first=await call('manager','reprint',copy)
 await call('manager','reprint',{...copy,requestId:randomUUID()},409)
 assert.equal(first.actor,'staff-manager-a')
 assert.equal(first.original,target)
-assert.deepEqual(first.document,jobs[0].document)
+assert.deepEqual(first.document,source.document)
 assert.deepEqual(await call('manager','reprint',copy),first)
 await call('manager','reprint',{...copy,reason:'Another reason'},409)
 assert.equal((await call('manager','jobs')).length,5)
@@ -118,14 +130,42 @@ printer.listen(0,'127.0.0.1')
 await once(printer,'listening')
 try {
   const connect=()=>loopback(printer.address().port)
-  const delivered=await deliver(manager,SITE,first.id,connect)
-  assert.equal(delivered.state,'paper-unverified')
-  await assert.rejects(manager('stop',{target:first.id,requestId:randomUUID()}))
+  const {journal}=await import('../scripts/receipt-journal.mjs')
+  const path=KEY_DIR+'/dispatch.sqlite'
+  let store=journal(path,{create:true})
+  let connections=0
+  const send=()=>store.send((op,data)=>op==='stop'
+    ?call('manager',op,data,'lose-stop'):manager(op,data),SITE,counter.id,'fixture',()=>{
+      connections++
+      return connect()
+    })
+  try {
+    await assert.rejects(send(),/Dropped stop response body/)
+    store.close()
+    store=journal(path)
+    assert.equal(store.read(SITE,counter.id).state,'closed')
+    const lookup=async()=>(await call('manager','jobs')).find(j=>j.id===counter.id)
+    const committed=await lookup()
+    assert.ok(committed.stopped_at)
+    await assert.rejects(send(),/UNIQUE/)
+    await store.stop(manager,SITE,counter.id)
+    assert.equal(store.read(SITE,counter.id).state,'paper-unverified')
+    assert.deepEqual(await lookup(),committed)
+    assert.equal(connections,1)
+    console.log(SITE,'lost stop body recovered after reopen with one connection')
+  } finally {store.close()}
+  await assert.rejects(manager('stop',{target:counter.id,requestId:randomUUID()}))
   await complete
-  assert.deepEqual(Buffer.concat(chunks),render(first,SITE))
-  assert.match(Buffer.concat(chunks).toString(),/REPRINT/)
+  assert.deepEqual(Buffer.concat(chunks),render(counter,SITE))
+  assert.match(Buffer.concat(chunks).toString(),/ORIGINAL/)
+  const copyBytes=[]
+  await deliver(manager,SITE,first.id,async()=>({write(bytes){copyBytes.push(bytes)},close(){}}))
+  assert.equal(copyBytes.length,1)
+  assert.deepEqual(copyBytes[0],render(first,SITE))
+  assert.match(copyBytes[0].toString(),/REPRINT/)
   await call('manager','claim',{target:first.id},409)
-  const uncertain=jobs[1].id
+  await call('manager','claim',{target:counter.id},409)
+  const uncertain=jobs.find(j=>j.id!==target && j.id!==counter.id).id
   await assert.rejects(deliver(manager,SITE,uncertain,async()=>({
     async write(bytes){
       const p=await connect()

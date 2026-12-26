@@ -29,8 +29,10 @@ void main() {
     await till.collect();
     expect(till.view, TillView.paid);
     expect(till.receipt, isNotNull);
+    final receipt = till.receipt!.receiptId;
     expect(till.changeGiven, isFalse);
     await till.acknowledgeChange();
     expect(till.changeGiven, isTrue);
+    await File('${dir.path}/receipt').writeAsString(receipt, flush: true);
   });
 }
