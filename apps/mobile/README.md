@@ -99,3 +99,19 @@ These checks cover virtual devices and synthetic loopback data. Signed
 physical Android and iPhone builds, hardware-backed credential storage,
 production TLS/network conditions, real staff accounts and a manager
 reconciliation UI remain separate acceptance work.
+
+### Interrupted response classification
+
+The response-loss drill above allows the app to record a network failure
+before shutdown. A process killed while the POST is still awaiting a result
+leaves a protective conflict marker instead. To exercise that boundary, run
+`flutter test test/register_test.dart --plain-name "interrupted POST"` from
+`apps/mobile`. The test restores a serialized journal twice with the original
+checkout ID and idempotency key. Even a successful receipt lookup on each
+restart must leave the sale held.
+
+Keep the till and its journal intact. Do not collect again, give change,
+clear app data or start a replacement sale. Ask the manager to compare the
+original checkout, receipt and payment against the observed cash handover.
+Record discrepancies for investigation. A drawer variance resolution does
+not clear this checkout. There is no supported manual unlock in this drill.

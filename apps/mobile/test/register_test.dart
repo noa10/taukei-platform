@@ -1168,6 +1168,49 @@ void main() {
       },
     );
 
+    test(
+      'interrupted POST stays held across two successful receipt reads',
+      () async {
+        final journal = FakeJournal();
+        final pending = Completer<SaleResponseDto>();
+        final api = FakeApi(Installation.a)..postResults.add(pending.future);
+        final till = await _readyRegister(journal: journal, api: api);
+        final sending = till.collect();
+        await Future<void>.delayed(Duration.zero);
+        expect(api.posts, hasLength(1));
+        expect(journal.record!.marker, CheckoutMarker.conflict);
+
+        // Freeze the bytes seen by the next process before any response is classified.
+        final disk = journal.record!.encode();
+        till.dispose();
+        pending.completeError(Failure.uncertain);
+        await sending;
+
+        var saved = disk;
+        for (var restart = 0; restart < 2; restart++) {
+          final reopened = FakeJournal(RecordSlot.decode(saved));
+          final reader = FakeApi(Installation.a)
+            ..lookupResults.add(sampleReceipt());
+          final next = Register(reader, reopened);
+          await next.open();
+          await next.signIn('fresh-token');
+          await next.resend();
+          await next.acknowledgeChange();
+          expect(reader.lookups.single.checkoutId, api.posts.single.checkoutId);
+          expect(reader.lookups.single.key, api.posts.single.key);
+          expect(reader.posts, isEmpty);
+          expect(next.view, TillView.checking);
+          expect(next.note, contains('Ask a manager'));
+          expect(next.canResend, isFalse);
+          expect(next.changeGiven, isFalse);
+          expect(next.receipt, isNull);
+          expect(reopened.record!.encode(), disk);
+          saved = reopened.record!.encode();
+          next.dispose();
+        }
+      },
+    );
+
     test('a restored conflict stays held even after a valid lookup', () async {
       final journal = FakeJournal();
       final api = FakeApi(Installation.a);
