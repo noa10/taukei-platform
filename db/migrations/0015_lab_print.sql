@@ -120,7 +120,9 @@ INSERT INTO table_lab.ledger(site,shift_id,channel,payment_id,amount_sen,posted_
     JOIN shifts s ON s.id=o.shift_id AND s.staff_id=o.staff_id
     JOIN installations i ON i.installation_id=k.installation_id AND i.active
       AND i.outlet_id=s.outlet_id
-    WHERE p.total_sen=r.total_sen AND o.total_sen=p.total_sen AND p.checkout_id=o.checkout_id;
+    WHERE p.total_sen=r.total_sen AND o.total_sen=p.total_sen AND p.checkout_id=o.checkout_id
+      AND (SELECT count(*)=1 AND bool_and(a.order_id=o.id AND a.amount_sen=p.total_sen)
+           FROM payment_allocations a WHERE a.payment_id=p.id);
 DO $$
 BEGIN
   IF (SELECT count(*) FROM table_lab.ledger WHERE channel='counter')<>(SELECT count(*) FROM payments)

@@ -53,6 +53,7 @@ SELECT to_jsonb(t)-'shift_id' FROM table_lab.payments t ORDER BY 1;
 SELECT to_jsonb(t) FROM receipts t ORDER BY 1;
 SELECT to_jsonb(t) FROM orders t ORDER BY 1;
 SELECT to_jsonb(t) FROM payments t ORDER BY 1;
+SELECT to_jsonb(t) FROM payment_allocations t ORDER BY 1;
 SELECT last_value,is_called FROM receipt_number_seq;
 SELECT last_value,is_called FROM order_number_seq;
 SQL
@@ -61,6 +62,11 @@ SQL
   migration=/fixtures/migrations/0015_lab_print.sql
   if history_sql -f "$migration" 2>"$scratch/refused"; then exit 1; fi
   grep -q 'Fresh drawer fixture required' "$scratch/refused"
+  history_sql -c 'UPDATE payment_allocations SET amount_sen=1499'
+  if history_sql -c "SET taukei.lab_import='synthetic'" -f "$migration" 2>"$scratch/refused"; then exit 1; fi
+  grep -q 'Incomplete counter history' "$scratch/refused"
+  test "$(history_sql -c "SELECT to_regclass('table_lab.print_jobs') IS NULL")" = t
+  history_sql -c 'UPDATE payment_allocations SET amount_sen=1500'
   history_sql -c 'UPDATE table_lab.allocations SET amount=999 WHERE ticket=3'
   if history_sql -v VERBOSITY=verbose -c "SET taukei.lab_import='synthetic'" -f "$migration" 2>"$scratch/refused"; then exit 1; fi
   grep -q '23502:' "$scratch/refused"

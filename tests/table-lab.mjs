@@ -26,8 +26,8 @@ async function call(role,action,data={},status=201){
     assert.equal(res.statusCode,201)
     res.destroy()
     await new Promise((resolve,reject)=>process.send('stop-201',e=>e?reject(e):resolve()))
-    process.kill(process.pid,'SIGKILL')
-    throw Error('Unexpected survival')
+    // Stay alive until the parent terminates us, even with no other handles.
+    await new Promise(()=>setInterval(()=>{},60000))
   }
   let text=''
   for await(const chunk of res)text+=chunk
@@ -161,14 +161,24 @@ try {
   printer.on('connection',()=>connections++)
   const child=fork(fileURLToPath(import.meta.url),
     ['--crash-after-stop',counter.id,String(printer.address().port)],{execArgv:[]})
-  let observed
-  child.once('message',value=>{observed=value})
-  const deadline=setTimeout(()=>child.kill('SIGTERM'),30000)
+  let observed, forced=false, expired=false
+  child.once('message',value=>{
+    observed=value
+    if(value==='stop-201' && !expired && child.exitCode===null && child.signalCode===null){
+      forced=child.kill('SIGKILL')
+    }
+  })
+  const deadline=setTimeout(()=>{
+    expired=true
+    child.kill('SIGKILL')
+  },30000)
   try {
     const [code,signal]=await once(child,'exit')
+    assert.equal(expired,false,'Child watchdog fired')
     assert.equal(observed,'stop-201')
-    if(process.platform==='win32')assert.notEqual(code,0)
-    else assert.equal(signal,'SIGKILL')
+    assert.equal(forced,true,'Parent did not terminate the live child')
+    assert.equal(signal,'SIGKILL')
+    assert.equal(code,null)
   } finally {clearTimeout(deadline)}
   const store=journal(path)
   try {
