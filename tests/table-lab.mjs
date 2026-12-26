@@ -15,19 +15,35 @@ async function call(role,action,data={},status=201){
   const response=new Promise((resolve,reject)=>req.on('response',resolve).on('error',reject))
   req.end(JSON.stringify({...data,action}))
   const res=await response
+  if(status===null){
+    assert.equal(action,'settle')
+    res.destroy()
+    return res.statusCode
+  }
   if(status==='lose-stop'){
+    assert.equal(process.argv[2],'--crash-after-stop')
     assert.equal(action,'stop')
     assert.equal(res.statusCode,201)
     res.destroy()
-    throw Error('Dropped stop response body')
+    await new Promise((resolve,reject)=>process.send('stop-201',e=>e?reject(e):resolve()))
+    process.kill(process.pid,'SIGKILL')
+    throw Error('Unexpected survival')
   }
   let text=''
   for await(const chunk of res)text+=chunk
   const body=JSON.parse(text)
   if(status==='race')return {status:res.statusCode,body}
-  if(status===null)return res.statusCode
   assert.equal(res.statusCode,status,role+' '+action+' '+res.statusCode+' '+body.code)
   return body
+}
+// Kill only the disposable connector child, after the actual stop committed.
+if(process.argv[2]==='--crash-after-stop'){
+  const {journal}=await import('../scripts/receipt-journal.mjs')
+  const {loopback}=await import('../scripts/receipt-connector.mjs')
+  const store=journal(KEY_DIR+'/dispatch.sqlite',{create:true})
+  await store.send((op,data)=>call('manager',op,data,op==='stop'?'lose-stop':201),
+    SITE,process.argv[3],'fixture',()=>loopback(Number(process.argv[4])))
+  throw Error('Expected connector crash')
 }
 await call('cashier','view',{},403)
 const menu=await call('manager','view')
@@ -132,30 +148,36 @@ try {
   const connect=()=>loopback(printer.address().port)
   const {journal}=await import('../scripts/receipt-journal.mjs')
   const path=KEY_DIR+'/dispatch.sqlite'
-  let store=journal(path,{create:true})
+  const {fork}=await import('node:child_process')
+  const {fileURLToPath}=await import('node:url')
   let connections=0
-  const send=()=>store.send((op,data)=>op==='stop'
-    ?call('manager',op,data,'lose-stop'):manager(op,data),SITE,counter.id,'fixture',()=>{
-      connections++
-      return connect()
-    })
+  printer.on('connection',()=>connections++)
+  const child=fork(fileURLToPath(import.meta.url),
+    ['--crash-after-stop',counter.id,String(printer.address().port)],{execArgv:[]})
+  let observed
+  child.once('message',value=>{observed=value})
+  const deadline=setTimeout(()=>child.kill('SIGTERM'),30000)
   try {
-    await assert.rejects(send(),/Dropped stop response body/)
-    store.close()
-    store=journal(path)
+    const [code,signal]=await once(child,'exit')
+    assert.equal(observed,'stop-201')
+    if(process.platform==='win32')assert.notEqual(code,0)
+    else assert.equal(signal,'SIGKILL')
+  } finally {clearTimeout(deadline)}
+  const store=journal(path)
+  try {
     assert.equal(store.read(SITE,counter.id).state,'closed')
     const lookup=async()=>(await call('manager','jobs')).find(j=>j.id===counter.id)
     const committed=await lookup()
     assert.ok(committed.stopped_at)
-    await assert.rejects(send(),/UNIQUE/)
+    await assert.rejects(store.send(()=>assert.fail(),SITE,counter.id,'fixture',()=>assert.fail()),/UNIQUE/)
     await store.stop(manager,SITE,counter.id)
     assert.equal(store.read(SITE,counter.id).state,'paper-unverified')
     assert.deepEqual(await lookup(),committed)
+    await complete
     assert.equal(connections,1)
     console.log(SITE,'lost stop body recovered after reopen with one connection')
   } finally {store.close()}
   await assert.rejects(manager('stop',{target:counter.id,requestId:randomUUID()}))
-  await complete
   assert.deepEqual(Buffer.concat(chunks),render(counter,SITE))
   assert.match(Buffer.concat(chunks).toString(),/ORIGINAL/)
   const copyBytes=[]

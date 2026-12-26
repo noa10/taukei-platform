@@ -43,6 +43,42 @@ done
 
   sql <tests/membership.sql
   sql -f /fixtures/migrations/0012_table_lab.sql
+  sql -c 'CREATE DATABASE lab_history TEMPLATE taukei'
+  history_sql(){ dc exec -T db psql -XqAt -U postgres -d lab_history -v ON_ERROR_STOP=1 "$@"; }
+  history_sql <tests/lab-history.sql
+  history_snapshot(){
+    history_sql <<'SQL'
+SELECT to_jsonb(t) FROM table_lab.allocations t ORDER BY 1;
+SELECT to_jsonb(t)-'shift_id' FROM table_lab.payments t ORDER BY 1;
+SELECT to_jsonb(t) FROM receipts t ORDER BY 1;
+SELECT to_jsonb(t) FROM orders t ORDER BY 1;
+SELECT to_jsonb(t) FROM payments t ORDER BY 1;
+SELECT last_value,is_called FROM receipt_number_seq;
+SELECT last_value,is_called FROM order_number_seq;
+SQL
+  }
+  original_history=$(history_snapshot)
+  migration=/fixtures/migrations/0015_lab_print.sql
+  if history_sql -f "$migration" 2>"$scratch/refused"; then exit 1; fi
+  grep -q 'Fresh drawer fixture required' "$scratch/refused"
+  history_sql -c 'UPDATE table_lab.allocations SET amount=999 WHERE ticket=3'
+  if history_sql -v VERBOSITY=verbose -c "SET taukei.lab_import='synthetic'" -f "$migration" 2>"$scratch/refused"; then exit 1; fi
+  grep -q '23502:' "$scratch/refused"
+  test "$(history_sql -c "SELECT to_regclass('table_lab.print_jobs') IS NULL")" = t
+  history_sql -c 'UPDATE table_lab.allocations SET amount=1000 WHERE ticket=3'
+  history_sql -c "INSERT INTO shifts(id,staff_id,opened_at,closed_at,opening_float_sen,outlet_id)
+    VALUES('ambiguous','staff-cashier-a',now()-interval '1 day',now(),0,'outlet-synthetic')"
+  if history_sql -v VERBOSITY=verbose -c "SET taukei.lab_import='synthetic'" -f "$migration" 2>"$scratch/refused"; then exit 1; fi
+  grep -q '21000:' "$scratch/refused"
+  history_sql -c "DELETE FROM shifts WHERE id='ambiguous'"
+  test "$original_history" = "$(history_snapshot)"
+  history_sql -c "SET taukei.lab_import='synthetic'" -f "$migration"
+  if history_sql -v VERBOSITY=verbose -c "SET taukei.lab_import='synthetic'" -f "$migration" 2>"$scratch/refused"; then exit 1; fi
+  grep -q '42701:' "$scratch/refused"
+  test "$original_history" = "$(history_snapshot)"
+  test "$(history_sql -c 'SELECT count(*),sum(amount_sen),(SELECT count(*) FROM table_lab.print_jobs) FROM table_lab.ledger')" = '2|10000|0'
+  sql -c 'DROP DATABASE lab_history'
+  echo "$SITE historical import rollback and reapply passed, no print jobs"
   sql -f /fixtures/migrations/0015_lab_print.sql
   if [ "$SITE" = a ]; then
     control_dc(){ (export SITE=b API_PORT=3102; project="$image-control"; dc "$@"); }
