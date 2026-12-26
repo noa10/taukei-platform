@@ -21,6 +21,7 @@ const empty: Record<Stage, string> = {
 class AccessEnded extends Error {}
 type Session = { installationId: string; outletId: string; staffId: string; csrfToken: string }
 let session: Session | undefined
+let watchdog: number | undefined
 let stream: EventSource | undefined
 let generation = 0
 let retry: number | undefined
@@ -43,6 +44,7 @@ function status(text: string, live = false) {
 
 function disconnect() {
   generation++
+  clearTimeout(watchdog)
   clearTimeout(retry)
   stream?.close()
   stream = undefined
@@ -157,6 +159,20 @@ async function connect() {
     }
     const source = new EventSource(root + "/kitchen/stream")
     stream = source
+    const arm = () => {
+      clearTimeout(watchdog)
+      watchdog = window.setTimeout(() => lost(new Error("Kitchen timeout"), current), 6000)
+    }
+    arm()
+    source.addEventListener("heartbeat", event => {
+      if (generation !== current) return
+      try {
+        verify(JSON.parse(event.data))
+        if (ready) arm()
+      } catch (error) {
+        lost(error, current)
+      }
+    })
     source.onerror = () => lost(new Error("Disconnected"), current)
     source.addEventListener("access-ended", () => lost(new AccessEnded(), current))
     source.addEventListener("order.updated", event => {
@@ -179,6 +195,7 @@ async function connect() {
         verify(snapshot)
         board.merge(snapshot.tickets)
         ready = true
+        arm()
         failures = 0
         render(board, current)
         workspace.hidden = false

@@ -18,6 +18,8 @@ async function call(path,code){
     headers:{Authorization:'Bearer '+token(JWT_KEY,SITE,undefined,Number(version)),
       'Content-Type':'application/json','Idempotency-Key':key}})
   return new Promise((resolve,reject)=>{
+    const deadline=setTimeout(()=>req.destroy(new Error('ALERT rotation request timeout')),5000)
+    req.once('close',()=>clearTimeout(deadline))
     req.on('error',reject)
     req.on('response',async res=>{
       try {

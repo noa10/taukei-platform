@@ -164,6 +164,7 @@ export class KitchenController {
           const tickets = await this.tickets(current);
           if (closed) return;
           deadline.refresh();
+          send("heartbeat", { installationId: current.installationId, outletId: current.outletId });
           for (const ticket of tickets) {
             if (ticket.revision <= (seen.get(ticket.orderId) ?? 0)) continue;
             seen.set(ticket.orderId, ticket.revision);

@@ -46,6 +46,10 @@ async function subscribe(site, headers = cook(site)) {
         if (frame.startsWith(":")) continue
         const data = JSON.parse(/^data: (.*)$/m.exec(frame)[1])
         const event = /^event: (.*)$/m.exec(frame)[1]
+        if (event === "heartbeat") {
+          assert.deepEqual(data, { installationId: site.site, outletId: "outlet-synthetic" })
+          continue
+        }
         if (event === "order.updated") assert.equal(/^id: (.*)$/m.exec(frame)[1], data.eventId)
         return { event, data }
       }

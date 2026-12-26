@@ -8,6 +8,7 @@ umask 077
 unset PGSERVICE PGHOSTADDR PGOPTIONS PGPORT
 export PGPORT=5432
 [[ ${DRILL_PORT:-13757} = 13757 || ${DRILL_PORT:-13757} = 13758 ]]
+[[ ${DRILL_LIMIT_MS:-30000} =~ ^[1-9][0-9]{0,8}$ ]] || exit 2
 export API_HOST=127.0.0.1
 echo "Caller-supplied prior worker: $PRIOR_WORKER"
 openssl dgst -sha256 "$PRIOR_WORKER"
@@ -82,6 +83,8 @@ sql -c 'ALTER TABLE drawer_events ENABLE TRIGGER capture_count'
 active=${ACTIVE_SHIFT:-no}
 if [ "$active" = yes ]; then
   node tests/rotation.mjs other 6 201 save "$scratch/first"
+  kitchen(){ node tests/kitchen-return.mjs "$scratch/tickets" "$1" "$(sql -c "select session_version from staff where id='staff-kitchen-a'")" "$2"; }
+  sql <tests/pending-return.sql
 else
   node tests/rotation.mjs other 6 201
   sql <tests/prepared-hold.sql
@@ -98,6 +101,7 @@ sql -c 'ALTER ROLE taukei_app NOLOGIN'
 prior=$APP_PASSWORD
 # The source stays fenced. Each hop restores from the most recent database.
 for hop in cut back;do
+ started=$(node -p 'process.hrtime.bigint().toString()')
  test "$(sql -c "select rolcanlogin from pg_roles where rolname='taukei_app'")" = f
  test "$(sql -c "select count(*) from pg_stat_activity where usename='taukei_app'")" = 0
  pg_dump -Fc taukei >"$scratch/dump"
@@ -113,7 +117,7 @@ for hop in cut back;do
  target -c 'ALTER ROLE taukei_app NOLOGIN; REVOKE TEMP ON DATABASE taukei FROM PUBLIC'
  PGHOST="$dest" pg_restore --exit-on-error -d taukei "$scratch/dump"
   test "$(target -c "select has_database_privilege('taukei_app',current_database(),'TEMP,CREATE')")" = f
-  for table in installations outlet_memberships checkouts payment_allocations no_cash_releases retired_idempotency_keys table_lab.count_basis table_lab.retired_proposals table_lab.proposals table_lab.resolutions table_lab.ledger table_lab.print_jobs table_lab.service table_lab.payments table_lab.allocations staff shifts intent_authority cash_intents drawer_events orders order_items payments receipts checkout_requests outbox_events order_number_seq receipt_number_seq; do
+  for table in kitchen_tickets installations outlet_memberships checkouts payment_allocations no_cash_releases retired_idempotency_keys table_lab.count_basis table_lab.retired_proposals table_lab.proposals table_lab.resolutions table_lab.ledger table_lab.print_jobs table_lab.service table_lab.payments table_lab.allocations staff shifts intent_authority cash_intents drawer_events orders order_items payments receipts checkout_requests outbox_events order_number_seq receipt_number_seq; do
     q="select to_jsonb(t) from (select * from $table) t order by 1"
     case "$table" in *_seq) q="select last_value,is_called from $table";; esac
     original=$(sql -c "$q")
@@ -146,7 +150,16 @@ fi
    test "$(sql -c 'select count(*) from receipts')" = 2
    test "$(sql -c 'select count(*) from payments')" = 2
    test "$(sql -c 'select count(*) from shifts where closed_at is null')" = 1
+   test "$(sql -c 'select count(*) from cash_intents where fingerprint=repeat(chr(97),64)')" = 1
    echo "$SITE $hop two original sale responses matched"
+ fi
+ node -e 'const ms=Number((process.hrtime.bigint()-BigInt(process.argv[1]))/1000000n);console.log(process.argv[2],"fenced dump to API checks ms",ms);if(ms>Number(process.env.DRILL_LIMIT_MS||30000)){console.error("ALERT recovery budget exceeded");process.exit(1)}' "$started" "$hop"
+ if [[ $active = yes && $hop = cut ]]; then
+   version=$(sql -c "select session_version from staff where id='staff-kitchen-a'")
+   node tests/kitchen-return.mjs "$scratch/tickets" 2 "$version" cut &
+   listener=$!
+   for i in {1..50}; do [[ -f $scratch/tickets.ready ]] && break; sleep .1; done
+   test -f "$scratch/tickets.ready"
  fi
  export WORKER_ID=worker-$SITE
  for version in old new;do
@@ -171,6 +184,9 @@ fi
      test "$count" = 0
    fi
  done
+ if [[ $active = yes ]]; then
+   if [[ $hop = cut ]]; then wait "$listener"; listener=; else kitchen 2 "$hop"; fi
+ fi
  stop_child "$api"; api=
  sql -c 'ALTER ROLE taukei_app NOLOGIN'
  if [ "$active" != yes ]; then sql <tests/check-resolved.sql; fi
