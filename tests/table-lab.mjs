@@ -141,11 +141,18 @@ try {
 const chunks=[]
 let received
 const complete=new Promise(resolve=>{received=resolve})
-const printer=createServer(socket=>socket.on('data',bytes=>chunks.push(bytes)).on('end',received))
+const printer=createServer(socket=>socket.setTimeout(10000,()=>socket.destroy()).on('data',bytes=>chunks.push(bytes)).on('end',received))
 printer.listen(0,'127.0.0.1')
 await once(printer,'listening')
 try {
-  const connect=()=>loopback(printer.address().port)
+  async function boundedEnd(end){
+    let timer
+    try {
+      await Promise.race([end,new Promise((_,reject)=>{
+        timer=setTimeout(()=>reject(Error('Loopback socket did not end')),10000)
+      })])
+    } finally {clearTimeout(timer)}
+  }
   const {journal}=await import('../scripts/receipt-journal.mjs')
   const path=KEY_DIR+'/dispatch.sqlite'
   const {fork}=await import('node:child_process')
@@ -173,7 +180,7 @@ try {
     await store.stop(manager,SITE,counter.id)
     assert.equal(store.read(SITE,counter.id).state,'paper-unverified')
     assert.deepEqual(await lookup(),committed)
-    await complete
+    await boundedEnd(complete)
     assert.equal(connections,1)
     console.log(SITE,'lost stop body recovered after reopen with one connection')
   } finally {store.close()}
@@ -188,13 +195,24 @@ try {
   await call('manager','claim',{target:first.id},409)
   await call('manager','claim',{target:counter.id},409)
   const uncertain=jobs.find(j=>j.id!==target && j.id!==counter.id).id
-  await assert.rejects(deliver(manager,SITE,uncertain,async()=>({
+  const prefix=[]
+  let finish
+  const partialEnd=new Promise(resolve=>{finish=resolve})
+  const partial=createServer(socket=>socket.setTimeout(10000,()=>socket.destroy()).on('data',bytes=>prefix.push(bytes)).on('end',finish))
+  partial.listen(0,'127.0.0.1')
+  await once(partial,'listening')
+  try {
+    await assert.rejects(deliver(manager,SITE,uncertain,async()=>({
     async write(bytes){
-      const p=await connect()
+      const p=await loopback(partial.address().port)
       try{await p.write(bytes.subarray(0,12))}finally{await p.close()}
       throw Error('partial output')
     },close(){}
-  })),/partial output/)
+    })),/partial output/)
+    await boundedEnd(partialEnd)
+    assert.equal(Buffer.concat(prefix).length,12)
+    assert.equal(connections,1)
+  } finally {partial.close()}
   await call('manager','claim',{target:uncertain},409)
   await call('manager','reprint',{...copy,target:uncertain,requestId:randomUUID()},409)
   assert.equal((await call('manager','jobs')).find(j=>j.id===uncertain).stopped_at,null)

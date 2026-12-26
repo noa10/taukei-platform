@@ -52,7 +52,7 @@ The supervised receipt connector initializes ESC/POS, prints the body, feeds thr
 
 The disposable rotation test sends the original counter receipt to a loopback TCP sink. After the stop request returns HTTP 201, the connector child destroys the response without consuming the body and kills itself. The parent reopens the SQLite journal, checks that a second dispatch fails, and replays only the stop for the recorded attempt. The stored timestamp must remain identical. One connection must deliver exactly the expected original bytes. The paper state remains unverified. An audited table copy is checked separately in memory. A partial write stays held.
 
-This exercises loss of the acknowledgement body after response headers, with a simulated printer. A populated version 53 journal must be preserved for manual reconciliation. Never replace it with an empty journal to clear an uncertain job. Migration 0015 rejects historical payments by default.
+This exercises loss of the acknowledgement body after response headers, with a simulated printer. Byte equality was tested only for a cleanly closed version 53 journal in default mode. Stop all writers and preserve a private copy of the database together with any -wal, -shm and -journal sidecars before opening a crash-affected journal. SQLite recovery can modify the main file or remove sidecars even when the schema is subsequently rejected. A populated version 53 journal must be preserved for manual reconciliation. Never replace it with an empty journal to clear an uncertain job. Migration 0015 rejects historical payments by default.
 
 ### Offline import test
 
