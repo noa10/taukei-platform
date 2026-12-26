@@ -288,3 +288,7 @@ CONTROL_SITE=yes SITE=b DRILL_PORT=13758 bash tests/offline-return.sh
 ```
 
 B keeps an independent API and database running while the harness samples an authenticated receipt lookup. A records one sale before cutover and a second on the restored target. Both original responses must match on the fresh return cluster, with two payments, two receipts and an open shift. This is a planned offline move with downtime on A. Successful B samples cannot establish uninterrupted availability between probes. The simulation does not test a physical printer or certify recovery time.
+
+The sites run sequentially with closed shifts. This exercises synthetic database credentials and outbox publication only. It does not establish concurrent site availability, a new target sale, physical delivery or production failover. Keep a discrepancy held if the proposing manager loses access. Preserve the proposal for audit.
+
+Prior worker provenance is supplied by the caller. Record the checkout commit and build log separately. The printed path and digest identify the file, but two revisions can build the same entrypoint. The drill checks enrolled staff identity and compares each structured publication with its pending event. It pins the API to loopback. A failed stop retains the private scratch directory and fails the drill. Inspect logs locally, confirm every child and cluster has exited before removing it, and never upload the temporary keys.
