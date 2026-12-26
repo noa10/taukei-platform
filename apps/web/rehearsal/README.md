@@ -32,7 +32,7 @@ The SQLite connector is a separate test fixture. Initialize a new file explicitl
 
 ### Consolidated drawer and printer rehearsal
 
-Use a new disposable database only. The revised 0015 profile is incompatible with an existing lab. The per-installation ledger records one posting per source payment, including one posting for the three table allocations. A nonzero close variance blocks collection and shift reopening. Preserve evidence and stop on a hold until a manager records a resolution as described below.
+Use a new disposable database only. The revised 0015 profile is incompatible with an existing lab. The per-installation ledger records one posting per source payment, including one posting for the three table allocations. A nonzero close variance blocks collection and shift reopening. Preserve evidence and stop on a hold until a manager proposes a resolution and a separate owner witnesses it as described below.
 
 From the repository root run `node --test tests/receipt-connector.test.mjs` and on an isolated Linux host run `TABLE_BROWSER=yes bash tests/rotate.sh`. The control database is a separate Compose database with no API. The later shortage test uses another disposable project. The restore comparison is within the same PostgreSQL cluster.
 
