@@ -142,3 +142,13 @@ test("active connector and pending copy block overlapping reprints", async t => 
   rmSync(file);
   assert.throws(open);
 });
+
+test('conflicting delivery after send blocks copies',async t=>{
+  const {q,message,id}=setup(t)
+  t.after(()=>q.close())
+  await q.deliver(id,async()=>({write(){},close(){}}))
+  assert.equal(q.get(id).state,'sent')
+  assert.throws(()=>q.ingest({...message,payload:{...message.payload,eventId:randomUUID()}}))
+  assert.equal(q.get(id).state,'conflict')
+  assert.throws(()=>q.reprint(id,randomUUID(),'cook','paper jam observed'))
+})

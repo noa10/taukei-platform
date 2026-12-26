@@ -49,7 +49,7 @@ export function spool(path, site, { create = false } = {}) {
       assert.equal(row.event, p.eventId);
       assert.deepEqual(JSON.parse(row.payload), p);
     } catch (error) {
-      db.prepare("UPDATE jobs SET state='conflict' WHERE id=? AND state='queued'").run(jobId);
+      db.prepare("UPDATE jobs SET state='conflict' WHERE id=? OR original=?").run(jobId,jobId);
       throw error;
     }
     return row;

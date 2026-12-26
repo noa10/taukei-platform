@@ -12,10 +12,12 @@ export function render(job,site) {
   assert.equal(receipt,job.original??job.id)
   assert.match(receipt,/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/)
   const ref=receipt.slice(-12)
-  return Buffer.from([
-    'TAUKEI TEST T52',job.original?'REPRINT':'ORIGINAL','NOT A SALE',channel.toUpperCase(),
+  const body=Buffer.from([
+    'TAUKEI TEST T53',job.original?'REPRINT':'ORIGINAL','NOT A SALE',channel.toUpperCase(),
     'RM '+(amountSen/100).toFixed(2),'REF '+ref,'NO PAYMENT DUE','END '+ref,
-  ].join('\n')+'\n'.repeat(10),'ascii')
+  ].join('\n')+'\n','ascii')
+  return Buffer.concat([Buffer.from([0x1b,0x40]),body,
+    Buffer.from([0x1b,0x64,3,0x1d,0x56,0x42,0])])
 }
 
 export async function deliver(call,site,target,connect) {
@@ -48,7 +50,7 @@ export function testPrinter(ip) {
 }
 
 async function transport(host,port) {
-  const socket=createConnection({host,port})
+  const socket=createConnection({host,port,allowHalfOpen:true})
   const closed=new Promise(resolve=>socket.once('close',resolve))
   const deadline=setTimeout(()=>socket.destroy(Error('Printer deadline')),8000)
   socket.once('close',()=>clearTimeout(deadline))
@@ -57,9 +59,18 @@ async function transport(host,port) {
     await once(socket,'connect')
     return {
       async write(bytes) {
-        const end=once(socket,'end')
-        socket.end(bytes)
-        await end
+        if(socket.destroyed)throw Error('Printer disconnected')
+        await new Promise((resolve,reject)=>{
+          const fail=()=>reject(Error('Printer disconnected'))
+          socket.once('error',reject)
+          socket.once('close',fail)
+          socket.resume()
+          socket.end(bytes,err=>{
+            if(err)return reject(err)
+            socket.off('close',fail)
+            resolve()
+          })
+        })
       },
       async close(){socket.destroy();await closed}
     }
@@ -85,12 +96,6 @@ export async function managerSession(site,port,dir) {
     const [res]=await response
     let body=''
     for await(const part of res)body+=part
-    if(action==='stop' && res.statusCode===409){
-      // Acknowledgement may have committed before the response was lost.
-      // Read only. A job can never be reclaimed within this database.
-      const prior=(await call('jobs')).find(j=>j.site===site&&j.id===target)
-      if(prior?.stopped_at)return prior
-    }
     assert.equal(res.statusCode,201)
     const job=JSON.parse(body)
     if(action==='jobs')return job

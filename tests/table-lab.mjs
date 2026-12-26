@@ -84,7 +84,8 @@ assert.deepEqual(claims.sort(),[201,409])
 await call('cashier','reprint',copy,403)
 await call('manager','reprint',copy,409)
 await call('manager','stop',{target,requestId:randomUUID()},409)
-await call('manager','stop',{target,requestId})
+const stopped=await call('manager','stop',{target,requestId})
+assert.deepEqual(await call('manager','stop',{target,requestId}),stopped)
 await call('manager','stop',{target},409)
 const first=await call('manager','reprint',copy)
 await call('manager','reprint',{...copy,requestId:randomUUID()},409)
@@ -110,14 +111,17 @@ try {
   manager=await managerSession(SITE,Number(API_PORT),dir)
 } finally {rmSync(dir,{recursive:true})}
 const chunks=[]
-const printer=createServer(socket=>socket.on('data',bytes=>chunks.push(bytes)))
+let received
+const complete=new Promise(resolve=>{received=resolve})
+const printer=createServer(socket=>socket.on('data',bytes=>chunks.push(bytes)).on('end',received))
 printer.listen(0,'127.0.0.1')
 await once(printer,'listening')
 try {
   const connect=()=>loopback(printer.address().port)
   const delivered=await deliver(manager,SITE,first.id,connect)
   assert.equal(delivered.state,'paper-unverified')
-  assert.ok((await manager('stop',{target:first.id,requestId:randomUUID()})).stopped_at)
+  await assert.rejects(manager('stop',{target:first.id,requestId:randomUUID()}))
+  await complete
   assert.deepEqual(Buffer.concat(chunks),render(first,SITE))
   assert.match(Buffer.concat(chunks).toString(),/REPRINT/)
   await call('manager','claim',{target:first.id},409)

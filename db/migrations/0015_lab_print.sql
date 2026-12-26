@@ -70,8 +70,8 @@ BEGIN
       WHERE site=inst AND id=target AND claimed_at IS NULL RETURNING * INTO job;
     IF NOT FOUND THEN RETURN NULL; END IF;
   ELSIF op='stop' THEN
-    UPDATE table_lab.print_jobs SET stopped_at=clock_timestamp()
-      WHERE site=inst AND id=target AND attempt=request_id AND claimed_by=who AND stopped_at IS NULL RETURNING * INTO job;
+    UPDATE table_lab.print_jobs SET stopped_at=coalesce(stopped_at,clock_timestamp())
+      WHERE site=inst AND id=target AND attempt=request_id AND claimed_by=who RETURNING * INTO job;
     IF NOT FOUND THEN RETURN NULL; END IF;
   ELSIF op='reprint' AND request_id IS NOT NULL AND length(btrim(note)) BETWEEN 8 AND 240 THEN
     INSERT INTO table_lab.print_jobs(site,id,original,document,actor,reason)
@@ -144,15 +144,28 @@ CREATE FUNCTION table_lab.guard_hold() RETURNS trigger LANGUAGE plpgsql
 SET search_path=pg_catalog,public AS $$
 BEGIN
   PERFORM pg_advisory_xact_lock(51001,1);
-  IF TG_TABLE_NAME<>'drawer_events' AND EXISTS
+  IF TG_TABLE_NAME='drawer_events' THEN
+    IF EXISTS(SELECT FROM table_lab.resolutions WHERE id=NEW.event_id) THEN
+      RAISE EXCEPTION 'IDEMPOTENCY_CONFLICT';
+    END IF;
+    RETURN NEW;
+  ELSIF TG_TABLE_NAME='shifts' THEN
+    IF NEW.closed_at IS NOT NULL THEN RETURN NEW; END IF;
+    IF EXISTS(SELECT FROM drawer_events WHERE shift_id=NEW.id AND kind='count') THEN
+      RAISE EXCEPTION 'DRAWER_HOLD';
+    END IF;
+  END IF;
+  IF EXISTS
     (SELECT FROM drawer_events WHERE kind='count' AND snapshot->>'state'='hold' AND NOT EXISTS (SELECT FROM table_lab.resolutions WHERE count_id=event_id))
     THEN RAISE EXCEPTION 'DRAWER_HOLD'; END IF;
   RETURN NEW;
 END $$;
 CREATE TRIGGER serialize_count BEFORE INSERT ON drawer_events
-FOR EACH ROW WHEN (NEW.kind='count') EXECUTE FUNCTION table_lab.guard_hold();
+FOR EACH ROW EXECUTE FUNCTION table_lab.guard_hold();
 CREATE TRIGGER no_shift_on_hold BEFORE INSERT OR UPDATE OF closed_at ON shifts
-FOR EACH ROW WHEN (NEW.closed_at IS NULL) EXECUTE FUNCTION table_lab.guard_hold();
+FOR EACH ROW EXECUTE FUNCTION table_lab.guard_hold();
+CREATE TRIGGER no_service_on_hold BEFORE UPDATE ON table_lab.service
+FOR EACH ROW EXECUTE FUNCTION table_lab.guard_hold();
 CREATE TRIGGER no_table_on_hold BEFORE INSERT ON table_lab.payments
 FOR EACH ROW EXECUTE FUNCTION table_lab.guard_hold();
 CREATE TRIGGER no_intent_on_hold BEFORE INSERT ON cash_intents
@@ -182,6 +195,12 @@ BEGIN
   IF NOT FOUND THEN RETURN NULL; END IF;
   IF EXISTS (SELECT FROM drawer_events WHERE shift_id=sid AND installation_id<>inst)
     OR EXISTS (SELECT FROM cash_intents WHERE shift_id=sid AND installation_id<>inst)
+    THEN RETURN NULL; END IF;
+  IF operation<>'read' THEN PERFORM pg_advisory_xact_lock(51001,1); END IF;
+  IF EXISTS (SELECT FROM drawer_events d WHERE d.shift_id=sid AND d.kind='count' AND
+    (sh.closed_at IS NULL OR d.snapshot->>'observed' IS DISTINCT FROM
+      ((SELECT count(*) FROM table_lab.ledger WHERE shift_id=sid)::text || ':' ||
+       (SELECT count(*) FROM drawer_events WHERE shift_id=sid AND kind='movement')::text)))
     THEN RETURN NULL; END IF;
   IF operation IN ('read','resolve') THEN
     SELECT * INTO prior FROM drawer_events WHERE shift_id=sid AND kind='count';

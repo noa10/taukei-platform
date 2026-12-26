@@ -32,7 +32,7 @@ The SQLite connector is a separate test fixture. Initialize a new file explicitl
 
 ### Consolidated drawer and printer rehearsal
 
-Use a new disposable database only. The revised 0015 profile is incompatible with an existing lab. The per-installation ledger records one posting per source payment, including one posting for the three table allocations. A nonzero close variance blocks collection and shift reopening. The lab has no override or discrepancy resolution path. Preserve evidence and stop on a hold.
+Use a new disposable database only. The revised 0015 profile is incompatible with an existing lab. The per-installation ledger records one posting per source payment, including one posting for the three table allocations. A nonzero close variance blocks collection and shift reopening. Preserve evidence and stop on a hold until a manager records a resolution as described below.
 
 From the repository root run `node --test tests/receipt-connector.test.mjs` and on an isolated Linux host run `TABLE_BROWSER=yes bash tests/rotate.sh`. The control database is a separate Compose database with no API. The later shortage test uses another disposable project. The restore comparison is within the same PostgreSQL cluster.
 
@@ -42,6 +42,8 @@ The connector claims one job via a manager session using mutual TLS. Only the cl
 
 ### Supervised recovery
 
-Use one private SQLite journal per connector, shared by all processes at that outlet. Pass the fixed route and job ID to journal.send. Treat the database as sensitive. A claiming or writing row blocks that route until supervised investigation. Never delete it to force another send. Only a closed row allows journal.stop to recover the server acknowledgement without writing bytes. A stopped job still needs paper inspection. Independent journal files do not coordinate. Keep printer output disabled after database restore until all attempts have been reconciled.
+Use one private SQLite journal per connector, shared by all processes at that outlet. Provision a new file once with journal(path,{create:true}). Reopen with journal(path). Missing, empty or legacy journals require supervised investigation. After visually matching a complete slip, record the local operator with confirmPaper(site,id,operator) to release the route. Pass the fixed route and job ID to journal.send. Treat the database as sensitive. A claiming or writing row blocks that route until supervised investigation. Never delete it to force another send. Only a closed row allows journal.stop to recover the server acknowledgement without writing bytes. A stopped job still needs paper inspection. Independent journal files do not coordinate. Keep printer output disabled after database restore until all attempts have been reconciled.
 
 A manager can POST a resolve event to the drawer endpoint with a fresh eventId, the original observed revision, installationId, amountSen equal to the signed variance and a reason documenting the recount. Read back the resolution and retain the count. Resolution accepts the variance and releases only its hold. It neither changes the money nor reopens the shift. This synthetic API does not capture a second witness independently.
+
+The supervised receipt connector initializes ESC/POS, prints the body, feeds three lines and requests a partial cut (hex 1B 64 03 1D 56 42 00). A partial cut can leave a paper tab. Inspect the end marker and cut separately. During an unresolved drawer hold, the table profile rejects service updates including assignments, guest submissions and kitchen edits with HTTP 409. Read-only inspection remains available.

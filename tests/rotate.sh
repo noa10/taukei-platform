@@ -132,6 +132,7 @@ JS
   node tests/drawer.mjs
   sql <tests/shift-check.sql
   RESOLVE=yes node tests/drawer.mjs
+  sql <tests/check-resolved.sql
   test "$(sql -c 'SELECT current_register_quote()')" = t
   test "$(sql -c 'SELECT count(*) FROM shifts WHERE closed_at IS NULL')" = 0
   if [ "$SITE" = a ]; then

@@ -5,9 +5,9 @@ import assert from 'node:assert/strict'
 import {token} from '../scripts/token.mjs'
 const {SITE,API_PORT,JWT_KEY,KEY_DIR}=process.env
 const load=file=>read(KEY_DIR+'/'+file)
-async function drawer(data,code=data?201:200,cashier=false,csv=false){
+async function drawer(data,code=data?201:200,cashier=false,csv=false,endpoint='cash/drawer/shift-synthetic-001'){
   const auth=cashier?token(JWT_KEY,SITE,undefined,6):token(JWT_KEY,SITE,'staff-manager-a',2)
-  const req=request('https://127.0.0.1:'+API_PORT+'/api/v1/cash/drawer/shift-synthetic-001'+(csv?'/report.csv':''),{
+  const req=request('https://127.0.0.1:'+API_PORT+'/api/v1/'+endpoint+(csv?'/report.csv':''),{
     ca:load('ca.crt'),key:load('other.key'),cert:load('other.crt'),agent:false,
     method:data?'POST':'GET',headers:{Authorization:'Bearer '+auth,'Content-Type':'application/json'}})
   const response=new Promise((resolve,reject)=>req.on('response',resolve).on('error',reject))
@@ -32,6 +32,8 @@ if(process.env.RESOLVE==='yes'){
   await drawer({...decision,amountSen:42},409)
   if(SITE==='a')await drawer(decision,409)
   else {
+    const blocked=await drawer({action:'assign',table:4,previous:null},409,false,false,'table-lab/staff')
+    assert.equal(blocked.code,'DRAWER_HOLD')
     const results=await Promise.all([drawer(decision),drawer(decision)])
     assert.deepEqual(results[0],results[1])
     assert.equal(results[0].state,'resolved')

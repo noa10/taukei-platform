@@ -102,6 +102,7 @@ export class DatabaseService implements OnModuleDestroy {
               ('public.receipts','post_counter','post_payment',5),
               ('table_lab.payments','post_table','post_payment',5),
               ('table_lab.payments','bind_shift','bind_shift',7),
+              ('table_lab.service','no_service_on_hold','guard_hold',19),
               ('table_lab.payments','no_table_on_hold','guard_hold',7),
               ('public.payments','no_sale_on_hold','guard_hold',7),
               ('public.cash_intents','no_intent_on_hold','guard_hold',7),
@@ -117,7 +118,7 @@ export class DatabaseService implements OnModuleDestroy {
               WHERE n.nspname||'.'||c.relname=required.rel AND t.tgname=required.name
                 AND f.nspname='table_lab' AND p.proname=required.fn AND t.tgtype=required.kind
                 AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal
-                AND (t.tgqual IS NULL OR t.tgname IN ('serialize_count','no_shift_on_hold'))
+                AND t.tgqual IS NULL
             )
           )` : ""}
           AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname=current_user AND
