@@ -330,10 +330,11 @@ events. The active drill checks scope and heartbeat before replay on each restor
 
 The optional SQLite journal records one row per site run after preflight.
 A null finish time requires investigation. Nonzero status indicates a failed
-run. To enable local acknowledgement, set DRILL_OPERATOR_PUBLIC_KEY before
-starting the drill to a trusted Ed25519 public PEM path. Runs without a pinned
-key cannot be acknowledged. Keep that public key configured and set DRILL_SOURCE_PUBLIC_KEY to a
-different trusted Ed25519 public PEM. Use disposable synthetic identities only.
+run. Before starting a drill with local acknowledgement, configure both
+DRILL_OPERATOR_PUBLIC_KEY and DRILL_SOURCE_PUBLIC_KEY with distinct trusted
+Ed25519 public PEM files. Leave both unset for recording only. The run pins
+both public keys. Keep the same pair available for verification. Use disposable
+synthetic identities only. Use a separate trusted pair for each deployment.
 For each signature, independently check the site, run and failure against the
 original evidence before signing the exact output bytes including the newline.
 Never blindly sign journal data. The following commands use raw signature files.
@@ -348,16 +349,18 @@ node tests/drill-alert.mjs verify a "$RUN_UUID"
 node tests/drill-alert.mjs offline a "$RUN_UUID" receipt.json
 ```
 
-The v2 operator challenge includes the source signature. Regenerate any
-outstanding v1 challenges. Historical acknowledgements without proofs remain
-listed but cannot be certified retroactively. Identical retries return the same
+The v2 operator challenge includes the source signature. Runs predating dual
+pinning stay listed. Do not retroactively assign a source key. Verify any
+existing signed exports separately with their original trusted pair. The
+local acknowledgement timestamp is unsigned metadata. Identical retries return the same
 receipt. Offline verification requires both independently trusted public keys
 and no database. It authenticates the failure and acknowledgement, not delivery,
 time, staff revocation, or recovery success. Failed runs stay failed.
 Protect the file with host permissions. Run `node --test tests/drill-alert.test.mjs`
 to check failure, scope and duplicate handling.
 
-For the browser upgrade check, run from apps/web with Chrome installed.
+For a recorded browser upgrade run, use the [phase checklist](TAUKEI-PHASES.md).
+For a quick local check run from apps/web with Chrome installed.
 Set TAUKEI_PREVIOUS_WEB to the absolute apps/web directory of trusted revision
 1bd4b7f and run `node tests/browser-upgrade.mjs`. The test builds both controllers
 with the current toolchain, restarts Chrome using a temporary profile, and
