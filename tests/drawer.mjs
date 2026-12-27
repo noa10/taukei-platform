@@ -1,5 +1,5 @@
 import {request} from 'node:https'
-import {readFileSync as read} from 'node:fs'
+import {readFileSync as read,writeFileSync} from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import assert from 'node:assert/strict'
 import {token} from '../scripts/token.mjs'
@@ -144,6 +144,9 @@ await drawer(event('movement',1),409)
 await drawer(event('count',30000),409)
 console.log(SITE,'drawer passed',closed.state)
 await drawer(undefined,403,true,true)
-assert.equal(await drawer(undefined,200,false,true),
+const report=await drawer(undefined,200,false,true)
+assert.equal(report,
   'openingSen,webSen,counterSen,cashSalesSen,movementSen,expectedSen,countedSen,varianceSen,state\r\n'+
   '20000,8500,1500,10000,0,30000,'+(SITE==='a'?'30000,0,balanced':'29999,-1,hold')+'\r\n')
+
+if(process.argv[2])writeFileSync(process.argv[2],report,{flag:'wx',mode:0o600})

@@ -149,11 +149,17 @@ if [ "$active" = yes ]; then
   node tests/rotation.mjs other 6 201 drop "$scratch/dropped"; track "$scratch/dropped"
   kitchen(){ DRILL_STARTED="${started:-}" node tests/kitchen-return.mjs "$scratch/tickets" "$1" "$(sql -c "select session_version from staff where id='staff-kitchen-a'")" "$2"; }
 else
-  node tests/rotation.mjs other 6 201
+  mkdir "$scratch/fallback"
+  book="$scratch/fallback"
+  node tests/rotation.mjs other 6 201 drop "$book/pending"
+  node tests/manual-fallback.mjs record "$book"
+  node tests/rotation.mjs other 6 200 recover-only "$book/pending" "$book/recovered"
   sql <tests/prepared-hold.sql
-  node tests/table-lab.mjs
-  node tests/drawer.mjs
+  node tests/table-lab.mjs "$book/002"
+  node tests/drawer.mjs "$book/report"
   sql <tests/shift-check.sql
+  sql -f tests/fallback-ledger.sql >"$book/ledger"
+  node tests/manual-fallback.mjs verify "$book"
   RESOLVE=yes node tests/drawer.mjs
   sql <tests/check-resolved.sql
   sql -c 'select current_register_quote(),(select count(*) from table_lab.proposals),(select count(*) from table_lab.resolutions)'
