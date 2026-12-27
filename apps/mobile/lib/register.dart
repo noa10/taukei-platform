@@ -264,12 +264,14 @@ class Register extends ChangeNotifier {
       _note = 'Transport changed. Manager reconciliation required.';
       try {
         final sale = await api.lookup(held.attempt);
+        if (_disposed) return;
         validateReceipt(sale);
         if (!_disposed && held.marker != CheckoutMarker.conflict &&
             (held.receipt == null || held.receipt == sale)) {
           _note = 'Receipt found for order #${sale.orderNumber}. Manager reconciliation required.';
         }
       } on Failure catch (error) {
+        if (_disposed) return;
         if (error == Failure.access) {
           api.signOut();
           _view = TillView.signIn;
