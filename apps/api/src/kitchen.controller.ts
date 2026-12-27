@@ -13,9 +13,15 @@ import { DatabaseService } from "./database.service";
 import { ApiProblem, problemForDatabaseError } from "./errors";
 
 interface Ticket {
+  schemaVersion: number;
+  type: "order.updated";
   orderId: string;
   eventId: string;
   revision: number;
+  orderNumber: string;
+  stage: string;
+  createdAt: string;
+  items: unknown[];
 }
 
 // One listener per API process. NOTIFY is only a wake-up signal. Its raw body
@@ -84,7 +90,7 @@ export class KitchenController {
   }
 
   private async tickets(staff: AuthedStaff): Promise<Ticket[]> {
-    const rows = await this.db.query<{ ticket: Ticket }>(
+    const rows = await this.db.guardedQuery<{ ticket: Ticket }>(
       "SELECT ticket FROM api_kitchen_tickets($1,$2,$3,$4,$5,$6) AS ticket",
       this.args(staff),
     );
@@ -124,7 +130,7 @@ export class KitchenController {
     // reads its REST snapshot. The first refresh also covers the LISTEN gap.
     const baseline = await this.tickets(initial);
     if (response.destroyed) return;
-    const seen = new Map(baseline.map(t => [t.orderId, t.revision]));
+    const seen = new Map(baseline.map(t => [t.orderId, t]));
     let running = false;
     let dirty = false;
     let closed = false;
@@ -163,16 +169,45 @@ export class KitchenController {
           }
           const tickets = await this.tickets(current);
           if (closed) return;
+          const ids = new Set(tickets.map(ticket => ticket.orderId));
+          if (ids.size !== tickets.length || [...seen.keys()].some(id => !ids.has(id))) {
+            throw new ApiProblem("KITCHEN_PROJECTION_CONFLICT", "Missing or duplicate ticket", 409);
+          }
           deadline.refresh();
           for (const ticket of tickets) {
-            if (ticket.revision <= (seen.get(ticket.orderId) ?? 0)) continue;
-            seen.set(ticket.orderId, ticket.revision);
+            const prior = seen.get(ticket.orderId);
+            if (prior && (
+              ticket.revision < prior.revision ||
+              (ticket.revision === prior.revision && (ticket.stage !== prior.stage ||
+                ticket.eventId !== prior.eventId || ticket.type !== prior.type ||
+                ticket.schemaVersion !== prior.schemaVersion)) ||
+              ticket.orderNumber !== prior.orderNumber ||
+              ticket.createdAt !== prior.createdAt ||
+              JSON.stringify(ticket.items) !== JSON.stringify(prior.items)
+            )) {
+              throw new ApiProblem(
+                "KITCHEN_PROJECTION_CONFLICT",
+                "Kitchen projection regressed or changed an immutable order field",
+                409,
+              );
+            }
+            if (prior && ticket.revision <= prior.revision) continue;
+            seen.set(ticket.orderId, ticket);
             send("order.updated", ticket, ticket.eventId);
           }
+          send("heartbeat", { installationId: current.installationId, outletId: current.outletId });
         } while (dirty && !closed);
       } catch (error) {
         const problem = error instanceof ApiProblem ? error : problemForDatabaseError(error);
-        if (problem) send("access-ended", {});
+        const status = problem?.getStatus();
+        if (status === 401 || status === 403 || status === 421) {
+          send("access-ended", {});
+        } else {
+          console.error("Kitchen stream refresh interrupted", {
+            code: problem?.code ?? "UNEXPECTED_ERROR",
+            status: status ?? 500,
+          });
+        }
         close();
       } finally {
         running = false;

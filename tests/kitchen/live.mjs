@@ -46,6 +46,10 @@ async function subscribe(site, headers = cook(site)) {
         if (frame.startsWith(":")) continue
         const data = JSON.parse(/^data: (.*)$/m.exec(frame)[1])
         const event = /^event: (.*)$/m.exec(frame)[1]
+        if (event === "heartbeat") {
+          assert.deepEqual(data, { installationId: site.site, outletId: "outlet-synthetic" })
+          continue
+        }
         if (event === "order.updated") assert.equal(/^id: (.*)$/m.exec(frame)[1], data.eventId)
         return { event, data }
       }
@@ -80,6 +84,22 @@ const ledger = site => site.query(`SELECT
   (SELECT count(*) FROM payment_allocations),
   (SELECT sum(total_sen) FROM payments),
   (SELECT count(*) FROM outbox_events WHERE topic LIKE 'print%')`)
+
+export async function kitchenReadiness(site) {
+  const beforeUnhealthy = await snapshot(site)
+  const unhealthy = await subscribe(site)
+  site.query("ALTER TABLE orders DISABLE TRIGGER route_ticket")
+  try {
+    assert.equal(await unhealthy.next(), null)
+    assert.equal((await call(site, "/kitchen/tickets")).status, 503)
+  } finally {
+    site.query("ALTER TABLE orders ENABLE TRIGGER route_ticket")
+    unhealthy.close()
+  }
+  assert.equal((await call(site, "/kitchen/tickets")).status, 200)
+  assert.deepEqual(await snapshot(site), beforeUnhealthy)
+  console.log(site.site, "kitchen readiness interruption and snapshot recovery passed")
+}
 
 async function checkSite(site, other) {
   const sql = site.query
@@ -219,13 +239,17 @@ async function checkSite(site, other) {
     } finally { idle.close() }
     const closeMs = Date.now()-revokedAt
     assert.ok(closeMs<5000)
+    // The pre-upgrade API lacks this guard. Exercise it after runtime cutover.
+    if (!site.upgradeRuntime) await kitchenReadiness(site)
+    const afterUnhealthy = await subscribe(site)
     sql("UPDATE staff SET session_version=session_version+1 WHERE id='staff-kitchen-a'")
     try {
-      assert.equal((await second.next()).event,"access-ended")
-      assert.equal(await second.next(),null)
-      assert.equal((await call(site,"/kitchen/tickets")).status,401)
+      assert.equal((await afterUnhealthy.next()).event,"access-ended")
+      assert.equal(await afterUnhealthy.next(),null)
+      assert.equal((await call(site,"/kitchen/tickets",cook(site))).status,401)
     } finally {
       site.sessionVersion++
+      afterUnhealthy.close()
     }
     assert.equal(ledger(site),held)
     assert.deepEqual(await snapshot(other),foreign)

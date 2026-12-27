@@ -176,6 +176,19 @@ rollback remain separate gates.
 
 ### Existing synthetic volumes and readiness
 
+Kitchen readiness checks the canonical PostgreSQL trigger definition for
+`publish_ticket` and the installed routing, destination, publication and
+projection functions. Each must have the outbox table owner, the expected
+execution mode and search path, and no direct execute grant to the app.
+The API compares SHA-256 of the UTF-8 function body (between the dollar
+quotes, retaining leading and trailing newlines, CRLF converted to LF)
+against migration 0004 for publication and projection and 0014 for routing
+and destination. Update these constants with any intentional function change.
+Even equivalent formatting changes or PostgreSQL deparser changes can cause
+503. Verify a clean installation and a restore before upgrading PostgreSQL.
+Use the disposable native smoke test to check readiness and worker recovery.
+
+
 Docker initialization runs once. Keep the same project name, volume and credentials.
 Stop traffic, drain the outbox, stop API and worker, and take an owner backup.
 Verify restoration in isolation before proceeding. Check the installation, bound
@@ -277,8 +290,61 @@ SITE=a bash tests/offline-return.sh
 SITE=b bash tests/offline-return.sh
 ```
 
-Each run creates three temporary clusters on private Unix sockets. It stops the synthetic API, disables database login and checks for remaining app sessions before each dump. It restores into a new cluster, compares 18 relations and two sequences, rotates the database password and checks that the prior password fails. The enrolled API must return identity successfully. The previous worker drains the pending event before the current worker starts. Both must stay quiet on the return cluster. Wait for process exit before switching workers because a stop request can leave a claimed batch in progress.
+Each run creates three temporary clusters on private Unix sockets. It stops the synthetic API, disables database login and checks for remaining app sessions before each dump. It restores into a new cluster, compares 27 tables and two sequences, rotates the database password and checks that the prior password fails. The enrolled API must return identity successfully. The previous worker drains pending and abandoned publishing events before the current worker starts. Both workers publish the same structured event bodies, including attempts, as the expected outbox rows. Wait for process exit before switching workers because a stop request can leave a claimed batch in progress.
 
-The sites run sequentially with closed shifts. This exercises synthetic database credentials and outbox publication only. It does not establish concurrent site availability, a new target sale, physical delivery or production failover. Keep a discrepancy held if the proposing manager loses access. Preserve the proposal for audit.
+The default runs use closed shifts. This exercises synthetic database credentials and outbox publication only. It does not establish concurrent site availability, a new target sale, physical delivery or production failover. Keep a discrepancy held if the proposing manager loses access. Preserve the proposal for audit.
+
+For an open-shift rehearsal, keep both local ports 13757 and 13758 free and use the same PRIOR_WORKER as above.
+
+```sh
+CONTROL_SITE=yes SITE=b DRILL_PORT=13758 bash tests/offline-return.sh
+```
+
+B keeps an independent API and database running while the harness samples an authenticated receipt lookup and commits new sales on B. A's returned checkout identifiers must remain disjoint from B's payments and receipts. This is a planned offline move with downtime on A. Successful B samples cannot establish uninterrupted availability between probes. The simulation does not test a physical printer or certify production recovery time.
 
 Prior worker provenance is supplied by the caller. Record the checkout commit and build log separately. The printed path and digest identify the file, but two revisions can build the same entrypoint. The drill checks enrolled staff identity and compares each structured publication with its pending event. It pins the API to loopback. A failed stop retains the private scratch directory and fails the drill. Inspect logs locally, confirm every child and cluster has exited before removing it, and never upload the temporary keys.
+
+The active drill preserves one sale, an unpaid prepared checkout and a handover sale. A fourth sale's response is dropped after preparation; its checkout must be readable on the restored target before replaying the same key and body returns the original result without a second payment. Changed replay data must conflict. A deliberately stale worker claimant must be refused while another claimant owns the event, and the abandoned publication must be reclaimed after its claim expires. On the back hop, an unpaid checkout must block a drawer count. Committing it clears the hold and the final count balances.
+
+The kitchen subscribes before the cutover worker publishes both orders and compares full event bodies to the snapshot. On return a new stream confirms readiness and heartbeat while REST recovers all four tickets. The browser requires a fresh snapshot and authenticated heartbeat within six seconds or hides the board and retries. The drill times each fenced dump through authenticated API checks and separately times SSE readiness and the verified REST snapshot from the same start. DRILL_LIMIT_MS defaults to 30000 for all three local measurements. Use a positive integer of at most nine digits. Fractional elapsed milliseconds round up. Exceeding it prints an alert and fails the drill. These are not production recovery guarantees.
+
+### Rehearse application rollback on the current schema
+
+Build both entrypoints from the same trusted checkout of c42adda. Keep migration
+0018 through 0020 applied. The shell harness requires Perl POSIX setsid. With the same local prerequisites as above, run the following
+in a fresh shell with a private writable directory outside the drill scratch tree.
+
+```sh
+export PRIOR_API=/absolute/path/to/c42adda/apps/api/dist/main.js
+export PRIOR_WORKER=/absolute/path/to/c42adda/apps/api/dist/worker.js
+export DRILL_ALERT_DB=/absolute/private/path/drill.sqlite
+ACTIVE_SHIFT=yes CONTROL_SITE=yes SITE=b DRILL_PORT=13758 bash tests/offline-return.sh
+node tests/drill-alert.mjs list a
+node tests/drill-alert.mjs list b
+```
+
+The first restored cluster runs the prior API and worker. The return cluster runs
+the current pair and replays the sale committed by the prior API. Do not use
+3d45a51 for the current kitchen client. Its stream lacks authenticated heartbeat
+events. The active drill checks scope and heartbeat before replay on each restored API. This rehearsal covers checkout and publication compatibility only.
+
+The optional SQLite journal records one row per site run after preflight.
+A null finish time requires investigation. Nonzero status indicates a failed
+run. To enable local acknowledgement, set DRILL_OPERATOR_PUBLIC_KEY before
+starting the drill to a trusted Ed25519 public PEM path. Runs without a pinned
+key cannot be acknowledged. Save the exact output (including final newline)
+of `node tests/drill-alert.mjs challenge a RUN_UUID`. Have the designated
+operator review and sign those bytes externally with Ed25519. Submit the raw
+signature file with `node tests/drill-alert.mjs ack a RUN_UUID SIGNATURE_FILE`.
+Use list to confirm the recorded key fingerprint after a lost response.
+This proves possession of the pinned key under a trusted local setup.
+It does not enforce staff revocation or deliver notifications.
+Protect the file with host permissions. Run `node --test tests/drill-alert.test.mjs`
+to check failure, scope and duplicate handling.
+
+For the browser upgrade check, run from apps/web with Chrome installed.
+Set TAUKEI_PREVIOUS_WEB to the absolute apps/web directory of trusted revision
+1bd4b7f and run `node tests/browser-upgrade.mjs`. The test builds both controllers
+with the current toolchain, restarts Chrome using a temporary profile, and
+uses simulated API responses. A missing checkout followed by a late receipt
+must remain under reconciliation.

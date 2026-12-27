@@ -24,6 +24,43 @@ async function drawer(data,code=data?201:200,cashier=false,csv=false,endpoint='c
   assert.equal(res.statusCode,code,body.code)
   return body
 }
+if(process.env.DRAWER_CHECK==='retire'){
+  const held=await drawer(undefined,200,'owner')
+  const request={kind:'retire',installationId:SITE,eventId:process.env.PROPOSAL_ID,
+    observed:held.observed,amountSen:-1,reason:'Replace revoked manager proposal'}
+  if(process.env.FORCE_CONFLICT==='yes'){
+    await drawer(request,409,'owner')
+    console.log('Injected archive conflict 409')
+    process.exit(0)
+  }
+  const [first,retry]=await Promise.all([drawer(request,201,'owner'),drawer(request,201,'owner')])
+  assert.equal(first.retiredProposalId,request.eventId)
+  assert.deepEqual(first,retry)
+  await drawer({...request,reason:'Different retirement reason'},409,'owner')
+  console.log('Retirement HTTP 201/201 identical, changed reason 409')
+  process.exit(0)
+}
+if(process.env.DRAWER_CHECK){
+  const open=await drawer()
+  assert.equal(open.state,'open')
+  const probe={observed:open.observed,kind:'count',amountSen:open.expectedSen,eventId:randomUUID(),
+    installationId:SITE,reason:'Synthetic drawer recovery check'}
+  if(process.env.DRAWER_CHECK==='blocked'){
+    const refused=await drawer(probe,409)
+    assert.equal(refused.code,'DRAWER_CONFLICT')
+    const still=await drawer()
+    assert.equal(still.state,'open')
+    console.log(SITE,'unpaid checkout blocked the drawer count')
+  }else{
+    assert.equal(process.env.DRAWER_CHECK,'count')
+    const closed=await drawer(probe)
+    assert.equal(closed.state,'balanced')
+    assert.equal(closed.expectedSen,open.expectedSen)
+    assert.equal(closed.varianceSen,0)
+    console.log(SITE,'drawer balanced on the returned cluster',closed.expectedSen)
+  }
+  process.exit(0)
+}
 if(process.env.RESOLVE==='yes'){
   const closed=await drawer()
   const decision={kind:'propose',installationId:SITE,eventId:randomUUID(),observed:closed.observed,
@@ -42,6 +79,8 @@ if(process.env.RESOLVE==='yes'){
     assert.equal(pending.state,'hold')
     assert.equal(pending.proposal.proposer,'staff-manager-a')
     assert.equal(pending.proposal.count_id,closed.eventId)
+    await drawer({...decision,kind:'retire'},409,'owner')
+    await drawer({...decision,kind:'retire'},409)
     assert.deepEqual(await drawer(decision),pending)
     assert.deepEqual(await drawer(),pending)
     await drawer(approval,409)

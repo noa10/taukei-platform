@@ -95,7 +95,12 @@ export class DatabaseService implements OnModuleDestroy {
       const { rows: [row] } = await (client ?? this.pool).query<{ ready: boolean }>(`
         SELECT current_user = 'taukei_app'
           ${process.env.TAUKEI_TABLE_LAB==="synthetic" ? `
-          AND EXISTS (SELECT FROM pg_class WHERE relnamespace='table_lab'::regnamespace AND relname='proposals' AND relkind='r')
+          AND (SELECT count(*) FROM pg_class WHERE relnamespace='table_lab'::regnamespace
+            AND relname IN ('proposals','count_basis','retired_proposals') AND relkind='r'
+            AND NOT has_table_privilege(current_user,oid,'INSERT,UPDATE,DELETE,TRUNCATE'))=3
+          AND NOT EXISTS (SELECT FROM pg_proc WHERE pronamespace='table_lab'::regnamespace
+            AND proname IN ('api_drawer','drawer_v16','basis','capture_count')
+            AND has_function_privilege(current_user,oid,'EXECUTE'))
           AND NOT EXISTS (
             SELECT FROM (VALUES
               ('public.receipts','enqueue_counter','enqueue',5),
@@ -107,6 +112,9 @@ export class DatabaseService implements OnModuleDestroy {
               ('table_lab.payments','no_table_on_hold','guard_hold',7),
               ('public.payments','no_sale_on_hold','guard_hold',7),
               ('public.cash_intents','no_intent_on_hold','guard_hold',7),
+              ('table_lab.count_basis','count_basis_immutable','immutable_audit_row',27),
+              ('table_lab.retired_proposals','retired_proposals_immutable','immutable_audit_row',27),
+              ('public.drawer_events','capture_count','capture_count',5),
               ('public.drawer_events','serialize_count','guard_hold',7),
               ('public.shifts','no_shift_on_hold','guard_hold',23),
               ('public.installations','fixed_site','fixed_site',31)
@@ -128,6 +136,58 @@ export class DatabaseService implements OnModuleDestroy {
                     ELSE ARRAY[]::text[] END
             )
           )` : ""}
+          AND EXISTS (SELECT FROM pg_trigger t
+            WHERE t.tgrelid='public.orders'::regclass AND t.tgname='route_ticket'
+              AND t.tgfoid=to_regprocedure('public.taukei_route_ticket()')
+              AND t.tgtype=5 AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal
+              AND t.tgqual IS NULL)
+          AND EXISTS (SELECT FROM pg_trigger t
+            WHERE t.tgrelid='public.outbox_events'::regclass AND t.tgname='publish_ticket'
+              AND t.tgfoid=to_regprocedure('public.taukei_publish_ticket()')
+              AND t.tgtype=17 AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal
+              AND t.tgqual IS NOT NULL
+              AND t.tgnargs=0
+              AND pg_get_triggerdef(t.oid) =
+                'CREATE TRIGGER publish_ticket AFTER UPDATE OF status ON public.outbox_events FOR EACH ROW WHEN ((new.status = ''published''::text)) EXECUTE FUNCTION taukei_publish_ticket()'
+              -- Pin LF-normalized bodies from 0004, 0014 and synthetic 0017/0018.
+              AND NOT EXISTS (
+                SELECT FROM (VALUES
+                  ${process.env.TAUKEI_TABLE_LAB==="synthetic" ? `
+                  ((SELECT oid::regprocedure FROM pg_proc WHERE pronamespace='table_lab'::regnamespace
+                    AND proname='capture_count' AND pronargs=0), false, 'search_path=pg_catalog, public',
+                   '5c362f6eb816d8dfb7e58be7cc59385b724e1fbcf87e699d35d2c20dfce16dce'),
+                  ((SELECT oid::regprocedure FROM pg_proc WHERE pronamespace='table_lab'::regnamespace
+                    AND proname='immutable_audit_row' AND pronargs=0), false, 'search_path=pg_catalog',
+                   'c1b552aa128b878944b5ecd1ff0ed6a47ff72482a41847eda2be7d91b38c9e4e'),
+                  ` : ""}
+                  (to_regprocedure('public.guard_event_destination()'), false, 'search_path=pg_catalog, public',
+                   'a46a159f222c72787d790494f0176cee317a1c7c46d154f3fe8729a906deb40d'),
+                  (to_regprocedure('public.taukei_publish_ticket()'), true, 'search_path=pg_catalog, public, pg_temp',
+                   'd8b9d89fc35acfc65a25e7867d2f98a7aa4508b8488ffccc7caa59d49b5aa2e9'),
+                  (to_regprocedure('public.taukei_route_ticket()'), true, 'search_path=pg_catalog, public',
+                   '3ea8a66971d4fcac8f2e06c33af2e99a706a314fe5ba2d1c22000df5c71ff026'),
+                  (to_regprocedure('public.taukei_project_ticket(public.outbox_events)'), true, 'search_path=pg_catalog, public, pg_temp',
+                   'a98ed24845bedc00293146b72297a2131a28f9a8b97f3a5ce1e90f83b56e4a59')
+                ) expected(id,definer,path,digest)
+                LEFT JOIN pg_proc p ON p.oid=expected.id
+                WHERE p.oid IS NULL OR p.prosecdef<>expected.definer
+                  OR p.proowner<>(SELECT relowner FROM pg_class WHERE oid=t.tgrelid)
+                  OR has_function_privilege(current_user,p.oid,'EXECUTE')
+                  OR p.provolatile <> 'v'
+                  OR p.prolang<>(SELECT oid FROM pg_language WHERE lanname='plpgsql')
+                  OR p.proconfig IS DISTINCT FROM ARRAY[expected.path]
+                  OR encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')<>expected.digest)
+              AND ARRAY(SELECT a.attname::text FROM unnest(t.tgattr) k(num)
+                JOIN pg_attribute a ON a.attrelid=t.tgrelid AND a.attnum=k.num
+                ORDER BY a.attname)=ARRAY['status'])
+          AND EXISTS (SELECT FROM pg_trigger t
+            WHERE t.tgrelid='public.outbox_events'::regclass AND t.tgname='event_destination'
+              AND t.tgfoid=to_regprocedure('public.guard_event_destination()')
+              AND t.tgtype=19 AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal
+              AND t.tgqual IS NULL
+              AND ARRAY(SELECT a.attname::text FROM unnest(t.tgattr) k(num)
+                JOIN pg_attribute a ON a.attrelid=t.tgrelid AND a.attnum=k.num
+                ORDER BY a.attname)=ARRAY['status'])
           AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname=current_user AND
             (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls))
           AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=current_user::regrole)
