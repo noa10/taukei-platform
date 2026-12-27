@@ -307,7 +307,7 @@ fi
    financial_state(){
      local rel query='' join=''
      for rel in drawer_events payments receipts payment_allocations shifts intent_authority cash_intents checkouts checkout_requests orders order_items outbox_events no_cash_releases retired_idempotency_keys order_number_seq receipt_number_seq table_lab.{print_jobs,service,ledger,payments,allocations,proposals,retired_proposals,resolutions,count_basis}; do
-       query="$query$join SELECT '$rel',to_jsonb(t) FROM (SELECT * FROM $rel) t"
+       query="$query$join SELECT '$rel',to_jsonb(t) FROM (SELECT * FROM ${rel/drawer_events/${1:-drawer_events}}) t"
        join=' UNION ALL'
      done
      sql -c "$query ORDER BY 1,2"
@@ -316,9 +316,16 @@ fi
    assert_closed(){
      node tests/rotation.mjs other 6 503 identity
      OBSERVED="$observed" PROPOSAL_ID="$proposal" DRAWER_CHECK=unavailable node tests/drawer.mjs
-     financial_state >"$scratch/after"
+     financial_state "$@" >"$scratch/after"
      cmp "$scratch/before" "$scratch/after"
    }
+   # Keep the original snapshot label while reading the renamed table.
+   sql -c 'ALTER TABLE public.drawer_events RENAME TO drill_missing_events'
+   node tests/rotation.mjs other 6 503 ready
+   assert_closed drill_missing_events
+   sql -c 'ALTER TABLE public.drill_missing_events RENAME TO drawer_events'
+   test "$(table_meta)" = "$original_tables"
+   node tests/rotation.mjs other 6 200 ready
    # A strict installation must fail closed without its drawer entry point.
    sql -c "ALTER FUNCTION $drawer_fn RENAME TO drill_missing_drawer"
    assert_closed

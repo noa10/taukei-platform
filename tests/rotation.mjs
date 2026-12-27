@@ -20,7 +20,7 @@ async function call(path,code,keyOverride){
   const previous=key
   if(keyOverride!==undefined)key=keyOverride
   try {
-    const lookup=path==='auth/identity'||path.startsWith('checkouts/')||path.startsWith('cash/intents/')
+    const lookup=path==='health/ready'||path==='auth/identity'||path.startsWith('checkouts/')||path.startsWith('cash/intents/')
     const method=lookup?'GET':'POST'
     const req=request('https://127.0.0.1:'+API_PORT+'/api/v1/'+path,{
       method,agent:false,ca:load('ca.crt'),key:load(device+'.key'),cert:load(device+'.crt'),
@@ -76,7 +76,8 @@ if(mode==='lookup'){
     const saved=JSON.parse(read(file,'utf8'))
     assert.deepEqual(await call('checkouts/'+saved.checkoutId,200),saved.result)
   }
-}else if(mode==='identity'){await call('auth/identity',Number(process.argv[4]))}
+}else if(mode==='ready'){await call('health/ready',Number(expected))}
+else if(mode==='identity'){await call('auth/identity',Number(process.argv[4]))}
 else if(mode==='prepare'){
   const result=await call('cash/intents',Number(expected))
   assert.equal(result.state,'prepared')
