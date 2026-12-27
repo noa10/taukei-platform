@@ -93,3 +93,20 @@ Agree recovery time and data-loss targets before testing. Fence writers, restore
 ## T73 · Pilot decision
 
 Prepare a supported build matrix, rollback owner and incident contact. Obtain separate authorization before signed builds, hardware, real cash or production. Require witnessed installed upgrades, disconnect recovery, paper custody and drawer reconciliation before a pilot decision. Deployment remains a separate decision.
+
+### Single-outlet operator rehearsal
+
+Use disposable test data. Record the server commit, installed client build, outlet, operator, witness, device and printer model. Retain redacted journal, receipt, print-job and ledger identifiers. A host fixture alone cannot qualify an installed build.
+
+| Exercise | Required observation |
+|---|---|
+| Reconcile the shift | RM200 opening plus RM85 web and RM15 counter gives RM300. Compare the ledger, drawer report and CSV. |
+| Interrupt checkout after commit | Reopen and recover the original receipt through authenticated lookup. No second settlement, cash collection or change handover. |
+| Interrupt count before and after submission | Reopen and verify the original count evidence. Replay the same command and confirm one count. |
+| Count RM299.99 in a separate run | The one-sen shortage remains on hold after restart. Verify independent authorized reconciliation. |
+| Disconnect the mock printer before send, mid-write and after send before acknowledgement | Preserve the job. Never automatically resend an uncertain delivery. Require an authorized copy with actor, reason, distinct request ID and copy marker. Compare payment and drawer records. |
+| Switch outlet, revoke credentials or downgrade with a held checkout | Reject incompatible access and preserve the journal without creating a sale. |
+
+Stop on any unexplained difference or uncertain payment, journal, cash, change or print state. Retain evidence for manager review. Record operator and witness decisions separately. Signing, physical tests and production require separate authorization.
+
+Strict drawer readiness expects the same migration owner for public.installations, public.drawer_events and the drawer function. Verify the installation owner against the deployment record before testing. The consistency check cannot detect coordinated reassignment of all three objects.

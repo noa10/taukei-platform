@@ -240,6 +240,9 @@ export class DatabaseService implements OnModuleDestroy {
           AND (NOT $5 OR EXISTS (
             SELECT FROM pg_proc p WHERE p.oid=to_regprocedure($6::text)
               AND p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.drawer_events'::regclass)
+              -- The drawer and its wrapper can change hands together. Require
+              -- the installation migration owner independently of both.
+              AND p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)
               AND p.prosecdef AND p.provolatile='v'
               AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
               AND p.proconfig=ARRAY['search_path=pg_catalog, public']

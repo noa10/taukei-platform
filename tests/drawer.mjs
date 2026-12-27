@@ -24,6 +24,19 @@ async function drawer(data,code=data?201:200,cashier=false,csv=false,endpoint='c
   assert.equal(res.statusCode,code,body.code)
   return body
 }
+if(process.env.DRAWER_CHECK==='observe'){
+  const held=await drawer(undefined,200,'owner')
+  assert.ok(held.observed)
+  console.log(held.observed)
+  process.exit(0)
+}
+if(process.env.DRAWER_CHECK==='unavailable'){
+  assert.ok(process.env.OBSERVED && process.env.PROPOSAL_ID)
+  await drawer({kind:'retire',installationId:SITE,eventId:process.env.PROPOSAL_ID,
+    observed:process.env.OBSERVED,amountSen:-1,reason:'Replace revoked manager proposal'},503,'owner')
+  console.log('Retirement refused 503')
+  process.exit(0)
+}
 if(process.env.DRAWER_CHECK==='retire'){
   const held=await drawer(undefined,200,'owner')
   const request={kind:'retire',installationId:SITE,eventId:process.env.PROPOSAL_ID,

@@ -287,21 +287,50 @@ fi
  fi
  if [ "$active" != yes ]; then sql <tests/check-resolved.sql; fi
  if [[ $SITE = b && $active != yes && $hop = back ]]; then
+   sql -c "DELETE FROM table_lab.resolutions WHERE manager='staff-witness-a';
+     UPDATE staff SET active=false WHERE id IN (SELECT proposer FROM table_lab.proposals)"
+   drawer_fn='public.api_drawer(text,text,text,integer,text,timestamptz,text,text,uuid,integer,text,text)'
+   drawer_owner=$(sql -c "SELECT quote_ident(pg_get_userbyid(proowner)) FROM pg_proc WHERE oid='$drawer_fn'::regprocedure")
+   drawer_meta(){ sql -c "SELECT proowner,proacl,pg_get_functiondef(oid) FROM pg_proc WHERE oid='$drawer_fn'::regprocedure"; }
+   original_meta=$(drawer_meta)
+   proposal=$(sql -c 'SELECT id FROM table_lab.proposals')
+   observed=$(DRAWER_CHECK=observe node tests/drawer.mjs)
+   financial_state(){
+     local rel query='' join=''
+     for rel in drawer_events payments receipts payment_allocations table_lab.{ledger,payments,allocations,proposals,retired_proposals,resolutions,count_basis}; do
+       query="$query$join SELECT '$rel',to_jsonb(t) FROM $rel t"
+       join=' UNION ALL'
+     done
+     sql -c "$query ORDER BY 1,2"
+   }
+   financial_state >"$scratch/before"
+   assert_closed(){
+     node tests/rotation.mjs other 6 503 identity
+     OBSERVED="$observed" PROPOSAL_ID="$proposal" DRAWER_CHECK=unavailable node tests/drawer.mjs
+     financial_state >"$scratch/after"
+     cmp "$scratch/before" "$scratch/after"
+   }
+   sql -c "CREATE ROLE drill_owner NOLOGIN; ALTER TABLE public.drawer_events OWNER TO drill_owner;
+     ALTER FUNCTION $drawer_fn OWNER TO drill_owner"
+   assert_closed
+   sql -c "ALTER TABLE public.drawer_events OWNER TO $drawer_owner;
+     ALTER FUNCTION $drawer_fn OWNER TO $drawer_owner; DROP ROLE drill_owner"
+   node tests/rotation.mjs other 6 200 identity
    for table in count_basis retired_proposals; do
      sql -c "ALTER TABLE table_lab.$table DISABLE TRIGGER ${table}_immutable"
-     node tests/rotation.mjs other 6 503 identity
+     assert_closed
      sql -c "ALTER TABLE table_lab.$table ENABLE TRIGGER ${table}_immutable"
      node tests/rotation.mjs other 6 200 identity
    done
    # Same signature and grants, but 0019 does not handle archive conflicts.
    sql -f db/migrations/0019_serialize_retirement.sql
-   node tests/rotation.mjs other 6 503 identity
+   assert_closed
    sql -f db/migrations/0020_archive_conflict.sql
    node tests/rotation.mjs other 6 200 identity
    for change in 'SECURITY INVOKER' 'STABLE' 'SET search_path=pg_catalog' 'OWNER TO taukei_app'; do
-     sql -c "ALTER FUNCTION public.api_drawer $change"
-     node tests/rotation.mjs other 6 503 identity
-     sql -c 'ALTER FUNCTION public.api_drawer OWNER TO CURRENT_USER'
+     sql -c "ALTER FUNCTION $drawer_fn $change"
+     assert_closed
+     sql -c "ALTER FUNCTION $drawer_fn OWNER TO $drawer_owner"
      sql -f db/migrations/0020_archive_conflict.sql
      node tests/rotation.mjs other 6 200 identity
    done
@@ -309,18 +338,18 @@ fi
    for fn in capture_count immutable_audit_row; do
      definition=$(sql -c "SELECT pg_get_functiondef('table_lab.$fn()'::regprocedure)")
      sql -c "ALTER FUNCTION table_lab.$fn() SECURITY DEFINER"
-     node tests/rotation.mjs other 6 503 identity
+     assert_closed
      sql -c "$definition"
      node tests/rotation.mjs other 6 200 identity
      sql -c "${definition/BEGIN/BEGIN NULL;}"
-     node tests/rotation.mjs other 6 503 identity
+     assert_closed
      sql -c "$definition"
      node tests/rotation.mjs other 6 200 identity
    done
+   test "$(drawer_meta)" = "$original_meta"
+   test "$(DRAWER_CHECK=observe node tests/drawer.mjs)" = "$observed"
    # Delay archive insertion on the disposable final copy so both requests overlap.
    sql <<'SQL'
-DELETE FROM table_lab.resolutions WHERE manager='staff-witness-a';
-UPDATE staff SET active=false WHERE id IN (SELECT proposer FROM table_lab.proposals);
 CREATE FUNCTION table_lab.delay_archive() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF pg_trigger_depth()=1 THEN
