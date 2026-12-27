@@ -144,6 +144,29 @@ export class DatabaseService implements OnModuleDestroy {
               AND t.tgfoid=to_regprocedure('public.taukei_publish_ticket()')
               AND t.tgtype=17 AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal
               AND t.tgqual IS NOT NULL
+              AND t.tgnargs=0
+              AND pg_get_triggerdef(t.oid) =
+                'CREATE TRIGGER publish_ticket AFTER UPDATE OF status ON public.outbox_events FOR EACH ROW WHEN ((new.status = ''published''::text)) EXECUTE FUNCTION taukei_publish_ticket()'
+              -- Pin the four LF-normalized PL/pgSQL bodies from 0004_kitchen.sql and 0014_lifecycle.sql.
+              AND NOT EXISTS (
+                SELECT FROM (VALUES
+                  (to_regprocedure('public.guard_event_destination()'), false, 'search_path=pg_catalog, public',
+                   'a46a159f222c72787d790494f0176cee317a1c7c46d154f3fe8729a906deb40d'),
+                  (to_regprocedure('public.taukei_publish_ticket()'), true, 'search_path=pg_catalog, public, pg_temp',
+                   'd8b9d89fc35acfc65a25e7867d2f98a7aa4508b8488ffccc7caa59d49b5aa2e9'),
+                  (to_regprocedure('public.taukei_route_ticket()'), true, 'search_path=pg_catalog, public',
+                   '3ea8a66971d4fcac8f2e06c33af2e99a706a314fe5ba2d1c22000df5c71ff026'),
+                  (to_regprocedure('public.taukei_project_ticket(public.outbox_events)'), true, 'search_path=pg_catalog, public, pg_temp',
+                   'a98ed24845bedc00293146b72297a2131a28f9a8b97f3a5ce1e90f83b56e4a59')
+                ) expected(id,definer,path,digest)
+                LEFT JOIN pg_proc p ON p.oid=expected.id
+                WHERE p.oid IS NULL OR p.prosecdef<>expected.definer
+                  OR p.proowner<>(SELECT relowner FROM pg_class WHERE oid=t.tgrelid)
+                  OR has_function_privilege(current_user,p.oid,'EXECUTE')
+                  OR p.provolatile <> 'v'
+                  OR p.prolang<>(SELECT oid FROM pg_language WHERE lanname='plpgsql')
+                  OR p.proconfig IS DISTINCT FROM ARRAY[expected.path]
+                  OR encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')<>expected.digest)
               AND ARRAY(SELECT a.attname::text FROM unnest(t.tgattr) k(num)
                 JOIN pg_attribute a ON a.attrelid=t.tgrelid AND a.attnum=k.num
                 ORDER BY a.attname)=ARRAY['status'])

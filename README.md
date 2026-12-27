@@ -176,6 +176,19 @@ rollback remain separate gates.
 
 ### Existing synthetic volumes and readiness
 
+Kitchen readiness checks the canonical PostgreSQL trigger definition for
+`publish_ticket` and the installed routing, destination, publication and
+projection functions. Each must have the outbox table owner, the expected
+execution mode and search path, and no direct execute grant to the app.
+The API compares SHA-256 of the UTF-8 function body (between the dollar
+quotes, retaining leading and trailing newlines, CRLF converted to LF)
+against migration 0004 for publication and projection and 0014 for routing
+and destination. Update these constants with any intentional function change.
+Even equivalent formatting changes or PostgreSQL deparser changes can cause
+503. Verify a clean installation and a restore before upgrading PostgreSQL.
+Use the disposable native smoke test to check readiness and worker recovery.
+
+
 Docker initialization runs once. Keep the same project name, volume and credentials.
 Stop traffic, drain the outbox, stop API and worker, and take an owner backup.
 Verify restoration in isolation before proceeding. Check the installation, bound
