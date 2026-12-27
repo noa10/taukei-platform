@@ -113,7 +113,7 @@ Strict drawer readiness expects the same migration owner for public.payments, pu
 
 Before the strict drawer rehearsal, select the intended database and obtain
 the exact role name from the independent deployment record. Run
-`psql -X -v expected_owner="$RECORDED_OWNER" -f scripts/check-drawer-owner.sql`.
+`psql -X -v expected_db="$RECORDED_DB" -v expected_site="$RECORDED_SITE" -v expected_merchant="$RECORDED_MERCHANT" -v expected_outlet="$RECORDED_OUTLET" -v expected_owner="$RECORDED_OWNER" -f scripts/check-drawer-owner.sql`.
 Stop on any failure. Never derive the expected value from the database being
 checked. This read-only check catches coordinated ownership drift at check
 time. It cannot detect a compromised database administrator or a recreated

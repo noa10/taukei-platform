@@ -50,7 +50,7 @@ sql -f db/migrations/0018_immutable_count_basis.sql
 sql -f db/migrations/0019_serialize_retirement.sql
 sql -f db/migrations/0020_archive_conflict.sql
 # The disposable cluster is initialized with -U postgres above.
-sql -v expected_owner=postgres -f scripts/check-drawer-owner.sql
+sql -v expected_db=taukei -v expected_merchant=merchant-synthetic -v expected_outlet=outlet-synthetic -v expected_site="$SITE" -v expected_owner=postgres -f scripts/check-drawer-owner.sql
 sql <tests/witness.sql
 export KEY_DIR="$scratch/keys"
 mkdir -p "$KEY_DIR/runtime"
@@ -165,7 +165,7 @@ for hop in cut back;do
  started=$(node -p 'process.hrtime.bigint().toString()')
  test "$(sql -c "select rolcanlogin from pg_roles where rolname='taukei_app'")" = f
  test "$(sql -c "select count(*) from pg_stat_activity where usename='taukei_app'")" = 0
- sql -v expected_owner=postgres -f scripts/check-drawer-owner.sql
+ sql -v expected_db=taukei -v expected_merchant=merchant-synthetic -v expected_outlet=outlet-synthetic -v expected_site="$SITE" -v expected_owner=postgres -f scripts/check-drawer-owner.sql
  pg_dump -Fc taukei >"$scratch/dump"
  mkdir "$scratch/s$hop"
  initdb -D "$scratch/$hop" -U postgres -A trust >/dev/null
@@ -178,7 +178,7 @@ for hop in cut back;do
  target -f db/bootstrap/00-runtime-role.sql
  target -c 'ALTER ROLE taukei_app NOLOGIN; REVOKE TEMP ON DATABASE taukei FROM PUBLIC'
  PGHOST="$dest" pg_restore --exit-on-error -d taukei "$scratch/dump"
- target -v expected_owner=postgres -f scripts/check-drawer-owner.sql
+ target -v expected_db=taukei -v expected_merchant=merchant-synthetic -v expected_outlet=outlet-synthetic -v expected_site="$SITE" -v expected_owner=postgres -f scripts/check-drawer-owner.sql
   test "$(target -c "select has_database_privilege('taukei_app',current_database(),'TEMP,CREATE')")" = f
   for table in kitchen_tickets installations outlet_memberships checkouts payment_allocations no_cash_releases retired_idempotency_keys table_lab.count_basis table_lab.retired_proposals table_lab.proposals table_lab.resolutions table_lab.ledger table_lab.print_jobs table_lab.service table_lab.payments table_lab.allocations staff shifts intent_authority cash_intents drawer_events orders order_items payments receipts checkout_requests outbox_events order_number_seq receipt_number_seq; do
     q="select to_jsonb(t) from (select * from $table) t order by 1"

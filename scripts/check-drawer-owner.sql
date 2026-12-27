@@ -6,6 +6,12 @@ SET LOCAL search_path = pg_catalog;
 SELECT EXISTS (
   SELECT FROM pg_roles r
   WHERE r.rolname::text = :'expected_owner'
+    AND current_database()::text = :'expected_db'
+    AND EXISTS (
+      SELECT FROM public.installations
+      WHERE installation_id = :'expected_site' AND active
+        AND merchant_id = :'expected_merchant' AND outlet_id = :'expected_outlet'
+    )
     AND r.oid <> 'taukei_app'::regrole
     AND (SELECT count(*) FROM pg_class c
          WHERE c.oid IN ('public.installations'::regclass,
