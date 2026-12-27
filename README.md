@@ -311,7 +311,7 @@ The kitchen subscribes before the cutover worker publishes both orders and compa
 ### Rehearse application rollback on the current schema
 
 Build both entrypoints from the same trusted checkout of c42adda. Keep migration
-0018 and 0019 applied. The shell harness requires Perl POSIX setsid. With the same local prerequisites as above, run the following
+0018 through 0020 applied. The shell harness requires Perl POSIX setsid. With the same local prerequisites as above, run the following
 in a fresh shell with a private writable directory outside the drill scratch tree.
 
 ```sh

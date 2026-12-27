@@ -149,9 +149,17 @@ export class DatabaseService implements OnModuleDestroy {
               AND t.tgnargs=0
               AND pg_get_triggerdef(t.oid) =
                 'CREATE TRIGGER publish_ticket AFTER UPDATE OF status ON public.outbox_events FOR EACH ROW WHEN ((new.status = ''published''::text)) EXECUTE FUNCTION taukei_publish_ticket()'
-              -- Pin the four LF-normalized PL/pgSQL bodies from 0004_kitchen.sql and 0014_lifecycle.sql.
+              -- Pin LF-normalized bodies from 0004, 0014 and synthetic 0017/0018.
               AND NOT EXISTS (
                 SELECT FROM (VALUES
+                  ${process.env.TAUKEI_TABLE_LAB==="synthetic" ? `
+                  ((SELECT oid::regprocedure FROM pg_proc WHERE pronamespace='table_lab'::regnamespace
+                    AND proname='capture_count' AND pronargs=0), false, 'search_path=pg_catalog, public',
+                   '5c362f6eb816d8dfb7e58be7cc59385b724e1fbcf87e699d35d2c20dfce16dce'),
+                  ((SELECT oid::regprocedure FROM pg_proc WHERE pronamespace='table_lab'::regnamespace
+                    AND proname='immutable_audit_row' AND pronargs=0), false, 'search_path=pg_catalog',
+                   'c1b552aa128b878944b5ecd1ff0ed6a47ff72482a41847eda2be7d91b38c9e4e'),
+                  ` : ""}
                   (to_regprocedure('public.guard_event_destination()'), false, 'search_path=pg_catalog, public',
                    'a46a159f222c72787d790494f0176cee317a1c7c46d154f3fe8729a906deb40d'),
                   (to_regprocedure('public.taukei_publish_ticket()'), true, 'search_path=pg_catalog, public, pg_temp',

@@ -28,6 +28,11 @@ if(process.env.DRAWER_CHECK==='retire'){
   const held=await drawer(undefined,200,'owner')
   const request={kind:'retire',installationId:SITE,eventId:process.env.PROPOSAL_ID,
     observed:held.observed,amountSen:-1,reason:'Replace revoked manager proposal'}
+  if(process.env.FORCE_CONFLICT==='yes'){
+    await drawer(request,409,'owner')
+    console.log('Injected archive conflict 409')
+    process.exit(0)
+  }
   const [first,retry]=await Promise.all([drawer(request,201,'owner'),drawer(request,201,'owner')])
   assert.equal(first.retiredProposalId,request.eventId)
   assert.deepEqual(first,retry)

@@ -48,6 +48,7 @@ sql -f db/migrations/0016_drawer_witness.sql
 sql -f db/migrations/0017_count_basis.sql
 sql -f db/migrations/0018_immutable_count_basis.sql
 sql -f db/migrations/0019_serialize_retirement.sql
+sql -f db/migrations/0020_archive_conflict.sql
 sql <tests/witness.sql
 export KEY_DIR="$scratch/keys"
 mkdir -p "$KEY_DIR/runtime"
@@ -292,14 +293,41 @@ fi
      sql -c "ALTER TABLE table_lab.$table ENABLE TRIGGER ${table}_immutable"
      node tests/rotation.mjs other 6 200 identity
    done
+   # Preserve trigger metadata while changing each routine on the disposable copy.
+   for fn in capture_count immutable_audit_row; do
+     definition=$(sql -c "SELECT pg_get_functiondef('table_lab.$fn()'::regprocedure)")
+     sql -c "ALTER FUNCTION table_lab.$fn() SECURITY DEFINER"
+     node tests/rotation.mjs other 6 503 identity
+     sql -c "$definition"
+     node tests/rotation.mjs other 6 200 identity
+     sql -c "${definition/BEGIN/BEGIN NULL;}"
+     node tests/rotation.mjs other 6 503 identity
+     sql -c "$definition"
+     node tests/rotation.mjs other 6 200 identity
+   done
    # Delay archive insertion on the disposable final copy so both requests overlap.
    sql <<'SQL'
 DELETE FROM table_lab.resolutions WHERE manager='staff-witness-a';
 UPDATE staff SET active=false WHERE id IN (SELECT proposer FROM table_lab.proposals);
 CREATE FUNCTION table_lab.delay_archive() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN PERFORM pg_sleep(1); RETURN NEW; END $$;
+BEGIN
+  IF pg_trigger_depth()=1 THEN
+    INSERT INTO table_lab.retired_proposals SELECT NEW.*;
+  END IF;
+  RETURN NEW;
+END $$;
 CREATE TRIGGER delay_archive BEFORE INSERT ON table_lab.retired_proposals
   FOR EACH ROW EXECUTE FUNCTION table_lab.delay_archive();
+SQL
+   # Force a competing key after lookup. Even a matching injected row must
+   # not cause the losing insert to consume the proposal.
+   PROPOSAL_ID=$(sql -c 'SELECT id FROM table_lab.proposals') FORCE_CONFLICT=yes DRAWER_CHECK=retire node tests/drawer.mjs
+   test "$(sql -c 'SELECT count(*) FROM table_lab.proposals')" = 1
+   test "$(sql -c 'SELECT count(*) FROM table_lab.retired_proposals')" = 1
+   sql <<'SQL'
+TRUNCATE table_lab.retired_proposals;
+CREATE OR REPLACE FUNCTION table_lab.delay_archive() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN PERFORM pg_sleep(1); RETURN NEW; END $$;
 SQL
    PROPOSAL_ID=$(sql -c 'SELECT id FROM table_lab.proposals') DRAWER_CHECK=retire node tests/drawer.mjs
    test "$(sql -c 'SELECT count(*) FROM table_lab.retired_proposals')" = 1
