@@ -56,10 +56,13 @@ test('local drill evidence survives restart and acknowledgement is scoped and si
   const delivery=await promisify(execFile)(process.execPath,
     ['tests/drill-alert.mjs','deliver','a',id,transfer],{env:receiver})
   assert.equal(delivery.stdout,'Delivered a '+id+'\n')
+  const inspected=await promisify(execFile)(process.execPath,
+    ['tests/drill-alert.mjs','inspect','a',id],{env:receiver,encoding:'buffer'})
+  assert.deepEqual(inspected.stdout,challenge)
   assert.equal(row().acknowledged,null)
   writeFileSync(sig,sign(null,challenge,generateKeyPairSync('ed25519').privateKey))
   call(1,'ack','a',id,sig)
-  writeFileSync(sig,sign(null,challenge,privateKey))
+  writeFileSync(sig,sign(null,inspected.stdout,privateKey))
   call(1,'ack','b',id,sig)
   const connection = new DatabaseSync(env.DRILL_ALERT_DB)
   connection.exec("CREATE TRIGGER fail_ack BEFORE UPDATE OF acknowledged ON drills BEGIN SELECT RAISE(ABORT,'fault'); END")
@@ -156,7 +159,14 @@ test('isolated receiver verifies signed alerts and persists one copy across retr
   publish(env.DRILL_SOURCE_PUBLIC_KEY,producer)
   writeFileSync(file,issue(38))
   await assert.rejects(deliver(),/Conflicting delivery/)
-  const db=new DatabaseSync(env.DRILL_INBOX_DB,{readOnly:true})
+  const inspect=(site)=>promisify(execFile)(process.execPath,
+    ['tests/drill-alert.mjs','inspect',site,id],{env})
+  await assert.rejects(inspect('b'),/Missing delivery/)
+  const db=new DatabaseSync(env.DRILL_INBOX_DB)
   try { assert.deepEqual(db.prepare('SELECT challenge FROM inbox').all().map(r=>r.challenge),[first]) }
   finally { db.close() }
+  const corrupt=new DatabaseSync(env.DRILL_INBOX_DB)
+  try { corrupt.prepare('UPDATE inbox SET challenge=?').run(first.replace('"status":37','"status":39')) }
+  finally { corrupt.close() }
+  await assert.rejects(inspect('a'),error=>error.stdout==='' && /Invalid alert source/.test(error.stderr))
 })

@@ -358,6 +358,12 @@ path in a private directory. Run
 A verified first delivery prints Delivered. An identical retry prints
 Duplicate without changing the first receipt time. Conflicting content
 for a stored run fails. Delivery never acknowledges or clears the failure.
+On the receiver, run
+`node tests/drill-alert.mjs inspect a "$RUN_UUID" > reviewed.json`.
+Only proceed on exit zero. This rechecks the stored challenge against both
+trusted keys and the expected site and run. Compare the failure with independent
+evidence before externally signing the exact reviewed.json bytes. Return the
+signature to the journal host for the ack and verify steps above.
 The inbox clock is unsigned. This local exercise leaves network transport,
 operator receipt and escalation timing unverified.
 
