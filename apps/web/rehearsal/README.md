@@ -22,7 +22,7 @@ The lab trusts the API to write the JSON document, serializes commands per site 
 
 ## Synthetic shift and print queue
 
-Use fresh disposable projects only. The rotation script installs 0015 through 0018 after 0012, before any payments. Outside the disposable import test below, keep this profile limited to empty fixtures. Each table payment must bind to exactly one open cashier shift. The manager drawer projection adds the two distinct payment sources once each. It does not move table orders into the register ledger. The existing daily sales export is register-only. For a completed synthetic shift, use the manager bearer endpoint GET /api/v1/cash/drawer/:id/report.csv. It reports one row in sen. A variance closes the shift on hold. The installation-wide hold blocks new shifts and sales until a separate owner witnesses the manager proposal.
+Use fresh disposable projects only. The rotation script installs 0015 through 0019 after 0012, before any payments. Outside the disposable import test below, keep this profile limited to empty fixtures. Each table payment must bind to exactly one open cashier shift. The manager drawer projection adds the two distinct payment sources once each. It does not move table orders into the register ledger. The existing daily sales export is register-only. For a completed synthetic shift, use the manager bearer endpoint GET /api/v1/cash/drawer/:id/report.csv. It reports one row in sen. A variance closes the shift on hold. The installation-wide hold blocks new shifts and sales until a separate owner witnesses the manager proposal.
 
 Run the rotation drill with TABLE_BROWSER=yes for Chrome coverage. After that separate fixture is cleared, the drill expects three table allocations totaling RM85 and one API counter receipt for RM15. Two opposite RM5 test movements cancel out. With RM200 opening, site A balances at RM300. Site B runs separately and deliberately counts one sen short. This does not exercise a simultaneous untouched second site, a physical count or Flutter.
 
@@ -73,3 +73,5 @@ Apply 0018_immutable_count_basis.sql after 0017 with writers stopped and the sam
 If the proposing manager's authorization has lapsed, a separate owner who did not count can POST `kind=retire` with the pending proposal's eventId, the current observed value, installationId, signed variance in amountSen and a retirement reason. Preserve these fields for exact retry. The server archives the old proposal under its count ID and returns retiredProposalId. Read the drawer again after any lost response. A valid proposal cannot be retired this way.
 
 Retirement leaves the discrepancy on hold. An authorized manager must propose under a fresh UUID for the same count and an independent owner must witness that proposal. Never reuse the retired ID. The counted shift stays closed and any checkout custody hold is separate.
+
+Apply 0019_serialize_retirement.sql after 0018 before enabling concurrent owner retries.

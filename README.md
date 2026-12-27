@@ -311,7 +311,7 @@ The kitchen subscribes before the cutover worker publishes both orders and compa
 ### Rehearse application rollback on the current schema
 
 Build both entrypoints from the same trusted checkout of c42adda. Keep migration
-0018 applied. With the same local prerequisites as above, run the following
+0018 and 0019 applied. The shell harness requires Perl POSIX setsid. With the same local prerequisites as above, run the following
 in a fresh shell with a private writable directory outside the drill scratch tree.
 
 ```sh
@@ -326,14 +326,19 @@ node tests/drill-alert.mjs list b
 The first restored cluster runs the prior API and worker. The return cluster runs
 the current pair and replays the sale committed by the prior API. Do not use
 3d45a51 for the current kitchen client. Its stream lacks authenticated heartbeat
-events. This rehearsal covers checkout and publication compatibility only.
+events. The active drill checks scope and heartbeat before replay on each restored API. This rehearsal covers checkout and publication compatibility only.
 
 The optional SQLite journal records one row per site run after preflight.
 A null finish time requires investigation. Nonzero status indicates a failed
-run. Acknowledge a failure once with
-`node tests/drill-alert.mjs ack a RUN_UUID synthetic-reviewer`.
-This local label is self-reported. Acknowledgement leaves the failure intact
-and cannot change checkout state. There is no external notification service.
+run. To enable local acknowledgement, set DRILL_OPERATOR_PUBLIC_KEY before
+starting the drill to a trusted Ed25519 public PEM path. Runs without a pinned
+key cannot be acknowledged. Save the exact output (including final newline)
+of `node tests/drill-alert.mjs challenge a RUN_UUID`. Have the designated
+operator review and sign those bytes externally with Ed25519. Submit the raw
+signature file with `node tests/drill-alert.mjs ack a RUN_UUID SIGNATURE_FILE`.
+Use list to confirm the recorded key fingerprint after a lost response.
+This proves possession of the pinned key under a trusted local setup.
+It does not enforce staff revocation or deliver notifications.
 Protect the file with host permissions. Run `node --test tests/drill-alert.test.mjs`
 to check failure, scope and duplicate handling.
 

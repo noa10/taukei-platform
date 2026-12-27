@@ -91,6 +91,7 @@ SQL
   history_sql -f /fixtures/migrations/0017_count_basis.sql
   history_sql <tests/legacy-retirement.sql
   history_sql -f /fixtures/migrations/0018_immutable_count_basis.sql
+  history_sql -f /fixtures/migrations/0019_serialize_retirement.sql
   history_sql <tests/legacy-retirement-check.sql
   test -n "$legacy"
   test "$legacy" = "$(history_sql -c 'SELECT to_jsonb(r) FROM table_lab.resolutions r')"
@@ -102,6 +103,7 @@ SQL
   sql -f /fixtures/migrations/0016_drawer_witness.sql
   sql -f /fixtures/migrations/0017_count_basis.sql
   sql -f /fixtures/migrations/0018_immutable_count_basis.sql
+  sql -f /fixtures/migrations/0019_serialize_retirement.sql
   sql <tests/witness.sql
   if [ "$SITE" = a ]; then
     control_dc(){ (export SITE=b API_PORT=3102; project="$image-control"; dc "$@"); }

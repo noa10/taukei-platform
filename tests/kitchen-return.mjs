@@ -18,7 +18,7 @@ function open(path){
 const stream=await open('stream')
 assert.equal(stream.statusCode,200)
 const cut=process.argv[5]==='cut'
-let timed=false
+let timed=false,timedCut=false
 const events=new Map()
 let pending='',ready=false,heartbeat=false
 stream.setEncoding('utf8')
@@ -33,9 +33,9 @@ for await(const chunk of stream){
       assert.deepEqual(data,{installationId:SITE,outletId:'outlet-synthetic'})
       if(fields.event==='ready'){
         ready=true
-        if(cut)writeFileSync(file+'.ready','ok',{flag:'wx'})
+
         if(!timed&&process.env.DRILL_STARTED){assertWithinBudget(process.env.DRILL_STARTED,SITE+' kitchen-return SSE ready');timed=true}
-      }else heartbeat=true
+      }else { assert.ok(ready); heartbeat=true }
     }else{
       assert.ok(ready&&cut)
       assert.equal(fields.event,'order.updated')
@@ -44,9 +44,16 @@ for await(const chunk of stream){
       events.set(data.orderId,data)
     }
   }
+  if(cut&&ready&&heartbeat&&!timedCut){writeFileSync(file+'.ready','ok',{flag:'wx'});timedCut=true}
   if(ready&&heartbeat&&(!cut||events.size===Number(count)))break
 }
 assert.ok(ready&&heartbeat)
+if(process.argv[5]==='compat'){
+  stream.destroy()
+  clearTimeout(timer)
+  console.log(SITE,'scoped heartbeat compatibility passed before checkout')
+  process.exit(0)
+}
 const response=await open('tickets')
 console.log("snapshot",response.statusCode)
 assert.equal(response.statusCode,200)

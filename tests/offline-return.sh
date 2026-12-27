@@ -47,6 +47,7 @@ sql -f db/migrations/0015_lab_print.sql
 sql -f db/migrations/0016_drawer_witness.sql
 sql -f db/migrations/0017_count_basis.sql
 sql -f db/migrations/0018_immutable_count_basis.sql
+sql -f db/migrations/0019_serialize_retirement.sql
 sql <tests/witness.sql
 export KEY_DIR="$scratch/keys"
 mkdir -p "$KEY_DIR/runtime"
@@ -66,7 +67,8 @@ done
   sql -c "UPDATE outlet_memberships SET active=false WHERE staff_id='staff-cashier-a'"
   sql -c "UPDATE outlet_memberships SET active=true WHERE staff_id='staff-cashier-a'"
 export PORT=$API_PORT INSTALLATION_ID=$SITE API_ALLOWED_HOSTS=127.0.0.1:$API_PORT AUTH_JWT_SECRET=$JWT_KEY
-export DATABASE_URL="postgres://taukei_app:$APP_PASSWORD@localhost/taukei?host=$scratch" TAUKEI_TABLE_LAB=synthetic TAUKEI_DRAWER=synthetic TAUKEI_STRICT=required TAUKEI_REQUIRE_TLS=required AUTH_COOKIE_SECURE=true
+socket_uri(){ node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$1"; }
+export DATABASE_URL="postgres://taukei_app:$APP_PASSWORD@localhost/taukei?host=$(socket_uri "$scratch")" TAUKEI_TABLE_LAB=synthetic TAUKEI_DRAWER=synthetic TAUKEI_STRICT=required TAUKEI_REQUIRE_TLS=required AUTH_COOKIE_SECURE=true
 export TAUKEI_MTLS_CA=$KEY_DIR/ca.crt TAUKEI_MTLS_CERT=$KEY_DIR/server.crt TAUKEI_MTLS_KEY=$KEY_DIR/server.key
 TAUKEI_MTLS_PINS=$(openssl x509 -in "$KEY_DIR/other.crt" -noout -sha256 -fingerprint |cut -d= -f2)
 [[ $TAUKEI_MTLS_PINS =~ ^([a-fA-F0-9]{2}:){31}[a-fA-F0-9]{2}$ ]]
@@ -191,7 +193,7 @@ fi
  if PGPASSWORD=$prior psql -U taukei_app -c 'select 1' >"$scratch/reject" 2>&1;then exit 1;fi
  grep -q 'password authentication failed' "$scratch/reject"
  prior=$next
- export DATABASE_URL="postgres://taukei_app:$next@localhost/taukei?host=$dest"
+ export DATABASE_URL="postgres://taukei_app:$next@localhost/taukei?host=$(socket_uri "$dest")"
  entry=apps/api/dist/main.js
  versions=(old new)
  if [[ -n ${PRIOR_API:-} ]]; then
@@ -202,6 +204,7 @@ fi
  wait_api "$scratch/api"
  node tests/rotation.mjs other 6 200 identity
  if [ "$active" = yes ]; then
+   kitchen 0 compat
    node tests/rotation.mjs other 6 200 inspect "$scratch/intent"
    node tests/rotation.mjs other 6 200 lookup "$scratch/first"
    if [ "$hop" = cut ]; then
@@ -287,3 +290,25 @@ fi
  if [ "$active" != yes ]; then sql <tests/check-resolved.sql; fi
  echo "$SITE $hop passed"
 done
+
+# Only after the disposable return copy has passed its final ledger checks.
+if [[ $SITE = b && $active != yes ]]; then
+  sql -c "DELETE FROM table_lab.resolutions WHERE manager='staff-witness-a';
+          UPDATE staff SET active=false WHERE id IN (SELECT proposer FROM table_lab.proposals)"
+  retire="SELECT api_drawer(d.installation_id,i.allowed_host,'staff-witness-a',1,NULL,
+    clock_timestamp(),d.shift_id,'retire',p.id,-1,'Replace revoked manager proposal',
+    d.snapshot->>'observed') FROM drawer_events d JOIN table_lab.proposals p ON p.count_id=d.event_id
+    JOIN installations i USING(installation_id)"
+  # Hold the first receipt uncommitted while the second session enters api_drawer.
+  start_child listener bash -c 'exec psql "$@"' bash -XqAt -v ON_ERROR_STOP=1 -c "BEGIN; $retire; SELECT pg_sleep(2); COMMIT" >"$scratch/first-retire"
+  for i in {1..50}; do
+    [[ $(sql -c "SELECT count(*) FROM pg_stat_activity WHERE wait_event='PgSleep'") = 1 ]] && break
+    sleep .03
+  done
+  sql -c "$retire" >"$scratch/retry-retire"
+  finish_child "$listener"; listener=
+  grep -q retiredProposalId "$scratch/retry-retire"
+  test "$(cat "$scratch/first-retire")" = "$(cat "$scratch/retry-retire")"
+  test "$(sql -c 'SELECT count(*) FROM table_lab.retired_proposals')" = 1
+  echo 'Overlapping retirements returned one identical receipt'
+fi

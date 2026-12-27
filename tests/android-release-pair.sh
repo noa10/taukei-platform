@@ -21,9 +21,16 @@ approved=(
   "$(printf '%s' "$APPROVED_PREVIOUS_SHA256" | tr A-F a-f)"
   "$(printf '%s' "$APPROVED_CANDIDATE_SHA256" | tr A-F a-f)"
 )
+umask 077
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
 index=0
 for apk in "$@"; do
   [[ -f "$apk" && "$apk" != -* ]] || { echo "Artifact missing: $apk" >&2; exit 1; }
+  original=$apk
+  apk="$stage/$((index+1))"
+  cp "$original" "$apk"
+  chmod 400 "$apk"
   digest=$(openssl dgst -sha256 -binary "$apk" | od -An -tx1 | tr -d '[:space:]') || {
     echo "Unable to hash $apk" >&2
     exit 1
@@ -42,6 +49,8 @@ for apk in "$@"; do
   echo "SHA256 $digest"
   report=$(apksigner verify --verbose --print-certs "$apk") || { echo "Unable to verify signature in $apk" >&2; exit 1; }
   grep -Eq '^Verified using v(2|3) scheme .*: true$' <<<"$report"
+  cmp -s "$original" "$apk" || { echo 'Artifact changed' >&2; exit 1; }
+  [[ $(openssl dgst -sha256 -binary "$apk" | od -An -tx1 | tr -d '[:space:]') = "$digest" ]]
   fingerprints=$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' <<<"$report" | tr A-F a-f)
   [[ "$fingerprints" = "$expected" ]] || { echo 'Unexpected signing identity' >&2; exit 1; }
 done

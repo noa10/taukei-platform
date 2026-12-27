@@ -169,11 +169,18 @@ export class KitchenController {
           }
           const tickets = await this.tickets(current);
           if (closed) return;
+          const ids = new Set(tickets.map(ticket => ticket.orderId));
+          if (ids.size !== tickets.length || [...seen.keys()].some(id => !ids.has(id))) {
+            throw new ApiProblem("KITCHEN_PROJECTION_CONFLICT", "Missing or duplicate ticket", 409);
+          }
           deadline.refresh();
           for (const ticket of tickets) {
             const prior = seen.get(ticket.orderId);
             if (prior && (
               ticket.revision < prior.revision ||
+              (ticket.revision === prior.revision && (ticket.stage !== prior.stage ||
+                ticket.eventId !== prior.eventId || ticket.type !== prior.type ||
+                ticket.schemaVersion !== prior.schemaVersion)) ||
               ticket.orderNumber !== prior.orderNumber ||
               ticket.createdAt !== prior.createdAt ||
               JSON.stringify(ticket.items) !== JSON.stringify(prior.items)

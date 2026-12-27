@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {mkdtemp,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
-import {build} from 'vite'
+import {build,normalizePath} from 'vite'
 import {chromium} from 'playwright-core'
 
 const previous=process.env.TAUKEI_PREVIOUS_WEB
@@ -11,7 +11,7 @@ assert(previous && resolve(previous)!==process.cwd(),'Set TAUKEI_PREVIOUS_WEB to
 async function bundle(root) {
   const entry=resolve(root,'src/controller.ts')
   const [result]=await build({configFile:false,plugins:[{name:'test-entry',
-    transform:(code,id)=>id===entry?code+'\nexport {CashierApiError} from "./api"':null,
+    transform:(code,id)=>normalizePath(id)===normalizePath(entry)?code+'\nexport {CashierApiError} from "./api"':null,
   }],logLevel:'error',build:{write:false,
     lib:{entry,name:'Till',formats:['iife']}}})
   return result.output[0].code

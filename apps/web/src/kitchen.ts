@@ -153,6 +153,7 @@ async function connect() {
     signIn.hidden = true
     signOut.hidden = false
     let ready = false
+    let snapshotLoaded = false
     const verify = (value: Session) => {
       if (value.installationId !== expected || value.outletId !== identity.outletId) throw new AccessEnded()
     }
@@ -163,7 +164,14 @@ async function connect() {
       if (recovery.current() !== current) return
       try {
         verify(JSON.parse(event.data))
-        recovery.heartbeat(current)
+        if (!snapshotLoaded) return
+        if (ready) return recovery.heartbeat(current)
+        ready = true
+        recovery.live(current)
+        render(board, current)
+        workspace.hidden = false
+        message.textContent = ""
+        status("Live", true)
       } catch (error) {
         lost(error, current)
       }
@@ -189,12 +197,7 @@ async function connect() {
         if (recovery.current() !== current) return
         verify(snapshot)
         board.merge(snapshot.tickets)
-        ready = true
-        recovery.live(current)
-        render(board, current)
-        workspace.hidden = false
-        message.textContent = ""
-        status("Live", true)
+        snapshotLoaded = true
       } catch (error) {
         lost(error, current)
       }

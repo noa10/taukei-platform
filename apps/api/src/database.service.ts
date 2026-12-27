@@ -112,6 +112,8 @@ export class DatabaseService implements OnModuleDestroy {
               ('table_lab.payments','no_table_on_hold','guard_hold',7),
               ('public.payments','no_sale_on_hold','guard_hold',7),
               ('public.cash_intents','no_intent_on_hold','guard_hold',7),
+              ('table_lab.count_basis','count_basis_immutable','immutable_audit_row',27),
+              ('table_lab.retired_proposals','retired_proposals_immutable','immutable_audit_row',27),
               ('public.drawer_events','capture_count','capture_count',5),
               ('public.drawer_events','serialize_count','guard_hold',7),
               ('public.shifts','no_shift_on_hold','guard_hold',23),

@@ -6,23 +6,17 @@ clusters=()
 start_child() {
   local name=$1
   shift
-  local pidfile pid pgid i
-  pidfile=$(mktemp "${TMPDIR:-/tmp}/taukei-child.XXXXXX")
-  if ! node --input-type=module -e "import {spawn} from 'node:child_process';import fs from 'node:fs';const [file,...args]=process.argv.slice(1);const child=spawn(process.execPath,['tests/child-supervisor.mjs',...args],{detached:true,stdio:'inherit'});fs.writeFileSync(file,String(child.pid));child.unref()" "$pidfile" "$@" || ! pid=$(cat "$pidfile"); then
-    rm -f -- "$pidfile"
-    failed_stop=1
-    echo "ALERT could not start detached child: $*" >&2
-    return 1
-  fi
-  rm -f -- "$pidfile"
-  # spawn(detached) creates a new process group led by the child before it runs.
+  local pid pgid= i
+  # Keep the group leader waitable. A detached grandchild always yields 127.
+  perl -MPOSIX -e 'POSIX::setsid() or die "setsid: $!"; exec @ARGV or exit 127' -- "$@" &
+  pid=$!
   for i in {1..100}; do
     kill -0 "$pid" 2>/dev/null || break
     pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ') || true
     [ "$pgid" = "$pid" ] && break
     sleep 0.02
   done
-  if [ "$pgid" != "$pid" ]; then
+  if [ "$pgid" != "$pid" ] && kill -0 "$pid" 2>/dev/null; then
     failed_stop=1
     echo "ALERT child $pid did not establish its own process group (pgid=$pgid)" >&2
     return 1
@@ -42,7 +36,7 @@ group_signalable() {
 
 # stop_child PID [GRACE_SECONDS]. A nested drill needs longer to stop its own children.
 stop_child() {
-  local child=${1:-} grace=${2:-5} status=0 escalated=0 i statusfile recorded
+  local child=${1:-} grace=${2:-5} status=0 escalated=0 i
   [ -n "$child" ] || return 0
   case "$stopped_pids" in *" $child "*) return 0 ;; esac
   stopped_pids="$stopped_pids$child "
@@ -68,29 +62,11 @@ stop_child() {
     echo "ALERT process group $child survived stop" >&2
     return 1
   fi
-  statusfile="${TMPDIR:-/tmp}/taukei-child-status-$child"
-  if [ -s "$statusfile" ]; then
-    recorded=$(cat "$statusfile")
-    rm -f -- "$statusfile"
-    case "$recorded" in
-      0|143|127) ;;
-      137) [ "$escalated" = 1 ] || {
-        failed_stop=1
-        echo "ALERT child $child exited with unexpected status $recorded" >&2
-        return 1
-      } ;;
-      *)
-        failed_stop=1
-        echo "ALERT child $child exited with unexpected status $recorded" >&2
-        return 1
-        ;;
-    esac
-  fi
   # 0 and 143 (SIGTERM) are normal drill stops. 137 is accepted only after our KILL
-  # escalation; 127 means the child was already reaped. Any other exit means the
+  # escalation; 127 is ambiguous and must fail closed. Any other exit means the
   # child failed independently and must fail the drill.
   case "$status" in
-    0|143|127) return 0 ;;
+    0|143) return 0 ;;
     137) [ "$escalated" = 1 ] && return 0 ;;
   esac
   failed_stop=1
@@ -99,12 +75,11 @@ stop_child() {
 }
 
 # finish_child PID: wait for a child that should end by itself, confirm its group is gone,
-# and return the status recorded by its supervisor.
+# and verify its exit status.
 finish_child() {
-  local child=${1:-} statusfile status i
+  local child=${1:-} status=0 i
   [ -n "${1:-}" ] || return 0
   case "$stopped_pids" in *" $child "*) return 0 ;; esac
-  statusfile="${TMPDIR:-/tmp}/taukei-child-status-$child"
   for i in {1..1200}; do
     group_running "$child" || break
     sleep .05
@@ -114,13 +89,7 @@ finish_child() {
     echo "ALERT process group $child outlived its child" >&2
     return 1
   fi
-  if [ ! -s "$statusfile" ]; then
-    failed_stop=1
-    echo "ALERT child $child exited without recording its status" >&2
-    return 1
-  fi
-  status=$(cat "$statusfile")
-  rm -f -- "$statusfile"
+  wait "$child" 2>/dev/null || status=$?
   stopped_pids="$stopped_pids$child "
   if [ "$status" != 0 ]; then
     failed_stop=1
@@ -156,7 +125,8 @@ cleanup_drill() {
     elif [ "$state" -ne 3 ]; then
       failed_stop=1
     fi
-    if [ -e "$scratch/$dir/postmaster.pid" ] || pg_ctl -D "$scratch/$dir" status >/dev/null 2>&1; then
+    pg_ctl -D "$scratch/$dir" status >/dev/null 2>&1
+    if [ "$?" -ne 3 ] || [ -e "$scratch/$dir/postmaster.pid" ]; then
       failed_stop=1
     fi
   done
@@ -165,13 +135,13 @@ cleanup_drill() {
     # 130 and 143 tell a parent drill that this one stopped cleanly.
     case "$rc" in 0|130|143) rc=1 ;; esac
   else
-    rm -rf -- "$scratch" || { failed_stop=1; if [[ $rc = 0 ]]; then rc=1; fi; }
+    rm -rf -- "$scratch" || { failed_stop=1; case "$rc" in 0|130|143) rc=1 ;; esac; }
   fi
   if [[ -n ${alert_id:-} ]]; then
     if [[ $failed_stop != 0 ]]; then alert_phase=cleanup; fi
     if ! node tests/drill-alert.mjs finish "${SITE:-a}" "$alert_id" "$alert_phase" "$rc"; then
       echo "ALERT cannot persist drill result $alert_id" >&2
-      if [[ $rc = 0 ]]; then rc=1; fi
+      case "$rc" in 0|130|143) rc=1 ;; esac
     fi
   fi
   exit "$rc"

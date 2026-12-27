@@ -10,6 +10,7 @@ export APPROVED_PREVIOUS_SHA256=ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72
 export APPROVED_CANDIDATE_SHA256=3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d
 cat >"$dir/aapt" <<'MOCK'
 #!/bin/bash
+if [[ -n ${REPLACE_INPUT:-} ]]; then printf x >"$REPLACE_INPUT"; fi
 if [[ ${AAPT_FAIL:-no} = yes ]]; then
   echo 'synthetic manifest failure' >&2
   exit 9
@@ -74,6 +75,7 @@ fi
 if bash tests/android-release-pair.sh "$APPROVED_PREVIOUS_SHA256" "$dir/missing" "$dir/2"; then
   fail 'missing artifact accepted'
 fi
+if REPLACE_INPUT="$dir/1" pair "$APPROVED_PREVIOUS_SHA256"; then fail 'artifact replacement accepted'; fi
 printf c >"$dir/2"
 if pair "$APPROVED_PREVIOUS_SHA256"; then fail 'modified artifact accepted'; fi
 echo 'Android release pair policy tests passed'

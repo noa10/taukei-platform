@@ -53,6 +53,9 @@ for p in "$tmp"/crash.path "$tmp"/crash0.path; do
   d=$(cat "$p"); [ -d "$d" ] || { echo "FAIL expected retained scratch $d" >&2; exit 1; }; rm -rf -- "$d"
 done
 
+expect_failure missing_command 1 "scratch=\$(mktemp -d '$tmp/missing.XXXXXX'); source '$helper'; start_child api '$tmp/nonexistent'; sleep .2; exit 0"
+expect_failure failed_removal 1 "scratch=\$(mktemp -d '$tmp/remove.XXXXXX'); source '$helper'; rm(){ return 1; }; exit 143"
+
 # 4. Original nonzero exit code is preserved when stop also fails.
 expect_failure original_rc 37 "scratch=\$(mktemp -d '$tmp/orig.XXXXXX'); source '$helper';
   start_child api bash -c 'exit 7'; sleep 0.2; exit 37"
@@ -76,13 +79,14 @@ if [ "$cmd" = stop ]; then
 fi
 if [ "$cmd" = status ]; then
   [ -f "$dir/running" ] && exit 0
+  [ "$mode" = post_error ] && exit 4
   exit 3
 fi
 exit 0
 STUB
 chmod +x "$tmp/pg_ctl"
 
-for mode in fast_fails never_stops; do
+for mode in fast_fails never_stops post_error; do
   expect_failure "pg_ctl_$mode" 1 "export PATH='$tmp':\$PATH STUB_MODE=$mode; scratch=\$(mktemp -d '$tmp/pg-$mode.XXXXXX'); echo \"\$scratch\" > '$tmp/pg.path'; source '$helper';
     mkdir \"\$scratch/data\"; start_cluster data \"\$scratch\"; exit 0"
   d=$(cat "$tmp/pg.path"); [ -d "$d" ] || { echo "FAIL expected retained pg scratch ($mode)" >&2; exit 1; }; rm -rf -- "$d"
