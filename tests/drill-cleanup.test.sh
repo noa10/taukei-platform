@@ -159,4 +159,6 @@ expect_failure escalation 1 "scratch='$tmp/escalation'; mkdir \"\$scratch\"; sou
   ps(){ echo '1 1 S'; return 1; }; kill(){ return 0; }; stop_child 999999 0 || true"
 test -d "$tmp/escalation"
 
+expect_success transient_state "scratch='$tmp/transient'; source '$helper'; ps(){ echo \"\$\$ 999999 ?\"; }; group_running 999999 || exit 9"
+
 echo "drill cleanup tests passed"

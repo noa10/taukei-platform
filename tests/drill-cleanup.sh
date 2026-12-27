@@ -26,11 +26,12 @@ start_child() {
 
 group_running() {
   # Zombies are already dead and remain visible to kill -0 until wait reaps them.
+  # macOS can report ? during process creation. Count it as live.
   # 0 live, 1 confirmed absent, 2 unknown. Utility failures never mean absence.
   local rows result
   rows=$(ps -eo pid=,pgid=,stat= 2>/dev/null) || return 2
   result=$(awk -v g="$1" -v observer="$$" '
-    NF != 3 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || ($2 == g && $3 !~ /^[A-Z]/) { bad=1 }
+    NF != 3 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || ($2 == g && $3 !~ /^[A-Z?]/) { bad=1 }
     $1 == observer { seen=1 }
     $2 == g && $3 !~ /^Z/ { found=1 }
     END { if (!bad && seen) print found ? "live" : "gone" }
