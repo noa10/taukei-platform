@@ -1,13 +1,15 @@
+import {DatabaseSync} from 'node:sqlite'
 import {generateKeyPairSync,sign} from 'node:crypto'
 import {writeFileSync} from 'node:fs'
 import assert from 'node:assert/strict'
-import {spawnSync} from 'node:child_process'
+import {promisify} from 'node:util'
+import {execFile,spawnSync} from 'node:child_process'
 import {mkdtempSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import test from 'node:test'
 
-test('local drill evidence survives restart and acknowledgement is scoped and single use', t=>{
+test('local drill evidence survives restart and acknowledgement is scoped and single use', async t=>{
   const dir=mkdtempSync(join(tmpdir(),'drill-alert-'))
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
   const env={...process.env,DRILL_ALERT_DB:join(dir,'alerts.sqlite')}
@@ -28,18 +30,54 @@ test('local drill evidence survives restart and acknowledgement is scoped and si
   call(1,'finish','a',id,'back','0')
   call(1,'ack','b',id,'wrong')
   assert.equal(row().acknowledged,null)
-  const challenge=Buffer.from(call(0,'challenge','a',id)+'\n')
+  const producer=generateKeyPairSync('ed25519')
+  env.DRILL_SOURCE_PUBLIC_KEY=join(dir,'source.pem')
+  writeFileSync(env.DRILL_SOURCE_PUBLIC_KEY,producer.publicKey.export({format:'pem',type:'spki'}))
+  const source=Buffer.from(call(0,'source','a',id)+'\n')
+  writeFileSync(sig,sign(null,source,privateKey))
+  call(1,'challenge','a',id,sig)
+  writeFileSync(sig,sign(null,source,producer.privateKey))
+  const challenge=Buffer.from(call(0,'challenge','a',id,sig)+'\n')
   writeFileSync(sig,sign(null,challenge,generateKeyPairSync('ed25519').privateKey))
   call(1,'ack','a',id,sig)
   writeFileSync(sig,sign(null,challenge,privateKey))
   call(1,'ack','b',id,sig)
-  call(0,'ack','a',id,sig)
+  const connection = new DatabaseSync(env.DRILL_ALERT_DB)
+  connection.exec("CREATE TRIGGER fail_ack BEFORE UPDATE OF acknowledged ON drills BEGIN SELECT RAISE(ABORT,'fault'); END")
   call(1,'ack','a',id,sig)
+  assert.equal(row().acknowledged,null)
+  connection.exec('DROP TRIGGER fail_ack')
+  connection.close()
+  const acknowledge=()=>promisify(execFile)(process.execPath,['tests/drill-alert.mjs','ack','a',id,sig],{env})
+  const [one,two]=await Promise.all([acknowledge(),acknowledge()])
+  assert.equal(one.stdout,two.stdout)
+  const receipt=one.stdout.trim()
+  assert.equal(call(0,'ack','a',id,sig),receipt)
+  const exported=join(dir,'receipt.json')
+  writeFileSync(exported,receipt+'\n')
+  call(0,'offline','a',id,exported)
+  call(1,'offline','b',id,exported)
+  writeFileSync(exported,receipt.replace('"status":37','"status":38')+'\n')
+  call(1,'offline','a',id,exported)
   call(1,'ack','a',id,'duplicate')
   const failure=row()
   assert.ok(failure.acknowledged)
   assert.match(failure.actor,/^[a-f0-9]{64}$/)
   assert.equal(failure.status,37)
+  const proof=JSON.parse(call(0,'verify','a',id))
+  assert.equal(proof.actor,failure.actor)
+  assert.equal(proof.failure.id,id)
+  assert.equal(proof.signature,sign(null,challenge,privateKey).toString('base64'))
+  call(1,'verify','b',id)
+  const pinned=env.DRILL_OPERATOR_PUBLIC_KEY
+  env.DRILL_OPERATOR_PUBLIC_KEY=join(dir,'wrong.pem')
+  writeFileSync(env.DRILL_OPERATOR_PUBLIC_KEY,generateKeyPairSync('ed25519').publicKey.export({format:'pem',type:'spki'}))
+  call(1,'verify','a',id)
+  env.DRILL_OPERATOR_PUBLIC_KEY=pinned
+  const db=new DatabaseSync(env.DRILL_ALERT_DB)
+  db.exec('UPDATE drills SET status=7')
+  db.close()
+  call(1,'verify','a',id)
   const ok=call(0,'start','a')
   call(0,'finish','a',ok,'back','0')
   call(1,'ack','a',ok,'wrong')

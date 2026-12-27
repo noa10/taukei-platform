@@ -135,10 +135,12 @@ class RecordSlot {
     this.marker,
     this.cashRecorded = false,
     this.changeRecorded = false,
+    this.lookupOnly = false,
     this.reconcile = false,
   });
   final Attempt attempt;
   final SaleResponseDto? receipt;
+  final bool lookupOnly;
   final bool reconcile;
   final CheckoutMarker? marker;
   final bool cashRecorded;
@@ -150,6 +152,7 @@ class RecordSlot {
 
   String encode() => jsonEncode({
     'attempt': attempt.toJson(),
+    if (lookupOnly) 'lookupOnly': true,
     // Omit absent markers to preserve byte-for-byte CAS on existing journals.
     if (marker != null) 'marker': marker!.name,
     if (cashRecorded) 'cashRecorded': true,
@@ -172,6 +175,7 @@ class RecordSlot {
     if (receipt != null) validateReceipt(receipt);
     final record = RecordSlot(
       Attempt.decode(data['attempt']),
+      lookupOnly: data['lookupOnly'] ?? false,
       marker: data['marker'] == null
           ? null
           : CheckoutMarker.values.byName(data['marker']),
@@ -198,6 +202,10 @@ class RecordSlot {
     );
     return record;
   }
+}
+
+abstract interface class UpgradeJournal implements Journal {
+  Future<RecordSlot> bindAfterSignIn(RecordSlot preview);
 }
 
 abstract interface class Journal {
