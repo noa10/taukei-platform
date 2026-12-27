@@ -80,7 +80,11 @@ Future<void> main() async {
       return;
     }
   }
-  runApp(MerchantApp(register: Register(api, SqliteJournal())));
+  const upgrade = bool.fromEnvironment('TAUKEI_UPGRADE_HTTP');
+  final journal = SqliteJournal(
+    upgradeSite: mode == 'mtls' && upgrade ? site : null,
+  );
+  runApp(MerchantApp(register: Register(api, journal)));
 }
 
 class MerchantApp extends StatelessWidget {

@@ -173,6 +173,33 @@ Future<Register> _readyRegister({
 }
 
 void main() {
+  for (final denied in [false, true]) {
+    test('disposed held lookup leaves next session intact (denied=$denied)', () async {
+      final held = RecordSlot(Attempt.begin(Installation.a), lookupOnly: true, cashRecorded: true);
+      final journal = FakeJournal(held);
+      final reply = Completer<SaleResponseDto>();
+      final started = Completer<void>();
+      final api = FakeApi(Installation.a)
+        ..lookupResults.add(reply.future)
+        ..onLookup = (_) => started.complete();
+      final register = Register(api, journal);
+      await register.open();
+      final pending = register.signIn('first');
+      await started.future;
+      register.dispose();
+      await api.signIn('second');
+      if (denied) {
+        reply.completeError(Failure.access);
+      } else {
+        reply.complete(sampleReceipt());
+      }
+      await pending;
+      expect(api.signedIn, isTrue);
+      expect(api.posts, isEmpty);
+      expect(journal.writes, 0);
+    });
+  }
+
   for (final retry in [false, true]) {
     for (final malformed in <Object>[
       Failure.conflict, // MerchantApi's malformed-success classification.

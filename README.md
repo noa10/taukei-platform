@@ -330,21 +330,51 @@ events. The active drill checks scope and heartbeat before replay on each restor
 
 The optional SQLite journal records one row per site run after preflight.
 A null finish time requires investigation. Nonzero status indicates a failed
-run. To enable local acknowledgement, set DRILL_OPERATOR_PUBLIC_KEY before
-starting the drill to a trusted Ed25519 public PEM path. Runs without a pinned
-key cannot be acknowledged. Save the exact output (including final newline)
-of `node tests/drill-alert.mjs challenge a RUN_UUID`. Have the designated
-operator review and sign those bytes externally with Ed25519. Submit the raw
-signature file with `node tests/drill-alert.mjs ack a RUN_UUID SIGNATURE_FILE`.
-Use list to confirm the recorded key fingerprint after a lost response.
-This proves possession of the pinned key under a trusted local setup.
-It does not enforce staff revocation or deliver notifications.
+run. Before starting a drill with local acknowledgement, configure both
+DRILL_OPERATOR_PUBLIC_KEY and DRILL_SOURCE_PUBLIC_KEY with distinct trusted
+Ed25519 public PEM files. Leave both unset for recording only. The run pins
+both public keys. Keep the same pair available for verification. Use disposable
+synthetic identities only. Use a separate trusted pair for each deployment.
+For each signature, independently check the site, run and failure against the
+original evidence before signing the exact output bytes including the newline.
+Never blindly sign journal data. The following commands use raw signature files.
+
+```sh
+node tests/drill-alert.mjs source a "$RUN_UUID" > failure.json
+# The drill source signs failure.json externally to produce source.sig
+node tests/drill-alert.mjs challenge a "$RUN_UUID" source.sig > challenge.json
+# The operator signs challenge.json externally to produce operator.sig
+node tests/drill-alert.mjs ack a "$RUN_UUID" operator.sig > receipt.json
+node tests/drill-alert.mjs verify a "$RUN_UUID"
+node tests/drill-alert.mjs offline a "$RUN_UUID" receipt.json
+```
+
+The v2 operator challenge includes the source signature. Runs predating dual
+pinning stay listed. Do not retroactively assign a source key. Verify any
+existing signed exports separately with their original trusted pair. The
+local acknowledgement timestamp is unsigned metadata. Identical retries return the same
+receipt. Offline verification requires both independently trusted public keys
+and no database. It authenticates the failure and acknowledgement, not delivery,
+time, staff revocation, or recovery success. Failed runs stay failed.
 Protect the file with host permissions. Run `node --test tests/drill-alert.test.mjs`
 to check failure, scope and duplicate handling.
 
-For the browser upgrade check, run from apps/web with Chrome installed.
+For a recorded browser upgrade run, use the [phase checklist](TAUKEI-PHASES.md).
+For a quick local check run from apps/web with Chrome installed.
 Set TAUKEI_PREVIOUS_WEB to the absolute apps/web directory of trusted revision
 1bd4b7f and run `node tests/browser-upgrade.mjs`. The test builds both controllers
 with the current toolchain, restarts Chrome using a temporary profile, and
 uses simulated API responses. A missing checkout followed by a late receipt
 must remain under reconciliation.
+
+### Inspect a held HTTP checkout after a debug mTLS upgrade
+
+Only after confirming the same synthetic installation and provisioning its
+test enrollment, add `--dart-define=TAUKEI_UPGRADE_HTTP=true` to the mTLS
+debug build. Preserve the original app data. Without this option legacy HTTP
+rows stay blocked. Sign-in verifies the cashier and installation before a
+conditional write changes the origin and adds a persistent lookup-only flag.
+A mismatched or damaged row must stay blocked. Even a successful receipt
+lookup requires manager reconciliation. Never clear the journal, downgrade,
+repeat collection or retry settlement to release this hold. This exercise does
+not establish installed Android upgrade support or server downgrade protection.

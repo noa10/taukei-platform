@@ -287,28 +287,100 @@ fi
  fi
  if [ "$active" != yes ]; then sql <tests/check-resolved.sql; fi
  if [[ $SITE = b && $active != yes && $hop = back ]]; then
+   sql -c "DELETE FROM table_lab.resolutions WHERE manager='staff-witness-a';
+     UPDATE staff SET active=false WHERE id IN (SELECT proposer FROM table_lab.proposals)"
+   drawer_fn='public.api_drawer(text,text,text,integer,text,timestamptz,text,text,uuid,integer,text,text)'
+   drawer_owner=$(sql -c "SELECT quote_ident(pg_get_userbyid(proowner)) FROM pg_proc WHERE oid='$drawer_fn'::regprocedure")
+   drawer_meta(){ sql -c "SELECT proowner,proacl,pg_get_functiondef(oid) FROM pg_proc WHERE oid='$drawer_fn'::regprocedure"; }
+   table_owner=$(sql -c "SELECT quote_ident(pg_get_userbyid(relowner)) FROM pg_class WHERE oid='public.drawer_events'::regclass")
+   site_owner=$(sql -c "SELECT quote_ident(pg_get_userbyid(relowner)) FROM pg_class WHERE oid='public.installations'::regclass")
+   table_meta(){
+     sql -c "SELECT oid,relowner,relacl FROM pg_class WHERE oid IN ('public.drawer_events'::regclass,'public.installations'::regclass) ORDER BY oid;
+       SELECT oid,tgenabled FROM pg_trigger WHERE NOT tgisinternal ORDER BY oid"
+   }
+   original_tables=$(table_meta)
+   original_meta=$(drawer_meta)
+   test -n "$original_tables" && test -n "$original_meta" || exit 1
+   test "$(sql -c 'SELECT count(*) FROM table_lab.proposals')" = 1
+   proposal=$(sql -c 'SELECT id FROM table_lab.proposals')
+   observed=$(DRAWER_CHECK=observe node tests/drawer.mjs)
+   financial_state(){
+     local rel query='' join=''
+     for rel in drawer_events payments receipts payment_allocations shifts intent_authority cash_intents checkouts checkout_requests orders order_items outbox_events no_cash_releases retired_idempotency_keys order_number_seq receipt_number_seq table_lab.{print_jobs,service,ledger,payments,allocations,proposals,retired_proposals,resolutions,count_basis}; do
+       query="$query$join SELECT '$rel',to_jsonb(t) FROM (SELECT * FROM ${rel/drawer_events/${1:-drawer_events}}) t"
+       join=' UNION ALL'
+     done
+     sql -c "$query ORDER BY 1,2"
+   }
+   financial_state >"$scratch/before"
+   assert_closed(){
+     node tests/rotation.mjs other 6 503 identity
+     OBSERVED="$observed" PROPOSAL_ID="$proposal" DRAWER_CHECK=unavailable node tests/drawer.mjs
+     financial_state "$@" >"$scratch/after"
+     cmp "$scratch/before" "$scratch/after"
+   }
+   # Keep the original snapshot label while reading the renamed table.
+   sql -c 'ALTER TABLE public.drawer_events RENAME TO drill_missing_events'
+   node tests/rotation.mjs other 6 503 ready
+   assert_closed drill_missing_events
+   sql -c 'ALTER TABLE public.drill_missing_events RENAME TO drawer_events'
+   test "$(table_meta)" = "$original_tables"
+   node tests/rotation.mjs other 6 200 ready
+   # A strict installation must fail closed without its drawer entry point.
+   sql -c "ALTER FUNCTION $drawer_fn RENAME TO drill_missing_drawer"
+   assert_closed
+   sql -c "ALTER FUNCTION ${drawer_fn/api_drawer/drill_missing_drawer} RENAME TO api_drawer"
+   node tests/rotation.mjs other 6 200 identity
+   sql -c "CREATE ROLE drill_owner NOLOGIN; ALTER TABLE public.drawer_events OWNER TO drill_owner;
+     ALTER FUNCTION $drawer_fn OWNER TO drill_owner"
+   assert_closed
+   sql -c "ALTER TABLE public.installations OWNER TO drill_owner"
+   assert_closed
+   sql -c "ALTER TABLE public.installations OWNER TO $site_owner;
+     ALTER TABLE public.drawer_events OWNER TO $table_owner;
+     ALTER FUNCTION $drawer_fn OWNER TO $drawer_owner; DROP ROLE drill_owner"
+   node tests/rotation.mjs other 6 200 identity
+   sql -c 'GRANT pg_read_all_data TO taukei_app WITH INHERIT FALSE, SET TRUE'
+   assert_closed
+   sql -c 'REVOKE pg_read_all_data FROM taukei_app'
+   node tests/rotation.mjs other 6 200 identity
    for table in count_basis retired_proposals; do
      sql -c "ALTER TABLE table_lab.$table DISABLE TRIGGER ${table}_immutable"
-     node tests/rotation.mjs other 6 503 identity
+     assert_closed
      sql -c "ALTER TABLE table_lab.$table ENABLE TRIGGER ${table}_immutable"
+     node tests/rotation.mjs other 6 200 identity
+   done
+   # Same signature and grants, but 0019 does not handle archive conflicts.
+   sql -f db/migrations/0019_serialize_retirement.sql
+   assert_closed
+   sql -f db/migrations/0020_archive_conflict.sql
+   node tests/rotation.mjs other 6 200 identity
+   for change in 'SECURITY INVOKER' 'STABLE' 'SET search_path=pg_catalog' 'OWNER TO taukei_app'; do
+     sql -c "ALTER FUNCTION $drawer_fn $change"
+     assert_closed
+     sql -c "ALTER FUNCTION $drawer_fn OWNER TO $drawer_owner"
+     sql -f db/migrations/0020_archive_conflict.sql
      node tests/rotation.mjs other 6 200 identity
    done
    # Preserve trigger metadata while changing each routine on the disposable copy.
    for fn in capture_count immutable_audit_row; do
      definition=$(sql -c "SELECT pg_get_functiondef('table_lab.$fn()'::regprocedure)")
      sql -c "ALTER FUNCTION table_lab.$fn() SECURITY DEFINER"
-     node tests/rotation.mjs other 6 503 identity
+     assert_closed
      sql -c "$definition"
      node tests/rotation.mjs other 6 200 identity
      sql -c "${definition/BEGIN/BEGIN NULL;}"
-     node tests/rotation.mjs other 6 503 identity
+     assert_closed
      sql -c "$definition"
      node tests/rotation.mjs other 6 200 identity
    done
+   restored_tables=$(table_meta)
+   restored_meta=$(drawer_meta)
+   test "$restored_tables" = "$original_tables"
+   test "$restored_meta" = "$original_meta"
+   test "$(DRAWER_CHECK=observe node tests/drawer.mjs)" = "$observed"
    # Delay archive insertion on the disposable final copy so both requests overlap.
    sql <<'SQL'
-DELETE FROM table_lab.resolutions WHERE manager='staff-witness-a';
-UPDATE staff SET active=false WHERE id IN (SELECT proposer FROM table_lab.proposals);
 CREATE FUNCTION table_lab.delay_archive() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF pg_trigger_depth()=1 THEN
@@ -329,7 +401,7 @@ TRUNCATE table_lab.retired_proposals;
 CREATE OR REPLACE FUNCTION table_lab.delay_archive() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN PERFORM pg_sleep(1); RETURN NEW; END $$;
 SQL
-   PROPOSAL_ID=$(sql -c 'SELECT id FROM table_lab.proposals') DRAWER_CHECK=retire node tests/drawer.mjs
+   OBSERVED="$observed" PROPOSAL_ID="$proposal" DRAWER_CHECK=retire node tests/drawer.mjs
    test "$(sql -c 'SELECT count(*) FROM table_lab.retired_proposals')" = 1
  fi
  stop_child "$api"; api=

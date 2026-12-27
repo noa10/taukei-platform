@@ -127,7 +127,14 @@ class Register extends ChangeNotifier {
         return;
       }
       _resendAvailable = false;
-      final saved = await journal.read();
+      var saved = await journal.read();
+      if (_disposed) return;
+      if (_slot?.lookupOnly == true && saved?.encode() != _slot!.encode()) {
+        throw StateError('Checkout changed during sign-in');
+      }
+      if (saved != null && saved.lookupOnly && journal is UpgradeJournal) {
+        saved = await (journal as UpgradeJournal).bindAfterSignIn(saved);
+      }
       if (_disposed) return;
       _slot = saved;
       if (_slot == null) {
@@ -251,6 +258,27 @@ class Register extends ChangeNotifier {
     _missing = false;
     if (!_disposed) notifyListeners();
     if (_disposed) return;
+    final held = _slot!;
+    if (held.lookupOnly) {
+      if (post || held.attempt.site != api.site) throw StateError('Lookup only');
+      _note = 'Transport changed. Manager reconciliation required.';
+      try {
+        final sale = await api.lookup(held.attempt);
+        if (_disposed) return;
+        validateReceipt(sale);
+        if (!_disposed && held.marker != CheckoutMarker.conflict &&
+            (held.receipt == null || held.receipt == sale)) {
+          _note = 'Receipt found for order #${sale.orderNumber}. Manager reconciliation required.';
+        }
+      } on Failure catch (error) {
+        if (_disposed) return;
+        if (error == Failure.access) {
+          api.signOut();
+          _view = TillView.signIn;
+        }
+      }
+      return;
+    }
     // A second process or restart invalidates the first prompt's claim.
     if (!post && _slot!.marker == null && !_slot!.cashAcknowledged) {
       // Preserve the original legacy bytes for manual reconciliation.
