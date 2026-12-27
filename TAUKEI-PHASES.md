@@ -110,3 +110,20 @@ Use disposable test data. Record the server commit, installed client build, outl
 Stop on any unexplained difference or uncertain payment, journal, cash, change or print state. Retain evidence for manager review. Record operator and witness decisions separately. Signing, physical tests and production require separate authorization.
 
 Strict drawer readiness expects the same migration owner for public.payments, public.installations, public.drawer_events and the drawer function. Verify the installation owner against the deployment record before testing. The consistency check cannot detect coordinated reassignment of all four objects.
+
+Run `bash tests/drawer-owner.sh` from the repository root as a non-root user
+with PostgreSQL 18 client and server tools and OpenSSL on PATH. This standalone
+gate uses a disposable local socket-only cluster. Require exit zero after the
+wrong-site, individual and coordinated owner drift, missing object and runtime
+role checks. Inspect private diagnostics on failure before removing the stopped
+cluster. Run this gate separately from the fast candidate checks.
+
+Before the strict drawer rehearsal, select the intended cluster and database.
+Set RECORDED_DB, RECORDED_SITE (installation ID), RECORDED_MERCHANT (merchant ID),
+RECORDED_OUTLET (outlet ID) and RECORDED_OWNER (exact role name) from the
+independent deployment record. Run
+`psql -X -v expected_db="$RECORDED_DB" -v expected_site="$RECORDED_SITE" -v expected_merchant="$RECORDED_MERCHANT" -v expected_outlet="$RECORDED_OUTLET" -v expected_owner="$RECORDED_OWNER" -f scripts/check-drawer-owner.sql`.
+Stop on any failure. Never derive the expected value from the database being
+checked. This read-only check catches coordinated ownership drift at check
+time. It cannot detect a compromised database administrator or a recreated
+role with the same name.

@@ -14,6 +14,10 @@ unset PGSERVICE PGHOSTADDR PGOPTIONS PGPORT
 export PGPORT=5432
 [[ ${DRILL_PORT:-13757} = 13757 || ${DRILL_PORT:-13757} = 13758 ]]
 [[ ${DRILL_LIMIT_MS-30000} =~ ^[1-9][0-9]{0,8}$ ]] || { echo "ALERT invalid recovery budget" >&2; exit 2; }
+if [[ -n ${DRILL_FAULT:-} ]]; then
+  [[ $DRILL_FAULT =~ ^(backup|service)$ && ${CONTROL_SITE:-no} = no && -n ${DRILL_ALERT_DB:-} ]] ||
+    { echo "Invalid isolated fault rehearsal" >&2; exit 2; }
+fi
 if [[ -n ${PRIOR_API:-} ]]; then
   [[ ${ACTIVE_SHIFT:-no} = yes && $PRIOR_API = /* && -f $PRIOR_API &&
      $PRIOR_API = "${PRIOR_WORKER%/*}/main.js" && $PRIOR_WORKER = */worker.js &&
@@ -49,6 +53,8 @@ sql -f db/migrations/0017_count_basis.sql
 sql -f db/migrations/0018_immutable_count_basis.sql
 sql -f db/migrations/0019_serialize_retirement.sql
 sql -f db/migrations/0020_archive_conflict.sql
+# The disposable cluster is initialized with -U postgres above.
+sql -v expected_db=taukei -v expected_merchant=merchant-synthetic -v expected_outlet=outlet-synthetic -v expected_site="$SITE" -v expected_owner=postgres -f scripts/check-drawer-owner.sql
 sql <tests/witness.sql
 export KEY_DIR="$scratch/keys"
 mkdir -p "$KEY_DIR/runtime"
@@ -163,7 +169,12 @@ for hop in cut back;do
  started=$(node -p 'process.hrtime.bigint().toString()')
  test "$(sql -c "select rolcanlogin from pg_roles where rolname='taukei_app'")" = f
  test "$(sql -c "select count(*) from pg_stat_activity where usename='taukei_app'")" = 0
+ sql -v expected_db=taukei -v expected_merchant=merchant-synthetic -v expected_outlet=outlet-synthetic -v expected_site="$SITE" -v expected_owner=postgres -f scripts/check-drawer-owner.sql
+ alert_phase="$hop-backup"
  pg_dump -Fc taukei >"$scratch/dump"
+ if [[ $hop = cut && ${DRILL_FAULT:-} = backup ]]; then
+   printf 'corrupt synthetic archive' >"$scratch/dump"
+ fi
  mkdir "$scratch/s$hop"
  initdb -D "$scratch/$hop" -U postgres -A trust >/dev/null
  printf 'local all postgres trust\nlocal all all scram-sha-256\n' >"$scratch/$hop/pg_hba.conf"
@@ -175,6 +186,8 @@ for hop in cut back;do
  target -f db/bootstrap/00-runtime-role.sql
  target -c 'ALTER ROLE taukei_app NOLOGIN; REVOKE TEMP ON DATABASE taukei FROM PUBLIC'
  PGHOST="$dest" pg_restore --exit-on-error -d taukei "$scratch/dump"
+ alert_phase=$hop
+ target -v expected_db=taukei -v expected_merchant=merchant-synthetic -v expected_outlet=outlet-synthetic -v expected_site="$SITE" -v expected_owner=postgres -f scripts/check-drawer-owner.sql
   test "$(target -c "select has_database_privilege('taukei_app',current_database(),'TEMP,CREATE')")" = f
   for table in kitchen_tickets installations outlet_memberships checkouts payment_allocations no_cash_releases retired_idempotency_keys table_lab.count_basis table_lab.retired_proposals table_lab.proposals table_lab.resolutions table_lab.ledger table_lab.print_jobs table_lab.service table_lab.payments table_lab.allocations staff shifts intent_authority cash_intents drawer_events orders order_items payments receipts checkout_requests outbox_events order_number_seq receipt_number_seq; do
     q="select to_jsonb(t) from (select * from $table) t order by 1"
@@ -201,8 +214,15 @@ fi
    if [[ $hop = cut ]]; then entry=$PRIOR_API; versions=(old); else versions=(new); fi
    echo "$SITE $hop paired runtime $entry"
  fi
+ alert_phase="$hop-service"
+ if [[ $hop = cut && ${DRILL_FAULT:-} = service ]]; then
+   # Simulate a live process that never binds the API port.
+   entry="$scratch/unavailable.cjs"
+   echo 'setInterval(() => {}, 60000)' >"$entry"
+ fi
  start_child api node "$entry" >"$scratch/api" 2>&1
  wait_api "$scratch/api"
+ alert_phase=$hop
  node tests/rotation.mjs other 6 200 identity
  if [ "$active" = yes ]; then
    kitchen 0 compat

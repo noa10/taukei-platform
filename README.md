@@ -328,6 +328,18 @@ the current pair and replays the sale committed by the prior API. Do not use
 3d45a51 for the current kitchen client. Its stream lacks authenticated heartbeat
 events. The active drill checks scope and heartbeat before replay on each restored API. This rehearsal covers checkout and publication compatibility only.
 
+Run `bash tests/rehearse-alerts.sh` with the same built API, prior pair,
+PostgreSQL tools and OpenSSL 3 or newer. Reserve local port 13757.
+This isolated exercise corrupts a disposable dump and then runs a separate
+restore with a live placeholder that never starts serving requests. Require
+both cut-backup and cut-service alerts after cleanup. Each alert must pass
+delivery, independent inbox inspection, synthetic acknowledgment and offline
+receipt verification. The script generates temporary keys and deletes its
+journals and keys on exit. Keep its console results with the candidate SHA.
+This exercises local processes only. An operator still needs to witness
+real transport, review the alert and confirm response time against agreed
+limits. A cleanup alarm takes priority if a child cannot be stopped cleanly.
+
 The optional SQLite journal records one row per site run after preflight.
 A null finish time requires investigation. Nonzero status indicates a failed
 run. Before starting a drill with local acknowledgement, configure both
@@ -348,6 +360,24 @@ node tests/drill-alert.mjs ack a "$RUN_UUID" operator.sig > receipt.json
 node tests/drill-alert.mjs verify a "$RUN_UUID"
 node tests/drill-alert.mjs offline a "$RUN_UUID" receipt.json
 ```
+
+For a synthetic receiver rehearsal, transfer only the exact challenge file
+to a separate test process before operator signing. Configure its own
+trusted DRILL_OPERATOR_PUBLIC_KEY and DRILL_SOURCE_PUBLIC_KEY, unset
+DRILL_ALERT_DB and point DRILL_INBOX_DB at a dedicated absolute SQLite
+path in a private directory. Run
+`node tests/drill-alert.mjs deliver a "$RUN_UUID" challenge.json`.
+A verified first delivery prints Delivered. An identical retry prints
+Duplicate without changing the first receipt time. Conflicting content
+for a stored run fails. Delivery never acknowledges or clears the failure.
+On the receiver, run
+`node tests/drill-alert.mjs inspect a "$RUN_UUID" > reviewed.json`.
+Only proceed on exit zero. This rechecks the stored challenge against both
+trusted keys and the expected site and run. Compare the failure with independent
+evidence before externally signing the exact reviewed.json bytes. Return the
+signature to the journal host for the ack and verify steps above.
+The inbox clock is unsigned. This local exercise leaves network transport,
+operator receipt and escalation timing unverified.
 
 The v2 operator challenge includes the source signature. Runs predating dual
 pinning stay listed. Do not retroactively assign a source key. Verify any

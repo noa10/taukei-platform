@@ -1,6 +1,6 @@
 import {DatabaseSync} from 'node:sqlite'
-import {generateKeyPairSync,sign} from 'node:crypto'
-import {writeFileSync} from 'node:fs'
+import {generateKeyPairSync,sign,createHash,randomUUID} from 'node:crypto'
+import {writeFileSync,readFileSync} from 'node:fs'
 import assert from 'node:assert/strict'
 import {promisify} from 'node:util'
 import {execFile,spawnSync} from 'node:child_process'
@@ -49,9 +49,20 @@ test('local drill evidence survives restart and acknowledgement is scoped and si
   env.DRILL_SOURCE_PUBLIC_KEY=producerPath
   writeFileSync(sig,sign(null,source,producer.privateKey))
   const challenge=Buffer.from(call(0,'challenge','a',id,sig)+'\n')
+  const transfer=join(dir,'transfer.json')
+  writeFileSync(transfer,challenge)
+  const receiver={...env,DRILL_INBOX_DB:join(dir,'received.sqlite')}
+  delete receiver.DRILL_ALERT_DB
+  const delivery=await promisify(execFile)(process.execPath,
+    ['tests/drill-alert.mjs','deliver','a',id,transfer],{env:receiver})
+  assert.equal(delivery.stdout,'Delivered a '+id+'\n')
+  const inspected=await promisify(execFile)(process.execPath,
+    ['tests/drill-alert.mjs','inspect','a',id],{env:receiver,encoding:'buffer'})
+  assert.deepEqual(inspected.stdout,challenge)
+  assert.equal(row().acknowledged,null)
   writeFileSync(sig,sign(null,challenge,generateKeyPairSync('ed25519').privateKey))
   call(1,'ack','a',id,sig)
-  writeFileSync(sig,sign(null,challenge,privateKey))
+  writeFileSync(sig,sign(null,inspected.stdout,privateKey))
   call(1,'ack','b',id,sig)
   const connection = new DatabaseSync(env.DRILL_ALERT_DB)
   connection.exec("CREATE TRIGGER fail_ack BEFORE UPDATE OF acknowledged ON drills BEGIN SELECT RAISE(ABORT,'fault'); END")
@@ -114,4 +125,48 @@ test('local drill evidence survives restart and acknowledgement is scoped and si
   call(1,'ack','a',ok,'wrong')
   env.DRILL_ALERT_DB=dir
   call(1,'start','a')
+})
+
+test('isolated receiver verifies signed alerts and persists one copy across retries', async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'inbox-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const env={...process.env,DRILL_INBOX_DB:join(dir,'inbox.sqlite'),
+    DRILL_SOURCE_PUBLIC_KEY:join(dir,'source.pem'),DRILL_OPERATOR_PUBLIC_KEY:join(dir,'operator.pem')}
+  delete env.DRILL_ALERT_DB
+  const producer=generateKeyPairSync('ed25519')
+  const operator=generateKeyPairSync('ed25519')
+  const publish=(path,key)=>writeFileSync(path,key.publicKey.export({format:'pem',type:'spki'}))
+  publish(env.DRILL_SOURCE_PUBLIC_KEY,producer)
+  publish(env.DRILL_OPERATOR_PUBLIC_KEY,operator)
+  const actor=createHash('sha256').update(readFileSync(env.DRILL_OPERATOR_PUBLIC_KEY)).digest('hex')
+  const id=randomUUID()
+  const file=join(dir,'challenge')
+  const deliver=(site='a')=>promisify(execFile)(process.execPath,
+    ['tests/drill-alert.mjs','deliver',site,id,file],{env})
+  function issue(status){
+    const failure={id,site:'a',started:'2026-12-20 01:00:00',finished:'2026-12-20 01:00:02',phase:'cut',status}
+    const payload=Buffer.from(JSON.stringify(['taukei-drill-source-v1',actor,failure])+'\n')
+    const source=sign(null,payload,producer.privateKey).toString('base64')
+    return JSON.stringify(['taukei-drill-ack-v2',actor,failure,source])+'\n'
+  }
+  const first=issue(37)
+  writeFileSync(file,first)
+  await assert.rejects(deliver('b'))
+  const results=await Promise.all([deliver(),deliver()])
+  assert.deepEqual(results.map(r=>r.stdout.split(' ')[0]).sort(),['Delivered','Duplicate'])
+  publish(env.DRILL_SOURCE_PUBLIC_KEY,generateKeyPairSync('ed25519'))
+  await assert.rejects(deliver(),/Invalid alert source/)
+  publish(env.DRILL_SOURCE_PUBLIC_KEY,producer)
+  writeFileSync(file,issue(38))
+  await assert.rejects(deliver(),/Conflicting delivery/)
+  const inspect=(site)=>promisify(execFile)(process.execPath,
+    ['tests/drill-alert.mjs','inspect',site,id],{env})
+  await assert.rejects(inspect('b'),/Missing delivery/)
+  const db=new DatabaseSync(env.DRILL_INBOX_DB)
+  try { assert.deepEqual(db.prepare('SELECT challenge FROM inbox').all().map(r=>r.challenge),[first]) }
+  finally { db.close() }
+  const corrupt=new DatabaseSync(env.DRILL_INBOX_DB)
+  try { corrupt.prepare('UPDATE inbox SET challenge=?').run(first.replace('"status":37','"status":39')) }
+  finally { corrupt.close() }
+  await assert.rejects(inspect('a'),error=>error.stdout==='' && /Invalid alert source/.test(error.stderr))
 })
