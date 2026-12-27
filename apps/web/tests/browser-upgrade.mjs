@@ -1,26 +1,35 @@
 // Separate Chrome processes, one disposable profile, synthetic API responses only.
 import assert from 'node:assert/strict'
-import {mkdtemp,rm} from 'node:fs/promises'
+import {mkdtemp,realpath,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
 import {build,normalizePath} from 'vite'
 import {chromium} from 'playwright-core'
 
 const previous=process.env.TAUKEI_PREVIOUS_WEB
-assert(previous && resolve(previous)!==process.cwd(),'Set TAUKEI_PREVIOUS_WEB to the previous apps/web directory')
+const channel=process.env.TAUKEI_BROWSER??'chrome'
+assert.ok(['chrome','msedge'].includes(channel),'Choose chrome or msedge')
+const currentRoot=await realpath('.')
+assert(previous && await realpath(previous)!==currentRoot,'Set TAUKEI_PREVIOUS_WEB to the previous apps/web directory')
 async function bundle(root) {
-  const entry=resolve(root,'src/controller.ts')
+  const entry=await realpath(resolve(root,'src/controller.ts'))
+  let hits=0
   const [result]=await build({configFile:false,plugins:[{name:'test-entry',
-    transform:(code,id)=>normalizePath(id)===normalizePath(entry)?code+'\nexport {CashierApiError} from "./api"':null,
+    transform(code,id){
+      if(normalizePath(id)!==normalizePath(entry))return null
+      hits++
+      return code+'\nexport {CashierApiError} from "./api"'
+    },
   }],logLevel:'error',build:{write:false,
     lib:{entry,name:'Till',formats:['iife']}}})
+  assert.equal(hits,1,'Expected one controller transform for '+entry)
   return result.output[0].code
 }
 const old=await bundle(previous)
 const current=await bundle('.')
 const profile=await mkdtemp(join(tmpdir(),'taukei-upgrade-'))
 async function run(code,mode){
-  const context=await chromium.launchPersistentContext(profile,{channel:'chrome',headless:true})
+  const context=await chromium.launchPersistentContext(profile,{channel,headless:true})
   try {
     await context.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<html></html>'}))
     const page=await context.newPage()
@@ -29,7 +38,7 @@ async function run(code,mode){
     return await page.evaluate(async mode=>{
       if(typeof Till.CashierApiError!=='function')throw Error('Missing API error export')
       const posts=[],lookups=[]
-      let simulatedFailure
+      let simulatedFailure,returnedReceipt
       const api={
         target:location.origin,
         health:async()=>({service:'api',status:'ready',installationId:'a',brandName:'Test'}),
@@ -38,6 +47,7 @@ async function run(code,mode){
         getCheckout:async(_,id)=>{
           lookups.push(id)
           if(mode==='missing')return null
+          returnedReceipt='r'
           return {saleId:'s',receiptId:'r',orderId:'o',orderNumber:'1',businessDate:'2026-12-20',
             totalSen:1500,tenderedSen:2000,changeSen:500,status:'paid',lines:[{
               lineNumber:1,productId:'nasi-lemak-ayam',name:'Nasi Lemak Ayam',quantity:1,unitPriceSen:1500,
@@ -56,7 +66,7 @@ async function run(code,mode){
       }
       const {pending,receipt}=till.snapshot().state
       till.dispose()
-      return {posts,lookups,code:till.snapshot().state.failure?.code,pending:pending?.checkoutId,receipt:receipt?.receiptId}
+      return {posts,lookups,returnedReceipt,code:till.snapshot().state.failure?.code,pending:pending?.checkoutId,receipt:receipt?.receiptId}
     },mode)
   }finally{await context.close()}
 }
@@ -81,8 +91,9 @@ try{
   const late=await run(current,'recover')
   assert.deepEqual(late.posts,[])
   assert.deepEqual(late.lookups,[second.pending])
+  assert.equal(late.returnedReceipt,'r')
   assert.equal(late.receipt,undefined)
   assert.equal(late.pending,second.pending)
   assert.equal(late.code,'RECONCILIATION_REQUIRED')
-  console.log('Persistent Chrome upgrade passed: missing checkout held, original receipt recovered, no resubmission')
+  console.log('Persistent',channel,'upgrade passed: missing checkout held, original receipt recovered, no resubmission')
 }finally{await rm(profile,{recursive:true,force:true})}
