@@ -82,3 +82,51 @@ before expansion.
 Run `node --test tests/pilot-rehearsal.test.mjs` for synthetic checks.
 The fixtures simulate evidence references. They cannot authenticate a person,
 validate a signature, inspect a device or measure physical cash.
+
+## Feasibility and funding worksheet
+
+Use the same peak orders per minute, simultaneous tills, kitchen streams,
+retention, recovery targets and support hours for both estimates. Record
+the peak source and measurement window. Use RM per month and attach dated
+quotes or invoices. Mark missing inputs unknown and leave the decision on hold.
+
+| Cost | Dedicated outlet | Shared service | Evidence |
+|---|---|---|---|
+| Compute including peak headroom | | | |
+| Database, storage and I/O | | | |
+| Backup retention and restore drills | | | |
+| Support hours × loaded hourly rate | | | |
+| Other recurring charges including transfer | | | |
+| Monthly total at the same peak | | | |
+
+Record one-time devices, enrollment and implementation costs separately.
+Use dedicated compute as the planning baseline. Before recommending sharing,
+attach contention measurements during restore, outlet isolation checks,
+recovery results and operator review. Record each gap, owner and revised
+estimate. Block on duplicate charges, data leakage, unresolved money, failed
+restore or missing physical device proof. The funding owner records go,
+hold or stop and the dated scope of any implementation approval. Neither
+a cost comparison nor a funding decision authorizes a live shift.
+
+Use the same candidate and trace for both trials. Record completed sales per
+minute, p95 and p99 response times, error counts and outlet B's baseline and
+during-restore results. Check for duplicate payments and missing receipts.
+Keep hardware, database versions, credentials policy, dataset size and run
+duration comparable. Identify unmeasured inputs instead of extrapolating
+hosting costs from local timings.
+
+The [funding record](https://github.com/noa10/taukei/issues/20) supports Web
+and Android first in principle. The [iPhone follow-up](https://github.com/noa10/taukei/issues/46)
+remains separate. Retain the two-platform criteria until an explicit scope
+decision changes them.
+
+### What the fixture comparison proves
+
+The tests retain separate in-memory copies of the supplied opening approval
+and witnessed close. They check the opening window against an injected clock,
+bind roles and equipment to the opening, and match unique receipt allocations
+to each cash payment. Deliberately invalid fixtures must fail even when copied
+into the reference inputs. A second set of tests changes the observed data
+after capture. A forged but internally consistent original is outside these
+checks. Keep independent originals and verify actual identities, training,
+signatures, enrolled devices and the report source before operational review.

@@ -15,7 +15,29 @@ function distinct(values) {
   assert.equal(new Set(values).size,values.length)
 }
 
-export function opening(record) {
+// Capture separate fixture inputs before observing the shift. This provides
+// mutation isolation in tests only. It is not an identity or signature check.
+export function rehearsal(approved, witnessed, clock) {
+  const baseline=structuredClone(approved)
+  const closeCopy=structuredClone(witnessed)
+  return {
+    opening(record) {
+      const result=opening(record)
+      assert.deepEqual(record,baseline,'Opening differs from approved fixture')
+      const now=sen(clock())
+      assert.ok(record.window.start<=now && now<record.window.stop,'Approval expired')
+      return result
+    },
+    closing(record,end) {
+      const result=closing(record,end)
+      assert.deepEqual(record,baseline,'Opening differs from approved fixture')
+      assert.deepEqual(end,closeCopy,'Close differs from witnessed snapshot')
+      return result
+    }
+  }
+}
+
+function opening(record) {
   fields(record,'outlet shift commit window now approver review authorization operator witness staff devices fallback rollback incident floatSen countedSen prerequisites')
   for (const key of ['outlet','shift','rollback','incident']) ref(record[key])
   distinct([record.operator,record.witness,record.approver])
@@ -37,19 +59,26 @@ export function opening(record) {
   assert.ok(Array.isArray(record.staff) && record.staff.length)
   distinct(record.staff.map(person=>person.id))
   for(const person of record.staff) {
-    fields(person,'id training active')
+    fields(person,'id training active role')
     ref(person.training)
     assert.equal(person.active,true)
   }
-  assert.ok(record.staff.some(person=>person.id===record.operator))
+  distinct(record.staff.map(person=>person.training))
+  for(const role of ['operator','witness','approver']){
+    assert.ok(record.staff.some(person=>person.id===record[role] && person.role===role))
+  }
   fields(record.devices,'till kitchen printer')
   assert.deepEqual(record.authorization.scope,{
     window:record.window,operator:record.operator,witness:record.witness,
     approver:record.approver,devices:record.devices,floatSen:record.floatSen,
-    fallback:record.fallback,staff:record.staff
+    fallback:record.fallback,staff:record.staff,incident:record.incident,
+    rollback:record.rollback,review:record.review,prerequisites:record.prerequisites
   })
+  distinct(Object.values(record.devices).map(device=>device.id))
   for(const device of Object.values(record.devices)){
-    fields(device,'model build tested')
+    fields(device,'id model build tested enrolled outlet')
+    assert.equal(device.outlet,record.outlet)
+    assert.equal(device.enrolled,true)
     ref(device.model)
     ref(device.build)
     assert.equal(device.tested,true)
@@ -62,10 +91,11 @@ export function opening(record) {
   return 'READY_FOR_INDEPENDENT_REVIEW'
 }
 
-export function closing(record,end) {
+function closing(record,end) {
   opening(record)
-  fields(end,'outlet shift commit movements sales csv countSen unresolved exceptions operator witness reconciliation snapshot')
+  fields(end,'outlet shift commit movements sales csv countSen unresolved exceptions operator witness reconciliation snapshot openingEvidence')
   for(const key of ['outlet','shift','commit','operator','witness']) assert.equal(end[key],record[key])
+  assert.deepEqual(end.openingEvidence,record,'Close references a different opening')
   assert.deepEqual(end.unresolved,[])
   assert.ok(Array.isArray(end.exceptions))
   for(const item of end.exceptions){
@@ -73,6 +103,8 @@ export function closing(record,end) {
     ref(item.event)
     ref(item.disposition)
   }
+  distinct(end.exceptions.map(item=>item.event))
+  distinct(end.exceptions.map(item=>item.disposition))
   ref(end.reconciliation)
   const {snapshot,...observed}=end
   assert.deepEqual(snapshot,observed,'Close differs from witnessed snapshot')
@@ -81,12 +113,22 @@ export function closing(record,end) {
   distinct([...end.sales,...end.movements].map(row=>row.id))
   const totals={web:0,counter:0}
   for(const row of end.sales) {
-    fields(row,'id channel amount tender')
+    fields(row,'id payment channel amount tender receipts')
+    assert.ok(Array.isArray(row.receipts) && row.receipts.length)
+    let allocated=0
+    for(const receipt of row.receipts){
+      fields(receipt,'id amount')
+      assert.ok(sen(receipt.amount)>0)
+      allocated=sen(allocated+receipt.amount)
+    }
+    assert.equal(allocated,row.amount,'Receipt allocation mismatch')
     assert.equal(row.tender,'cash','Cash-only rehearsal')
     assert.ok(['web','counter'].includes(row.channel))
     assert.ok(sen(row.amount)>0)
     totals[row.channel]=sen(totals[row.channel]+row.amount)
   }
+  distinct(end.sales.map(row=>row.payment))
+  distinct(end.sales.flatMap(row=>row.receipts.map(receipt=>receipt.id)))
   let net=0
   for(const row of end.movements) {
     fields(row,'id amount reason')
