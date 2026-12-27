@@ -4,7 +4,7 @@ Proposed sequence for the local candidate, 27 December 2026. Each phase requires
 
 ## T69 · Review the candidate
 
-The approved stack is main afc51a7 → #44 3d45a51 → #45 9c12c3a. [Re-review 6520058427](https://github.com/noa10/taukei-platform/pull/45#pullrequestreview-6520058427) reports 23 WSL cleanup passes, PG19 collision and audit drift checks, and frozen builds. Merge requires separate authorization.
+Platform #44 and #45 merged into main e97cd03. [Re-review 6520058427](https://github.com/noa10/taukei-platform/pull/45#pullrequestreview-6520058427) covers the earlier stack only. The integrated candidate requires a fresh review.
 
 The local candidate replays the 7af489c series onto #45 and includes 19f0fb2 for the [open P3](https://github.com/noa10/taukei-platform/pull/45#discussion_r5065212881). Strict API readiness checks the 0020 drawer body and settings. The disposable closed B return drill reinstalls 0019 and requires 503, then restores 0020 and requires 200. Future intentional changes to this wrapper must update the LF-normalized body digest in DatabaseService and the downgrade test together.
 
@@ -44,6 +44,8 @@ if ($LASTEXITCODE) { throw 'Kitchen stream gate failed' }
 Preserve both browser outputs, SHAs and controller blob IDs. Require the original checkout ID, no second sale submission, and a held late receipt. Repeat with a junction path and preserve the checkout line endings. Track issue #19 separately for live A/B installation switching. The browser upgrade harness uses simulated API responses.
 
 ### WSL and host checks
+
+After the frozen install, run `bash scripts/check-candidate.sh "$EXPECTED_SHA"` to run the build and then the four suites below concurrently. It records separate private logs and elapsed times under the printed temporary directory. Archive redacted results before temporary files expire. The equivalent manual sequence follows.
 
 Use a separate clean Linux filesystem checkout. Record distro, WSL version, filesystem, line endings, bash, Perl and PostgreSQL versions. Match the same full SHA. Preserve output outside scratch.
 
