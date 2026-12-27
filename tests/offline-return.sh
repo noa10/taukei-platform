@@ -298,6 +298,13 @@ fi
    node tests/rotation.mjs other 6 503 identity
    sql -f db/migrations/0020_archive_conflict.sql
    node tests/rotation.mjs other 6 200 identity
+   for change in 'SECURITY INVOKER' 'STABLE' 'SET search_path=pg_catalog' 'OWNER TO taukei_app'; do
+     sql -c "ALTER FUNCTION public.api_drawer $change"
+     node tests/rotation.mjs other 6 503 identity
+     sql -c 'ALTER FUNCTION public.api_drawer OWNER TO CURRENT_USER'
+     sql -f db/migrations/0020_archive_conflict.sql
+     node tests/rotation.mjs other 6 200 identity
+   done
    # Preserve trigger metadata while changing each routine on the disposable copy.
    for fn in capture_count immutable_audit_row; do
      definition=$(sql -c "SELECT pg_get_functiondef('table_lab.$fn()'::regprocedure)")
