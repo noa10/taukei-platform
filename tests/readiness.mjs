@@ -6,6 +6,9 @@ import { setTimeout as delay } from "node:timers/promises";
 export async function readinessChecks({query,heartbeat,apiPort}, otherPort) {
   const probe = port => fetch(`http://127.0.0.1:${port}/api/v1/health/ready`,
     {signal:AbortSignal.timeout(2500)}).then(r=>r.status);
+  // The native base schema deliberately omits the optional drawer migration.
+  assert.equal(query("SELECT to_regclass('public.drawer_events') IS NULL"), "t");
+  assert.equal(await probe(apiPort), 200, "Base readiness must not require a drawer");
   const publishTrigger = query("SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid='public.outbox_events'::regclass AND tgname='publish_ticket'")
     .replace(/^CREATE TRIGGER/, "CREATE OR REPLACE TRIGGER");
   const publishFunction = query("SELECT pg_get_functiondef('public.taukei_publish_ticket()'::regprocedure)");

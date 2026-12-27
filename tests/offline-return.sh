@@ -319,6 +319,11 @@ fi
      financial_state >"$scratch/after"
      cmp "$scratch/before" "$scratch/after"
    }
+   # A strict installation must fail closed without its drawer entry point.
+   sql -c "ALTER FUNCTION $drawer_fn RENAME TO drill_missing_drawer"
+   assert_closed
+   sql -c "ALTER FUNCTION ${drawer_fn/api_drawer/drill_missing_drawer} RENAME TO api_drawer"
+   node tests/rotation.mjs other 6 200 identity
    sql -c "CREATE ROLE drill_owner NOLOGIN; ALTER TABLE public.drawer_events OWNER TO drill_owner;
      ALTER FUNCTION $drawer_fn OWNER TO drill_owner"
    assert_closed

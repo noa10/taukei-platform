@@ -239,7 +239,7 @@ export class DatabaseService implements OnModuleDestroy {
           -- the previous migration exposes exactly the same callable signature.
           AND (NOT $5 OR EXISTS (
             SELECT FROM pg_proc p WHERE p.oid=to_regprocedure($6::text)
-              AND p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.drawer_events'::regclass)
+              AND p.proowner=(SELECT relowner FROM pg_class WHERE oid=to_regclass('public.drawer_events'))
               -- The drawer and its wrapper can change hands together. Require
               -- the installation migration owner independently of both.
               AND p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)
