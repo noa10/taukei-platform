@@ -4,34 +4,62 @@ set -euo pipefail
 umask 077
 head=$(git rev-parse --verify HEAD)
 check_tree() {
-  [[ $(git rev-parse HEAD) == "$head" && -z $(git status --porcelain) ]] ||
-    { echo 'Candidate changed or dirty' >&2; return 1; }
+  local current dirty root
+  root=$(git rev-parse --show-toplevel)
+  current=$(git rev-parse --verify HEAD)
+  dirty=$(git status --porcelain)
+  [[ $PWD -ef $root && $current == "$head" && -z $dirty ]] ||
+    { echo 'Run from the unchanged clean candidate root' >&2; exit 1; }
 }
 [[ $head == "${1:?Supply the full candidate SHA}" ]] || { echo 'Wrong candidate' >&2; exit 1; }
 check_tree
+command -v timeout >/dev/null || { echo 'Requires timeout with -k support' >&2; exit 1; }
+os=$(uname -s)
+node_version=$(node -v)
+pnpm_version=$(pnpm -v)
 out=$(mktemp -d "${TMPDIR:-/tmp}/taukei-check.XXXXXXXX")
 echo "Evidence $out"
-exec > >(tee "$out/summary") 2>&1
-echo "$head $(uname -s) node $(node -v) pnpm $(pnpm -v)"
-run() {
-  local name=$1 start=$SECONDS rc=0
-  shift
-  "$@" >"$out/$name.log" 2>&1 || rc=$?
-  echo "$name exit=$rc elapsed=$((SECONDS-start))s"
-  return "$rc"
+echo "$head $os node $node_version pnpm $pnpm_version" >"$out/summary"
+pids=()
+names=()
+starts=()
+cancel() {
+  trap '' INT TERM HUP
+  for pid in "${pids[@]}"; do
+    if [[ -n $pid ]]; then kill -TERM "$pid" 2>/dev/null || true; fi
+  done
+  wait || true
+  exit 1
 }
-run build pnpm build
-run web pnpm --filter @taukei/web test &
-web=$!
-run cleanup bash tests/drill-cleanup.test.sh &
-cleanup=$!
-run android bash tests/android-release-pair.test.sh &
-android=$!
-run node node --test tests/drill-alert.test.mjs tests/recovery-budget.test.mjs tests/kitchen/*.test.mjs &
-suite=$!
+trap cancel INT TERM HUP
+start() {
+  local name=$1
+  shift
+  mkdir "$out/$name"
+  names+=("$name")
+  starts+=("$SECONDS")
+  TMPDIR="$out/$name" timeout -k 10 180 "$@" >"$out/$name.log" 2>&1 &
+  pids+=("$!")
+}
+collect() {
+  local i=$1 rc=0 name=${names[$1]}
+  wait "${pids[$i]}" || rc=$?
+  pids[$i]=''
+  [[ -s "$out/$name.log" ]] || rc=1
+  echo "$name exit=$rc collected_after=$((SECONDS-starts[i]))s" >>"$out/summary"
+  if ((rc)); then failed=1; fi
+}
 failed=0
-for pid in "$web" "$cleanup" "$android" "$suite"; do
-  wait "$pid" || failed=1
-done
+start build pnpm build
+collect 0
+if (( !failed )); then
+  start web pnpm --filter @taukei/web test
+  start cleanup bash tests/drill-cleanup.test.sh
+  start android bash tests/android-release-pair.test.sh
+  start node node --test tests/drill-alert.test.mjs tests/recovery-budget.test.mjs tests/kitchen/*.test.mjs
+  for i in 1 2 3 4; do collect "$i"; done
+fi
 check_tree
-exit "$failed"
+cat "$out/summary"
+(( !failed )) || exit 1
+echo PASS >>"$out/summary"

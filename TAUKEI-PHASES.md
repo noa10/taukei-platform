@@ -45,7 +45,7 @@ Preserve both browser outputs, SHAs and controller blob IDs. Require the origina
 
 ### WSL and host checks
 
-After the frozen install, run `bash scripts/check-candidate.sh "$EXPECTED_SHA"` to run the build and then the four suites below concurrently. It records separate private logs and elapsed times under the printed temporary directory. Archive redacted results before temporary files expire. The equivalent manual sequence follows.
+With timeout supporting -k on PATH, after the frozen install run `bash scripts/check-candidate.sh "$EXPECTED_SHA"` to run the build and then the four suites below concurrently. It records separate private logs and collection times under the printed temporary directory. Archive redacted results before temporary files expire. The equivalent manual sequence follows.
 
 Use a separate clean Linux filesystem checkout. Record distro, WSL version, filesystem, line endings, bash, Perl and PostgreSQL versions. Match the same full SHA. Preserve output outside scratch.
 
