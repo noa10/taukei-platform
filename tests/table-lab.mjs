@@ -1,5 +1,5 @@
 import {request} from 'node:https'
-import {readFileSync as read} from 'node:fs'
+import {readFileSync as read,writeFileSync} from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import assert from 'node:assert/strict'
 import {token} from '../scripts/token.mjs'
@@ -79,6 +79,9 @@ const attempts=[sale,{...sale,key:randomUUID()}]
 const statuses=await Promise.all(attempts.map(d=>call('cashier','settle',d,null)))
 assert.deepEqual([...statuses].sort(),[201,409])
 const winner=attempts[statuses.indexOf(201)]
+if(process.argv[2])writeFileSync(process.argv[2],JSON.stringify({
+  site:SITE,number:2,channel:'web',amount:8500,attempt:winner.key
+}),{flag:'wx',mode:0o600})
 const a=await call('cashier','settle',winner)
 assert.equal(a.allocations.length,3)
 assert.deepEqual(a.allocations.map(l=>l.amount),[6000,1500,1000])
@@ -129,7 +132,7 @@ console.log(SITE,'four originals, one audited copy, Ready and RM100 passed')
 const {deliver,loopback,render,managerSession}=await import('../scripts/receipt-connector.mjs')
 const {createServer}=await import('node:net')
 const {once}=await import('node:events')
-const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs')
+const {mkdtempSync,rmSync}=await import('node:fs')
 const dir=mkdtempSync(KEY_DIR+'/manager-')
 let manager
 try {

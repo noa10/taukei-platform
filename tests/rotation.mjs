@@ -93,6 +93,12 @@ else if(mode==='prepare'){
   const checkoutId=JSON.parse(body).checkoutId
   save(process.argv[6],{checkoutId,key,body})
   await dropResponse('sales',201)
+}else if(mode==='recover-only'){
+  const {checkoutId}=JSON.parse(read(process.argv[6],'utf8'))
+  const result=await call('checkouts/'+checkoutId,200)
+  assert.equal(result.status,'paid')
+  assert.deepEqual([result.totalSen,result.tenderedSen,result.changeSen],[1500,2000,500])
+  save(process.argv[7],{checkoutId,result})
 }else if(mode==='commit'){
   const saved=JSON.parse(read(process.argv[6],'utf8'))
   key=saved.key
