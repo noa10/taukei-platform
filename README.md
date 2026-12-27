@@ -246,7 +246,7 @@ The protected overlay requires TLS, a separate probe certificate, strict quote g
 
 Fresh Compose and native installations include `0011_membership.sql` and `0013_authority.sql`. Stop writers and workers during upgrade. Existing unpaid attempts without a recorded staff generation stay on hold for manager review. Never retry them as new sales. Back up and restore `intent_authority` alongside `cash_intents`. The table lab migration (0012) is optional. Migration 0010 is optional for drawer rehearsals. Role and activation changes advance the staff session version. Reissue credentials after revocation. Use fresh disposable databases for these revised draft migrations.
 
-With `TAUKEI_DRAWER=synthetic`, managers can GET a shift snapshot or POST an event at `/api/v1/cash/drawer/{shiftId}` over enrolled TLS with a bearer token. Use a unique UUID eventId, installationId, kind, integer amountSen and a reason of 8–240 characters. Include the opaque `observed` value from the latest GET in every new event. After a stale snapshot conflict, refresh and verify the drawer before creating another event. A movement uses a signed amount. A count uses a nonnegative amount and closes the shift, including when a discrepancy places it on hold. Retry only the identical event. The expected total includes opening float, settled cash net of change and movements. The browser's daily sales comparison remains separate. The optional table lab supports audited manager resolution of a discrepancy without reopening the counted shift. New-shift workflow and witnessed physical custody remain outstanding.
+With `TAUKEI_DRAWER=synthetic`, managers can GET a shift snapshot or POST an event at `/api/v1/cash/drawer/{shiftId}` over enrolled TLS with a bearer token. Use a unique UUID eventId, installationId, kind, integer amountSen and a reason of 8–240 characters. Include the opaque `observed` value from the latest GET in every new event. After a stale snapshot conflict, refresh and verify the drawer before creating another event. A movement uses a signed amount. A count uses a nonnegative amount and closes the shift, including when a discrepancy places it on hold. Retry only the identical event. The expected total includes opening float, settled cash net of change and movements. The browser's daily sales comparison remains separate. The optional table lab requires a manager proposal and a separate owner witness to resolve a discrepancy without reopening the counted shift. New-shift workflow and witnessed physical custody remain outstanding.
 
 For the Flutter loopback test run `bash tests/mobile-tls.sh` after Flutter dependencies are installed and port 3101 is free. Build from apps/mobile with `flutter build apk --debug --dart-define=TAUKEI_TRANSPORT=mtls`. This debug client loads ca.crt, till.crt and till.key from device-a or device-b under its private database directory according to TAUKEI_INSTALLATION. It locks on missing enrollment. Use only disposable test keys. This file-based fixture does not provide hardware-backed enrollment. No keys are bundled. Release builds remain disabled.
 
@@ -266,3 +266,19 @@ which only confirms transport. Each manual copy requires a fresh request UUID,
 operator and reason. Retry that same request ID if its result is unknown.
 The loopback test prints identifiers only. Physical ESC/POS behavior, real outlet
 routing, operator authorization and witnessed reconciliation remain outstanding.
+
+### Offline worker rollback and return rehearsal
+
+Use a disposable development host with PostgreSQL 18 tools on PATH, OpenSSL, Bash, Node 24 and a built API. Build the previous worker in a separate checkout of dc41c24 with its own frozen dependencies. Run from this checkout's root with port 13757 free.
+
+```sh
+export PRIOR_WORKER=/absolute/path/to/previous/apps/api/dist/worker.js
+SITE=a bash tests/offline-return.sh
+SITE=b bash tests/offline-return.sh
+```
+
+Each run creates three temporary clusters on private Unix sockets. It stops the synthetic API, disables database login and checks for remaining app sessions before each dump. It restores into a new cluster, compares 18 relations and two sequences, rotates the database password and checks that the prior password fails. The enrolled API must return identity successfully. The previous worker drains the pending event before the current worker starts. Both must stay quiet on the return cluster. Wait for process exit before switching workers because a stop request can leave a claimed batch in progress.
+
+The sites run sequentially with closed shifts. This exercises synthetic database credentials and outbox publication only. It does not establish concurrent site availability, a new target sale, physical delivery or production failover. Keep a discrepancy held if the proposing manager loses access. Preserve the proposal for audit.
+
+Prior worker provenance is supplied by the caller. Record the checkout commit and build log separately. The printed path and digest identify the file, but two revisions can build the same entrypoint. The drill checks enrolled staff identity and compares each structured publication with its pending event. It pins the API to loopback. A failed stop retains the private scratch directory and fails the drill. Inspect logs locally, confirm every child and cluster has exited before removing it, and never upload the temporary keys.
