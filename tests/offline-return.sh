@@ -293,6 +293,11 @@ fi
      sql -c "ALTER TABLE table_lab.$table ENABLE TRIGGER ${table}_immutable"
      node tests/rotation.mjs other 6 200 identity
    done
+   # Same signature and grants, but 0019 does not handle archive conflicts.
+   sql -f db/migrations/0019_serialize_retirement.sql
+   node tests/rotation.mjs other 6 503 identity
+   sql -f db/migrations/0020_archive_conflict.sql
+   node tests/rotation.mjs other 6 200 identity
    # Preserve trigger metadata while changing each routine on the disposable copy.
    for fn in capture_count immutable_audit_row; do
      definition=$(sql -c "SELECT pg_get_functiondef('table_lab.$fn()'::regprocedure)")
