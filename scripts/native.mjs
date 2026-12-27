@@ -832,6 +832,14 @@ try {
   if (command === "smoke" && process.argv.includes("--intents")) {
     const { intentChecks } = await import("../tests/intents.mjs");
     await intentChecks(sites,stop.signal);
+    if (installedStrict && process.argv.includes("--kitchen")) {
+      const { kitchenReadiness } = await import("../tests/kitchen/live.mjs");
+      for (const site of [sites.a, sites.b]) {
+        // The earlier stream revocation rotated this specific staff member.
+        const sessionVersion = Number(site.query("SELECT session_version FROM staff WHERE id='staff-kitchen-a'"));
+        await kitchenReadiness({...site, sessionVersion});
+      }
+    }
     if (restoreStrict) {
       // Fence the disposable source before dumping, without starting target writers.
       const source = sites.a;

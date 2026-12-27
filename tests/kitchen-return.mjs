@@ -62,5 +62,7 @@ if(cut){
   writeFileSync(file+'.cut',JSON.stringify(snapshot.tickets),{flag:'wx'})
 }
 for(const ticket of JSON.parse(readFileSync(file+'.cut')))assert.deepEqual(tickets.get(ticket.orderId),ticket)
+assert.equal(snapshot.tickets.length,tickets.size)
+assertWithinBudget(process.env.DRILL_STARTED,SITE+' '+process.argv[5]+' verified kitchen snapshot')
 clearTimeout(timer)
 console.log(SITE,process.argv[5],'SSE events',events.size,'snapshot',tickets.size)

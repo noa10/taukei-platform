@@ -85,6 +85,22 @@ const ledger = site => site.query(`SELECT
   (SELECT sum(total_sen) FROM payments),
   (SELECT count(*) FROM outbox_events WHERE topic LIKE 'print%')`)
 
+export async function kitchenReadiness(site) {
+  const beforeUnhealthy = await snapshot(site)
+  const unhealthy = await subscribe(site)
+  site.query("ALTER TABLE orders DISABLE TRIGGER route_ticket")
+  try {
+    assert.equal(await unhealthy.next(), null)
+    assert.equal((await call(site, "/kitchen/tickets")).status, 503)
+  } finally {
+    site.query("ALTER TABLE orders ENABLE TRIGGER route_ticket")
+    unhealthy.close()
+  }
+  assert.equal((await call(site, "/kitchen/tickets")).status, 200)
+  assert.deepEqual(await snapshot(site), beforeUnhealthy)
+  console.log(site.site, "kitchen readiness interruption and snapshot recovery passed")
+}
+
 async function checkSite(site, other) {
   const sql = site.query
   const cookAuth = cook(site)
@@ -223,18 +239,8 @@ async function checkSite(site, other) {
     } finally { idle.close() }
     const closeMs = Date.now()-revokedAt
     assert.ok(closeMs<5000)
-    const beforeUnhealthy = await snapshot(site)
-    const unhealthy = await subscribe(site)
-    sql("ALTER TABLE orders DISABLE TRIGGER route_ticket")
-    try {
-      assert.equal(await unhealthy.next(), null)
-      assert.equal((await call(site, "/kitchen/tickets")).status, 503)
-    } finally {
-      sql("ALTER TABLE orders ENABLE TRIGGER route_ticket")
-      unhealthy.close()
-    }
-    assert.equal((await call(site, "/kitchen/tickets")).status, 200)
-    assert.deepEqual(await snapshot(site), beforeUnhealthy)
+    // The pre-upgrade API lacks this guard. Exercise it after runtime cutover.
+    if (!site.upgradeRuntime) await kitchenReadiness(site)
     const afterUnhealthy = await subscribe(site)
     sql("UPDATE staff SET session_version=session_version+1 WHERE id='staff-kitchen-a'")
     try {

@@ -13,7 +13,7 @@ umask 077
 unset PGSERVICE PGHOSTADDR PGOPTIONS PGPORT
 export PGPORT=5432
 [[ ${DRILL_PORT:-13757} = 13757 || ${DRILL_PORT:-13757} = 13758 ]]
-[[ ${DRILL_LIMIT_MS:-30000} =~ ^[1-9][0-9]{0,8}$ ]] || exit 2
+[[ ${DRILL_LIMIT_MS-30000} =~ ^[1-9][0-9]{0,8}$ ]] || { echo "ALERT invalid recovery budget" >&2; exit 2; }
 export API_HOST=127.0.0.1
 echo "Caller-supplied prior worker: $PRIOR_WORKER"
 openssl dgst -sha256 "$PRIOR_WORKER"
@@ -210,7 +210,7 @@ fi
    fi
    echo "$SITE $hop prepared checkout and committed sales matched"
  fi
- node -e 'const ms=Number((process.hrtime.bigint()-BigInt(process.argv[1]))/1000000n);console.log(process.argv[2],"fenced dump to API checks ms",ms);if(ms>Number(process.env.DRILL_LIMIT_MS||30000)){console.error("ALERT recovery budget exceeded");process.exit(1)}' "$started" "$hop"
+ node --input-type=module -e 'import {assertWithinBudget} from "./tests/recovery-budget.mjs"; assertWithinBudget(process.argv[1],process.argv[2]+" fenced dump to API checks")' "$started" "$hop"
  if [ "$active" = yes ]; then sql -v phase=check -v site="$SITE" -f tests/stale-claim.sql; fi
  if [[ $active = yes && $hop = cut ]]; then
    version=$(sql -c "select session_version from staff where id='staff-kitchen-a'")
