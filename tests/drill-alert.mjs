@@ -7,12 +7,25 @@ import assert from 'node:assert/strict'
 
 process.umask(0o077)
 const [action,site,id,arg,code] = process.argv.slice(2)
-function trustedOperator(path = process.env.DRILL_OPERATOR_PUBLIC_KEY) {
+function trustedKey(path = process.env.DRILL_OPERATOR_PUBLIC_KEY) {
   const input = readFileSync(path,'utf8')
   assert.ok(input.startsWith('-----BEGIN PUBLIC KEY-----'))
   const key = createPublicKey(input)
   assert.equal(key.asymmetricKeyType,'ed25519')
   return key.export({format:'pem',type:'spki'})
+}
+
+function validateFailure(failure) {
+  assert.deepEqual(Object.keys(failure),['id','site','started','finished','phase','status'])
+  assert.match(failure.id,/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/)
+  assert.ok(['a','b'].includes(site) && failure.site===site && failure.id===id)
+  for (const stamp of [failure.started,failure.finished]) {
+    assert.match(stamp,/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/)
+    assert.equal(new Date(stamp.replace(' ','T')+'Z').toISOString(),stamp.replace(' ','T')+'.000Z')
+  }
+  assert.ok(failure.finished>=failure.started)
+  assert.match(failure.phase,/^(setup|source|cut|back|cleanup|control)$/)
+  assert.ok(Number.isInteger(failure.status) && failure.status>0 && failure.status<=999)
 }
 
 function sourceMessage(actor,failure) {
@@ -22,7 +35,7 @@ function sourceMessage(actor,failure) {
 function checkSource(actor,failure,source,pem) {
   const path = process.env.DRILL_SOURCE_PUBLIC_KEY
   assert.ok(path,'Set DRILL_SOURCE_PUBLIC_KEY')
-  const producer = trustedOperator(path)
+  const producer = trustedKey(path)
   assert.notEqual(producer,pem,'Independent source key required')
   const bytes = Buffer.from(source,'base64')
   assert.equal(bytes.toString('base64'),source)
@@ -34,11 +47,11 @@ function message(actor,failure,source) {
 }
 
 if (action === 'offline') {
-  const pem = trustedOperator()
+  const pem = trustedKey()
   const actor = createHash('sha256').update(pem).digest('hex')
   const raw = readFileSync(arg,'utf8')
   const {failure,source,signature} = JSON.parse(raw)
-  assert.ok(['a','b'].includes(site) && site===failure.site && id===failure.id)
+  validateFailure(failure)
   const bytes = Buffer.from(signature,'base64')
   assert.equal(bytes.toString('base64'),signature)
   assert.ok(raw===JSON.stringify({actor,failure,source,signature})+'\n','Unexpected receipt format')
@@ -60,10 +73,15 @@ try {
       finished TEXT, phase TEXT, status INTEGER, acknowledged TEXT, actor TEXT
     ) STRICT`)
     db.exec('CREATE TABLE IF NOT EXISTS operators(run TEXT PRIMARY KEY, pem TEXT NOT NULL) STRICT')
-    const pem = process.env.DRILL_OPERATOR_PUBLIC_KEY && trustedOperator()
+    const pem = process.env.DRILL_OPERATOR_PUBLIC_KEY && trustedKey()
+    db.exec('CREATE TABLE IF NOT EXISTS producers(run TEXT PRIMARY KEY, pem TEXT NOT NULL) STRICT')
+    const producer = process.env.DRILL_SOURCE_PUBLIC_KEY && trustedKey(process.env.DRILL_SOURCE_PUBLIC_KEY)
+    assert.equal(Boolean(pem),Boolean(producer),'Configure both drill keys or neither')
+    if (pem) assert.notEqual(pem,producer,'Independent source key required')
     const run = randomUUID()
     db.exec('BEGIN IMMEDIATE')
     db.prepare('INSERT INTO drills(id,site) VALUES(?,?)').run(run,site)
+    if (producer) db.prepare('INSERT INTO producers VALUES(?,?)').run(run,producer)
     if (pem) db.prepare('INSERT INTO operators VALUES(?,?)').run(run,pem)
     db.exec('COMMIT')
     console.log(run)
@@ -87,8 +105,18 @@ try {
         WHERE site=? AND id=? AND status<>0`).get(site,id)
       assert.ok(row,'No pending failure with pinned operator')
       const {pem,acknowledged,...failure}=row
+      validateFailure(failure)
+      const producer = db.prepare('SELECT pem FROM producers WHERE run=?').get(id)
+      assert.ok(producer && process.env.DRILL_SOURCE_PUBLIC_KEY &&
+        producer.pem===trustedKey(process.env.DRILL_SOURCE_PUBLIC_KEY),'Source trust mismatch')
+      const recorded = db.prepare('SELECT actor FROM drills WHERE id=?').get(id)
+      assert.equal(acknowledged!==null,recorded.actor!==null,'Incomplete acknowledgement')
+      if (acknowledged!==null) assert.ok(acknowledged && acknowledged>=failure.finished)
+      if (!acknowledged && db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='proofs'").get()) {
+        assert.ok(!db.prepare('SELECT run FROM proofs WHERE run=?').get(id),'Orphaned proof')
+      }
       assert.ok(action==='ack'||(audit ? acknowledged : !acknowledged),'Wrong acknowledgement state')
-      assert.ok(trustedOperator()===pem,'Operator trust mismatch')
+      assert.ok(trustedKey()===pem,'Operator trust mismatch')
       const actor=createHash('sha256').update(pem).digest('hex')
       if (action==='source') {
         db.exec('COMMIT')
@@ -119,7 +147,7 @@ try {
           db.exec('CREATE TABLE IF NOT EXISTS proofs(run TEXT PRIMARY KEY, signature BLOB NOT NULL) STRICT')
           db.prepare('INSERT INTO proofs VALUES(?,?)').run(id,signature)
           const result = db.prepare(`UPDATE drills SET acknowledged=CURRENT_TIMESTAMP,actor=?
-            WHERE site=? AND id=? AND status<>0 AND acknowledged IS NULL`).run(actor,site,id)
+            WHERE site=? AND id=? AND status<>0 AND acknowledged IS NULL AND CURRENT_TIMESTAMP>=finished`).run(actor,site,id)
           assert.equal(result.changes,1,'No matching unacknowledged failure')
           db.exec('COMMIT')
           console.log(JSON.stringify({actor,failure,source,signature:signature.toString('base64')}))
