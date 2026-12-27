@@ -243,6 +243,7 @@ export class DatabaseService implements OnModuleDestroy {
               -- The drawer and its wrapper can change hands together. Require
               -- the installation migration owner independently of both.
               AND p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)
+              AND p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.payments'::regclass)
               AND p.prosecdef AND p.provolatile='v'
               AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
               AND p.proconfig=ARRAY['search_path=pg_catalog, public']

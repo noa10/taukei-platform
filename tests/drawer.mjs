@@ -39,6 +39,7 @@ if(process.env.DRAWER_CHECK==='unavailable'){
 }
 if(process.env.DRAWER_CHECK==='retire'){
   const held=await drawer(undefined,200,'owner')
+  if(process.env.OBSERVED)assert.equal(held.observed,process.env.OBSERVED)
   const request={kind:'retire',installationId:SITE,eventId:process.env.PROPOSAL_ID,
     observed:held.observed,amountSen:-1,reason:'Replace revoked manager proposal'}
   if(process.env.FORCE_CONFLICT==='yes'){
