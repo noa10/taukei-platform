@@ -284,31 +284,28 @@ fi
      DRAWER_CHECK=count node tests/drawer.mjs
    fi
  fi
+ if [ "$active" != yes ]; then sql <tests/check-resolved.sql; fi
+ if [[ $SITE = b && $active != yes && $hop = back ]]; then
+   for table in count_basis retired_proposals; do
+     sql -c "ALTER TABLE table_lab.$table DISABLE TRIGGER ${table}_immutable"
+     node tests/rotation.mjs other 6 503 identity
+     sql -c "ALTER TABLE table_lab.$table ENABLE TRIGGER ${table}_immutable"
+     node tests/rotation.mjs other 6 200 identity
+   done
+   # Delay archive insertion on the disposable final copy so both requests overlap.
+   sql <<'SQL'
+DELETE FROM table_lab.resolutions WHERE manager='staff-witness-a';
+UPDATE staff SET active=false WHERE id IN (SELECT proposer FROM table_lab.proposals);
+CREATE FUNCTION table_lab.delay_archive() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN PERFORM pg_sleep(1); RETURN NEW; END $$;
+CREATE TRIGGER delay_archive BEFORE INSERT ON table_lab.retired_proposals
+  FOR EACH ROW EXECUTE FUNCTION table_lab.delay_archive();
+SQL
+   PROPOSAL_ID=$(sql -c 'SELECT id FROM table_lab.proposals') DRAWER_CHECK=retire node tests/drawer.mjs
+   test "$(sql -c 'SELECT count(*) FROM table_lab.retired_proposals')" = 1
+ fi
  stop_child "$api"; api=
  sql -c 'ALTER ROLE taukei_app NOLOGIN'
  if [ "$active" = yes ] && [ "$hop" = cut ]; then sql -v phase=abandon -v site="$SITE" -f tests/stale-claim.sql; fi
- if [ "$active" != yes ]; then sql <tests/check-resolved.sql; fi
  echo "$SITE $hop passed"
 done
-
-# Only after the disposable return copy has passed its final ledger checks.
-if [[ $SITE = b && $active != yes ]]; then
-  sql -c "DELETE FROM table_lab.resolutions WHERE manager='staff-witness-a';
-          UPDATE staff SET active=false WHERE id IN (SELECT proposer FROM table_lab.proposals)"
-  retire="SELECT api_drawer(d.installation_id,i.allowed_host,'staff-witness-a',1,NULL,
-    clock_timestamp(),d.shift_id,'retire',p.id,-1,'Replace revoked manager proposal',
-    d.snapshot->>'observed') FROM drawer_events d JOIN table_lab.proposals p ON p.count_id=d.event_id
-    JOIN installations i USING(installation_id)"
-  # Hold the first receipt uncommitted while the second session enters api_drawer.
-  start_child listener bash -c 'exec psql "$@"' bash -XqAt -v ON_ERROR_STOP=1 -c "BEGIN; $retire; SELECT pg_sleep(2); COMMIT" >"$scratch/first-retire"
-  for i in {1..50}; do
-    [[ $(sql -c "SELECT count(*) FROM pg_stat_activity WHERE wait_event='PgSleep'") = 1 ]] && break
-    sleep .03
-  done
-  sql -c "$retire" >"$scratch/retry-retire"
-  finish_child "$listener"; listener=
-  grep -q retiredProposalId "$scratch/retry-retire"
-  test "$(cat "$scratch/first-retire")" = "$(cat "$scratch/retry-retire")"
-  test "$(sql -c 'SELECT count(*) FROM table_lab.retired_proposals')" = 1
-  echo 'Overlapping retirements returned one identical receipt'
-fi

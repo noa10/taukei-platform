@@ -36,7 +36,7 @@ async function call(path,code,keyOverride){
           for await(const chunk of res)text+=chunk
           assert.equal(res.statusCode,code)
           if(path==='sales'&&code===201)assert.equal(JSON.parse(text).totalSen,1500)
-          if(path==='auth/identity')assert.deepEqual(JSON.parse(text),{
+          if(path==='auth/identity'&&code===200)assert.deepEqual(JSON.parse(text),{
             installationId:SITE,staffId:'staff-cashier-a',role:'cashier',
             merchantId:'merchant-synthetic',outletId:'outlet-synthetic'})
           resolve(code < 300 && text ? JSON.parse(text) : null)
@@ -76,7 +76,7 @@ if(mode==='lookup'){
     const saved=JSON.parse(read(file,'utf8'))
     assert.deepEqual(await call('checkouts/'+saved.checkoutId,200),saved.result)
   }
-}else if(mode==='identity'){await call('auth/identity',200)}
+}else if(mode==='identity'){await call('auth/identity',Number(process.argv[4]))}
 else if(mode==='prepare'){
   const result=await call('cash/intents',Number(expected))
   assert.equal(result.state,'prepared')

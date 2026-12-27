@@ -24,6 +24,17 @@ async function drawer(data,code=data?201:200,cashier=false,csv=false,endpoint='c
   assert.equal(res.statusCode,code,body.code)
   return body
 }
+if(process.env.DRAWER_CHECK==='retire'){
+  const held=await drawer(undefined,200,'owner')
+  const request={kind:'retire',installationId:SITE,eventId:process.env.PROPOSAL_ID,
+    observed:held.observed,amountSen:-1,reason:'Replace revoked manager proposal'}
+  const [first,retry]=await Promise.all([drawer(request,201,'owner'),drawer(request,201,'owner')])
+  assert.equal(first.retiredProposalId,request.eventId)
+  assert.deepEqual(first,retry)
+  await drawer({...request,reason:'Different retirement reason'},409,'owner')
+  console.log('Retirement HTTP 201/201 identical, changed reason 409')
+  process.exit(0)
+}
 if(process.env.DRAWER_CHECK){
   const open=await drawer()
   assert.equal(open.state,'open')
