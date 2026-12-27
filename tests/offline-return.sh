@@ -307,7 +307,7 @@ fi
    financial_state(){
      local rel query='' join=''
      for rel in drawer_events payments receipts payment_allocations shifts intent_authority cash_intents checkouts checkout_requests orders order_items outbox_events no_cash_releases retired_idempotency_keys order_number_seq receipt_number_seq table_lab.{print_jobs,service,ledger,payments,allocations,proposals,retired_proposals,resolutions,count_basis}; do
-       query="$query$join SELECT '$rel',to_jsonb(t) FROM $rel t"
+       query="$query$join SELECT '$rel',to_jsonb(t) FROM (SELECT * FROM $rel) t"
        join=' UNION ALL'
      done
      sql -c "$query ORDER BY 1,2"
