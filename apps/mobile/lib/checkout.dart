@@ -168,6 +168,7 @@ class RecordSlot {
 
   factory RecordSlot.decode(String encoded) {
     final data = jsonDecode(encoded) as Map<String, dynamic>;
+    _check(!data.containsKey('lookupOnly') || data['lookupOnly'] == true);
     final receipt = standardSerializers.deserializeWith(
       SaleResponseDto.serializer,
       data['receipt'],

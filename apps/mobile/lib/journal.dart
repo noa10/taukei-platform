@@ -33,7 +33,8 @@ class SqliteJournal implements UpgradeJournal {
   SqliteJournal({this.upgradeSite, this.filename = 'tauke-checkout.db'});
   final String filename;
   final Installation? upgradeSite;
-  String? _legacy;
+  // Each preview owns its exact CAS input, even across overlapping reads.
+  final _observed = Expando<String>();
   Database? _db;
   RandomAccessFile? _lease;
   // POSIX locks protect against other processes. A single UI isolate
@@ -87,28 +88,36 @@ class SqliteJournal implements UpgradeJournal {
   Future<RecordSlot?> read() async {
     final rows = await (await _open()).query('register');
     final raw = rows.single['record'] as String?;
-    _legacy = null;
     if (raw == null) return null;
     try {
-      return RecordSlot.decode(raw);
+      final saved = RecordSlot.decode(raw);
+      if (saved.lookupOnly) _observed[saved] = raw;
+      return saved;
     } on FormatException {
       final site = upgradeSite;
       if (site == null) rethrow;
       final upgraded = decodeForUpgrade(raw, site);
-      _legacy = raw;
+      _observed[upgraded] = raw;
       return upgraded;
     }
   }
 
   @override
   Future<RecordSlot> bindAfterSignIn(RecordSlot preview) async {
-    final raw = _legacy;
-    if (raw == null) return preview;
+    final raw = _observed[preview];
+    if (raw == null) throw StateError('Unrecognized upgrade preview');
+    if (raw == preview.encode()) {
+      final rows = await (await _open()).query('register');
+      if (rows.single['record'] != raw) {
+        throw StateError('Held checkout changed during sign-in');
+      }
+      return preview;
+    }
     if (decodeForUpgrade(raw, upgradeSite!).encode() != preview.encode()) {
       throw StateError('Checkout changed during sign-in');
     }
     await _replaceRaw(raw, preview);
-    _legacy = null;
+    _observed[preview] = null;
     return preview;
   }
 
