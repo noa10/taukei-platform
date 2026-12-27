@@ -42,11 +42,15 @@ void main() {
     test(
       'pins installation, origin, cashier scope, immutable checkout and key',
       () {
+        const expectedOrigin =
+            String.fromEnvironment('TAUKEI_TRANSPORT') == 'mtls'
+            ? 'https://127.0.0.1:3102'
+            : 'http://127.0.0.1:3102';
         final attempt = Attempt.begin(Installation.b);
         final decoded = Attempt.decode(attempt.toJson());
 
         expect(decoded.site, Installation.b);
-        expect(decoded.site.origin, 'http://127.0.0.1:3102');
+        expect(decoded.site.origin, expectedOrigin);
         expect(decoded.checkoutId, attempt.checkoutId);
         expect(decoded.key, attempt.key);
         expect(decoded.checkoutId, isNot(decoded.key));
@@ -65,7 +69,7 @@ void main() {
         expect(attempt.toJson(), {
           'v': 1,
           'site': 'b',
-          'origin': 'http://127.0.0.1:3102',
+          'origin': expectedOrigin,
           'merchant': 'merchant-synthetic',
           'outlet': 'outlet-synthetic',
           'staff': 'staff-cashier-a',
