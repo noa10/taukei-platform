@@ -307,3 +307,39 @@ Prior worker provenance is supplied by the caller. Record the checkout commit an
 The active drill preserves one sale, an unpaid prepared checkout and a handover sale. A fourth sale's response is dropped after preparation; its checkout must be readable on the restored target before replaying the same key and body returns the original result without a second payment. Changed replay data must conflict. A deliberately stale worker claimant must be refused while another claimant owns the event, and the abandoned publication must be reclaimed after its claim expires. On the back hop, an unpaid checkout must block a drawer count. Committing it clears the hold and the final count balances.
 
 The kitchen subscribes before the cutover worker publishes both orders and compares full event bodies to the snapshot. On return a new stream confirms readiness and heartbeat while REST recovers all four tickets. The browser requires a fresh snapshot and authenticated heartbeat within six seconds or hides the board and retries. The drill times each fenced dump through authenticated API checks and separately times SSE readiness and the verified REST snapshot from the same start. DRILL_LIMIT_MS defaults to 30000 for all three local measurements. Use a positive integer of at most nine digits. Fractional elapsed milliseconds round up. Exceeding it prints an alert and fails the drill. These are not production recovery guarantees.
+
+### Rehearse application rollback on the current schema
+
+Build both entrypoints from the same trusted checkout of c42adda. Keep migration
+0018 applied. With the same local prerequisites as above, run the following
+in a fresh shell with a private writable directory outside the drill scratch tree.
+
+```sh
+export PRIOR_API=/absolute/path/to/c42adda/apps/api/dist/main.js
+export PRIOR_WORKER=/absolute/path/to/c42adda/apps/api/dist/worker.js
+export DRILL_ALERT_DB=/absolute/private/path/drill.sqlite
+ACTIVE_SHIFT=yes CONTROL_SITE=yes SITE=b DRILL_PORT=13758 bash tests/offline-return.sh
+node tests/drill-alert.mjs list a
+node tests/drill-alert.mjs list b
+```
+
+The first restored cluster runs the prior API and worker. The return cluster runs
+the current pair and replays the sale committed by the prior API. Do not use
+3d45a51 for the current kitchen client. Its stream lacks authenticated heartbeat
+events. This rehearsal covers checkout and publication compatibility only.
+
+The optional SQLite journal records one row per site run after preflight.
+A null finish time requires investigation. Nonzero status indicates a failed
+run. Acknowledge a failure once with
+`node tests/drill-alert.mjs ack a RUN_UUID synthetic-reviewer`.
+This local label is self-reported. Acknowledgement leaves the failure intact
+and cannot change checkout state. There is no external notification service.
+Protect the file with host permissions. Run `node --test tests/drill-alert.test.mjs`
+to check failure, scope and duplicate handling.
+
+For the browser upgrade check, run from apps/web with Chrome installed.
+Set TAUKEI_PREVIOUS_WEB to the absolute apps/web directory of trusted revision
+1bd4b7f and run `node tests/browser-upgrade.mjs`. The test builds both controllers
+with the current toolchain, restarts Chrome using a temporary profile, and
+uses simulated API responses. A missing checkout followed by a late receipt
+must remain under reconciliation.

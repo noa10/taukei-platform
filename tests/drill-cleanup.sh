@@ -165,7 +165,14 @@ cleanup_drill() {
     # 130 and 143 tell a parent drill that this one stopped cleanly.
     case "$rc" in 0|130|143) rc=1 ;; esac
   else
-    rm -rf -- "$scratch"
+    rm -rf -- "$scratch" || { failed_stop=1; if [[ $rc = 0 ]]; then rc=1; fi; }
+  fi
+  if [[ -n ${alert_id:-} ]]; then
+    if [[ $failed_stop != 0 ]]; then alert_phase=cleanup; fi
+    if ! node tests/drill-alert.mjs finish "${SITE:-a}" "$alert_id" "$alert_phase" "$rc"; then
+      echo "ALERT cannot persist drill result $alert_id" >&2
+      if [[ $rc = 0 ]]; then rc=1; fi
+    fi
   fi
   exit "$rc"
 }

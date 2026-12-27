@@ -14,11 +14,23 @@ unset PGSERVICE PGHOSTADDR PGOPTIONS PGPORT
 export PGPORT=5432
 [[ ${DRILL_PORT:-13757} = 13757 || ${DRILL_PORT:-13757} = 13758 ]]
 [[ ${DRILL_LIMIT_MS-30000} =~ ^[1-9][0-9]{0,8}$ ]] || { echo "ALERT invalid recovery budget" >&2; exit 2; }
+if [[ -n ${PRIOR_API:-} ]]; then
+  [[ ${ACTIVE_SHIFT:-no} = yes && $PRIOR_API = /* && -f $PRIOR_API &&
+     $PRIOR_API = "${PRIOR_WORKER%/*}/main.js" && $PRIOR_WORKER = */worker.js &&
+     ! $PRIOR_API -ef apps/api/dist/main.js && ! $PRIOR_WORKER -ef apps/api/dist/worker.js ]]
+  openssl dgst -sha256 "$PRIOR_API" apps/api/dist/{main,worker}.js
+fi
 export API_HOST=127.0.0.1
 echo "Caller-supplied prior worker: $PRIOR_WORKER"
 openssl dgst -sha256 "$PRIOR_WORKER"
 scratch=$(mktemp -d)
 source tests/drill-cleanup.sh
+alert_id=
+alert_phase=setup
+if [[ -n ${DRILL_ALERT_DB:-} ]]; then
+  alert_id=$(node tests/drill-alert.mjs start "${SITE:-a}")
+  echo "Drill record $alert_id"
+fi
 [[ $scratch != *"'"* ]] || exit 2
 APP_PASSWORD=$(openssl rand -hex 24)
 JWT_KEY=$(openssl rand -hex 40)
@@ -73,6 +85,7 @@ wait_api(){
 track(){
   [ -z "${DRILL_CHECKOUT_IDS:-}" ] || node --input-type=module -e "import fs from 'node:fs';fs.appendFileSync(process.argv[1],JSON.parse(fs.readFileSync(process.argv[2],'utf8')).checkoutId+'\n')" "$DRILL_CHECKOUT_IDS" "$1"
 }
+alert_phase=source
 start_child api node apps/api/dist/main.js >"$scratch/source.log" 2>&1
 wait_api "$scratch/source.log"
 if [ "${CONTROL_SITE:-no}" = yes ]; then
@@ -90,6 +103,7 @@ if [ "${CONTROL_SITE:-no}" = yes ]; then
       sleep .5
     done
   ' bash "$scratch" >"$scratch/monitor.log" 2>&1
+  alert_phase=control
   start_child drill env SITE=a ACTIVE_SHIFT=yes CONTROL_SITE=no DRILL_PORT=13757     PRIOR_WORKER="$PRIOR_WORKER" DRILL_CHECKOUT_IDS="$scratch/from-a"     DRILL_LIMIT_MS="${DRILL_LIMIT_MS:-30000}" bash tests/offline-return.sh
   finish_child "$drill" || drill_status=$?
   touch "$scratch/done"
@@ -142,6 +156,7 @@ if [ "$active" = yes ]; then sql -v phase=abandon -v site="$SITE" -f tests/stale
 prior=$APP_PASSWORD
 # The source stays fenced. Each hop restores from the most recent database.
 for hop in cut back;do
+ alert_phase=$hop
  started=$(node -p 'process.hrtime.bigint().toString()')
  test "$(sql -c "select rolcanlogin from pg_roles where rolname='taukei_app'")" = f
  test "$(sql -c "select count(*) from pg_stat_activity where usename='taukei_app'")" = 0
@@ -177,7 +192,13 @@ fi
  grep -q 'password authentication failed' "$scratch/reject"
  prior=$next
  export DATABASE_URL="postgres://taukei_app:$next@localhost/taukei?host=$dest"
- start_child api node apps/api/dist/main.js >"$scratch/api" 2>&1
+ entry=apps/api/dist/main.js
+ versions=(old new)
+ if [[ -n ${PRIOR_API:-} ]]; then
+   if [[ $hop = cut ]]; then entry=$PRIOR_API; versions=(old); else versions=(new); fi
+   echo "$SITE $hop paired runtime $entry"
+ fi
+ start_child api node "$entry" >"$scratch/api" 2>&1
  wait_api "$scratch/api"
  node tests/rotation.mjs other 6 200 identity
  if [ "$active" = yes ]; then
@@ -189,6 +210,8 @@ fi
      unpaid=2
    else
      node tests/rotation.mjs other 6 200 lookup "$scratch/handover-result"
+     node tests/rotation.mjs other 6 201 replay "$scratch/handover" "$scratch/back-replay"
+     cmp "$scratch/back-replay" "$scratch/handover-result"
      paid=3
      unpaid=1
    fi
@@ -219,7 +242,7 @@ fi
    test -f "$scratch/tickets.ready"
  fi
  export WORKER_ID=worker-$SITE
- for version in old new;do
+ for version in "${versions[@]}";do
    file=apps/api/dist/worker.js
    if [ "$version" = old ];then file="$PRIOR_WORKER";fi
    export WORKER_HEARTBEAT=$scratch/$hop-$version.poll
@@ -235,8 +258,9 @@ fi
    echo "$SITE $hop $version publications=$count"
    # The inactive control has no guaranteed pending shift event; the active
    # drill owns the positive prior-worker recovery claim.
-   if [ "$version" = old ] && [ "$active" = yes ]; then test "$count" -gt 0; fi
-   if [ "$version" = new ]; then
+   if [[ $active = yes && ( $version = old || -n ${PRIOR_API:-} ) ]]; then
+     test "$count" -gt 0
+   elif [[ $version = new ]]; then
      test "$count" = 0
    fi
  done
