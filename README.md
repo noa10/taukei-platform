@@ -349,6 +349,18 @@ node tests/drill-alert.mjs verify a "$RUN_UUID"
 node tests/drill-alert.mjs offline a "$RUN_UUID" receipt.json
 ```
 
+For a synthetic receiver rehearsal, transfer only the exact challenge file
+to a separate test process before operator signing. Configure its own
+trusted DRILL_OPERATOR_PUBLIC_KEY and DRILL_SOURCE_PUBLIC_KEY, unset
+DRILL_ALERT_DB and point DRILL_INBOX_DB at a dedicated absolute SQLite
+path in a private directory. Run
+`node tests/drill-alert.mjs deliver a "$RUN_UUID" challenge.json`.
+A verified first delivery prints Delivered. An identical retry prints
+Duplicate without changing the first receipt time. Conflicting content
+for a stored run fails. Delivery never acknowledges or clears the failure.
+The inbox clock is unsigned. This local exercise leaves network transport,
+operator receipt and escalation timing unverified.
+
 The v2 operator challenge includes the source signature. Runs predating dual
 pinning stay listed. Do not retroactively assign a source key. Verify any
 existing signed exports separately with their original trusted pair. The

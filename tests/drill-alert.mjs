@@ -46,6 +46,35 @@ function message(actor,failure,source) {
   return Buffer.from(JSON.stringify(['taukei-drill-ack-v2',actor,failure,source])+'\n')
 }
 
+// Receiver uses only the signed challenge and its own trusted public keys.
+if (action === 'deliver') {
+  const inbox = process.env.DRILL_INBOX_DB
+  assert(inbox && isAbsolute(inbox), 'Set DRILL_INBOX_DB to a dedicated absolute file')
+  const raw = readFileSync(arg,'utf8')
+  const [,actor,failure,source] = JSON.parse(raw)
+  const pem = trustedKey()
+  assert.equal(actor,createHash('sha256').update(pem).digest('hex'))
+  validateFailure(failure)
+  assert.equal(raw,message(actor,failure,source).toString(),'Unexpected delivery format')
+  checkSource(actor,failure,source,pem)
+  const dest = new DatabaseSync(inbox)
+  try {
+    dest.exec(`PRAGMA busy_timeout=3000; PRAGMA synchronous=FULL;
+      BEGIN IMMEDIATE;
+      CREATE TABLE IF NOT EXISTS inbox(
+        id TEXT PRIMARY KEY, site TEXT NOT NULL, challenge TEXT NOT NULL,
+        received TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      ) STRICT`)
+    const result = dest.prepare('INSERT INTO inbox(id,site,challenge) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING')
+      .run(id,site,raw)
+    const row = dest.prepare('SELECT challenge FROM inbox WHERE id=?').get(id)
+    assert.equal(row.challenge,raw,'Conflicting delivery')
+    dest.exec('COMMIT')
+    console.log(result.changes ? 'Delivered' : 'Duplicate',site,id)
+  } finally { dest.close() }
+  process.exit(0)
+}
+
 if (action === 'offline') {
   const pem = trustedKey()
   const actor = createHash('sha256').update(pem).digest('hex')
