@@ -4,9 +4,13 @@ Proposed sequence for the local candidate, 27 December 2026. Each phase requires
 
 ## T69 · Review the candidate
 
-The integration order is main afc51a7 → #44 3d45a51 → #45 3d99fbe → T68 c59d3ac → local review fixes. The arrow denotes ancestry, not approval. The Windows native document for W01 covers a historical checkout.
+The approved stack is main afc51a7 → #44 3d45a51 → #45 9c12c3a. [Re-review 6520058427](https://github.com/noa10/taukei-platform/pull/45#pullrequestreview-6520058427) reports 23 WSL cleanup passes, PG19 collision and audit drift checks, and frozen builds. Merge requires separate authorization.
 
-| Open #45 finding | Evidence to retain | Remaining reviewer check |
+The local candidate replays the 7af489c series onto #45 and includes 19f0fb2 for the [open P3](https://github.com/noa10/taukei-platform/pull/45#discussion_r5065212881). Strict API readiness checks the 0020 drawer body and settings. The disposable closed B return drill reinstalls 0019 and requires 503, then restores 0020 and requires 200. Future intentional changes to this wrapper must update the LF-normalized body digest in DatabaseService and the downgrade test together.
+
+The candidate needs a separate review. Use the following matrix to qualify its exact head. The native Windows W01 record covers a historical checkout.
+
+| Candidate check | Evidence to retain | Remaining reviewer check |
 |---|---|---|
 | PostgreSQL stop verification | drill-cleanup.test.sh and status 3 plus absent PID file | WSL post-stop unknown status |
 | Ambiguous exit 127 | Same suite, child status and group cleanup | WSL child spawn failure |
