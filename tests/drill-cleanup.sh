@@ -26,8 +26,20 @@ start_child() {
 
 group_running() {
   # Zombies are already dead and remain visible to kill -0 until wait reaps them.
-  [ -n "${1:-}" ] || return 1
-  ps -eo pgid=,stat= 2>/dev/null | awk -v g="$1" '$1 == g && $2 !~ /^Z/ { found=1 } END { exit !found }'
+  # 0 live, 1 confirmed absent, 2 unknown. Utility failures never mean absence.
+  local rows result
+  rows=$(ps -eo pid=,pgid=,stat= 2>/dev/null) || return 2
+  result=$(awk -v g="$1" -v observer="$$" '
+    NF != 3 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || ($2 == g && $3 !~ /^[A-Z]/) { bad=1 }
+    $1 == observer { seen=1 }
+    $2 == g && $3 !~ /^Z/ { found=1 }
+    END { if (!bad && seen) print found ? "live" : "gone" }
+  ' <<< "$rows") || return 2
+  case "$result" in
+    live) return 0 ;;
+    gone) return 1 ;;
+    *) return 2 ;;
+  esac
 }
 
 group_signalable() {
@@ -53,15 +65,23 @@ stop_child() {
         group_signalable "$child" || break
         sleep 0.1
       done
+    elif [ "$?" != 1 ]; then
+      failed_stop=1
+      echo "ALERT cannot observe group $child" >&2
+      return 1
     fi
   fi
-  # The drills run with errexit, so a SIGTERM status must not abort them here.
-  wait "$child" 2>/dev/null || status=$?
   if group_running "$child"; then
     failed_stop=1
     echo "ALERT process group $child survived stop" >&2
     return 1
+  elif [ "$?" != 1 ]; then
+    failed_stop=1
+    echo "ALERT cannot verify group $child" >&2
+    return 1
   fi
+  # The drills run with errexit, so a SIGTERM status must not abort them here.
+  wait "$child" 2>/dev/null || status=$?
   # 0 and 143 (SIGTERM) are normal drill stops. 137 is accepted only after our KILL
   # escalation; 127 is ambiguous and must fail closed. Any other exit means the
   # child failed independently and must fail the drill.
@@ -80,13 +100,22 @@ finish_child() {
   local child=${1:-} status=0 i
   [ -n "${1:-}" ] || return 0
   case "$stopped_pids" in *" $child "*) return 0 ;; esac
+  local gone=0
   for i in {1..1200}; do
-    group_running "$child" || break
-    sleep .05
+    if group_running "$child"; then
+      sleep .05
+    elif [ "$?" = 1 ]; then
+      gone=1
+      break
+    else
+      failed_stop=1
+      echo "ALERT cannot verify group $child" >&2
+      return 1
+    fi
   done
-  if group_running "$child"; then
+  if [ "$gone" = 0 ]; then
     failed_stop=1
-    echo "ALERT process group $child outlived its child" >&2
+    echo "ALERT group $child not confirmed gone" >&2
     return 1
   fi
   wait "$child" 2>/dev/null || status=$?

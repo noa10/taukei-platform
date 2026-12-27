@@ -134,5 +134,29 @@ for d in "$tmp"/nested.?????? "$tmp"/outer.??????; do
 done
 
 expect_success empty_clusters "scratch=\$(mktemp -d '$tmp/empty.XXXXXX'); source '$helper'; true"
+# The leader exits successfully, leaving a live descendant in its session.
+for action in stop_child finish_child; do
+  expect_failure "unknown_$action" 1 "set -eu; scratch='$tmp/$action'; mkdir \"\$scratch\"; source '$helper'
+    start_child api bash -c 'sleep 30 & sleep .2'
+    sleep .4
+    ps(){ return 1; }
+    kill(){ return 1; }
+    rc=0; $action \"\$api\" || rc=\$?
+    alive=0; builtin kill -0 -- \"-\$api\" && alive=1
+    builtin kill -KILL -- \"-\$api\" || exit 8
+    [ \"\$alive/\$rc/\$failed_stop\" = 1/1/1 ] || exit 9
+    exit 0"
+  test -d "$tmp/$action"
+done
+expect_failure malformed 1 "scratch='$tmp/malformed'; mkdir \"\$scratch\"; source '$helper'
+  ps(){ echo garbage; }; finish_child 999999 || true"
+test -d "$tmp/malformed"
+
+expect_failure incomplete 1 "scratch='$tmp/incomplete'; mkdir \"\$scratch\"; source '$helper'
+  ps(){ echo '1 1 S'; }; finish_child 999999 || true"
+test -d "$tmp/incomplete"
+expect_failure escalation 1 "scratch='$tmp/escalation'; mkdir \"\$scratch\"; source '$helper'
+  ps(){ echo '1 1 S'; return 1; }; kill(){ return 0; }; stop_child 999999 0 || true"
+test -d "$tmp/escalation"
 
 echo "drill cleanup tests passed"
