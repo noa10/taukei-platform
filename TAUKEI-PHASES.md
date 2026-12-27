@@ -110,3 +110,11 @@ Use disposable test data. Record the server commit, installed client build, outl
 Stop on any unexplained difference or uncertain payment, journal, cash, change or print state. Retain evidence for manager review. Record operator and witness decisions separately. Signing, physical tests and production require separate authorization.
 
 Strict drawer readiness expects the same migration owner for public.payments, public.installations, public.drawer_events and the drawer function. Verify the installation owner against the deployment record before testing. The consistency check cannot detect coordinated reassignment of all four objects.
+
+Before the strict drawer rehearsal, select the intended database and obtain
+the exact role name from the independent deployment record. Run
+`psql -X -v expected_owner="$RECORDED_OWNER" -f scripts/check-drawer-owner.sql`.
+Stop on any failure. Never derive the expected value from the database being
+checked. This read-only check catches coordinated ownership drift at check
+time. It cannot detect a compromised database administrator or a recreated
+role with the same name.
