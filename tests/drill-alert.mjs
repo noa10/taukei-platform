@@ -15,6 +15,8 @@ function trustedKey(path = process.env.DRILL_OPERATOR_PUBLIC_KEY) {
   return key.export({format:'pem',type:'spki'})
 }
 
+const phasePattern=/^(setup|source|(?:cut|back)(?:-backup|-service)?|cleanup|control)$/
+
 function validateFailure(failure) {
   assert.deepEqual(Object.keys(failure),['id','site','started','finished','phase','status'])
   assert.match(failure.id,/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/)
@@ -24,7 +26,7 @@ function validateFailure(failure) {
     assert.equal(new Date(stamp.replace(' ','T')+'Z').toISOString(),stamp.replace(' ','T')+'.000Z')
   }
   assert.ok(failure.finished>=failure.started)
-  assert.match(failure.phase,/^(setup|source|cut|back|cleanup|control)$/)
+  assert.match(failure.phase,phasePattern)
   assert.ok(Number.isInteger(failure.status) && failure.status>0 && failure.status<=999)
 }
 
@@ -131,7 +133,7 @@ function journal() {
     } else {
       assert.match(id,/^[a-f0-9-]{36}$/)
       if (action === 'finish') {
-        assert.match(arg,/^(setup|source|cut|back|cleanup|control)$/)
+        assert.match(arg,phasePattern)
         assert.match(code,/^[0-9]{1,3}$/)
         const result = db.prepare(`UPDATE drills SET finished=CURRENT_TIMESTAMP,phase=?,status=?
           WHERE site=? AND id=? AND finished IS NULL`).run(arg, Number(code), site,id)

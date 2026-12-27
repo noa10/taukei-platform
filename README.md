@@ -328,6 +328,18 @@ the current pair and replays the sale committed by the prior API. Do not use
 3d45a51 for the current kitchen client. Its stream lacks authenticated heartbeat
 events. The active drill checks scope and heartbeat before replay on each restored API. This rehearsal covers checkout and publication compatibility only.
 
+Run `bash tests/rehearse-alerts.sh` with the same built API, prior pair,
+PostgreSQL tools and OpenSSL 3 or newer. Reserve local port 13757.
+This isolated exercise corrupts a disposable dump and then runs a separate
+restore with a live placeholder that never starts serving requests. Require
+both cut-backup and cut-service alerts after cleanup. Each alert must pass
+delivery, independent inbox inspection, synthetic acknowledgment and offline
+receipt verification. The script generates temporary keys and deletes its
+journals and keys on exit. Keep its console results with the candidate SHA.
+This exercises local processes only. An operator still needs to witness
+real transport, review the alert and confirm response time against agreed
+limits. A cleanup alarm takes priority if a child cannot be stopped cleanly.
+
 The optional SQLite journal records one row per site run after preflight.
 A null finish time requires investigation. Nonzero status indicates a failed
 run. Before starting a drill with local acknowledgement, configure both
