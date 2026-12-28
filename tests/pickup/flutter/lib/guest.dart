@@ -56,9 +56,13 @@ class Guest {
         }
         final res = await req.close();
         if (method == 'POST' && interrupt) throw StateError('Lost reply');
-        final body = jsonDecode(await utf8.decoder.bind(res).join());
         if ([401, 403].contains(res.statusCode)) throw SessionLost();
-        if (res.statusCode == 409 && method == 'POST') return body;
+        final body = jsonDecode(await utf8.decoder.bind(res).join());
+        if (method == 'POST') {
+          if (res.statusCode == 409) return body;
+          if (res.statusCode == 404 && body == 'denied') return body;
+          if (res.statusCode == 400 && body == 'invalid') return body;
+        }
         if (res.statusCode != 200)
           throw StateError('Session or result unavailable');
         return body;

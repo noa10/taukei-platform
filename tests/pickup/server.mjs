@@ -9,17 +9,19 @@ const { Pool } = createRequire(new URL('../../apps/api/package.json', import.met
 export async function start() {
   if (!/^\/tmp\/taukei-pickup\.[a-zA-Z0-9]{8}$/.test(process.env.PGHOST ?? ''))
     throw Error('Run via tests/pickup-lab.sh')
-  const db = new Pool({ database: 'taukei', host: process.env.PGHOST, port: 5432, user: 'postgres' })
+  const db = new Pool({ host: process.env.PGHOST, database: process.env.PGDATABASE,
+    port: Number(process.env.PGPORT), user: process.env.PGUSER })
   const page = await readFile(new URL('./index.html', import.meta.url))
   const guests = new Map()
   const cookie = 'guest_' + randomUUID()
+  let origin, host
   const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
     const send = (status, data) => {
       res.writeHead(status, {'Content-Type':'application/json'})
       res.end(JSON.stringify(data))
     }
-    if (req.headers.host !== new URL(origin).host) return send(403, 'origin')
+    if (!host || req.headers.host !== host) return send(403, 'origin')
     const pair = req.headers.cookie?.split('; ').find(v => v.startsWith(cookie + '='))
     let guest = pair?.slice(cookie.length + 1)
     if (req.method === 'GET' && (req.url === '/' || req.url === '/session')) {
@@ -64,8 +66,14 @@ export async function start() {
       send(503, 'unknown')
     }
   })
-  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve))
-  const origin = 'http://127.0.0.1:' + server.address().port
+  await new Promise((resolve,reject) => {
+    server.once('error',reject)
+    server.listen(0,'127.0.0.1',()=>{
+      host = '127.0.0.1:' + server.address().port
+      origin = 'http://' + host
+      resolve()
+    })
+  })
   return {origin, async stop() {
     await new Promise(resolve => server.close(resolve))
     await db.end()

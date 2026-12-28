@@ -34,13 +34,19 @@ try {
   await owner.getByText(/Cancelled/).waitFor()
   assert.equal((await state(other)).slots[1].remaining,1)
 
-  await other.route('**/pickup/book/A',async route => {
-    const result = await route.fetch()
-    assert.equal(result.status(),200)
-    await route.abort()
-  },{times:1})
+  let droppedStatus
+  async function drop(route) {
+    droppedStatus = undefined
+    try {
+      droppedStatus = (await route.fetch()).status()
+    } finally {
+      await route.abort()
+    }
+  }
+  await other.route('**/pickup/book/A',drop,{times:1})
   await button(other,'Reserve A').click()
   await button(other,'Check again').waitFor()
+  assert.equal(droppedStatus,200)
   const original = await state(other)
   assert.equal(original.history.length,1)
   await other.reload()
@@ -48,18 +54,20 @@ try {
   await button(other,'Cancel').waitFor()
   assert.deepEqual(await state(other),original)
   assert.equal(original.slots[0].remaining,1)
-  await other.route('**/pickup/book/B', async route => {
-    await route.fetch()
-    await route.abort()
-  }, {times:1})
+  await other.route('**/pickup/book/B',drop,{times:1})
   await button(other,'Reserve B').click()
   await button(other,'Check again').waitFor()
+  assert.equal(droppedStatus,200)
   assert.equal((await state(other)).history.length,2)
   await other.context().clearCookies()
   await other.reload()
   await other.getByText(/Guest session changed/).waitFor()
   assert.equal(await other.getByRole('button').count(),0)
   assert.deepEqual((await state(other)).history,[])
+  await owner.evaluate(() => {sessionStorage.pending='{'})
+  await owner.reload()
+  await owner.getByText(/Cannot verify pending/).waitFor()
+  assert.equal(await owner.getByRole('button').count(),0)
   console.log('PASS', browser.version(), 'capacity, guest isolation, cancellation and lost-response recovery')
 } finally {
   await browser?.close()

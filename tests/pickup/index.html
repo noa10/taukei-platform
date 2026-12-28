@@ -33,15 +33,31 @@ function row(parent, label, action, path) {
   }
   parent.append(item)
 }
+function readPending() {
+  const raw = sessionStorage.getItem('pending')
+  if (raw === null) return null
+  const item = JSON.parse(raw)
+  if (!item?.scope || !/^[a-f0-9-]{36}$/.test(item.key) ||
+      !/^[/]pickup[/](book[/][A-Z]|cancel[/][1-9][0-9]*)$/.test(item.path))
+    throw Error('Invalid journal')
+  return item
+}
+function hold() {
+  slots.replaceChildren()
+  history.replaceChildren()
+  status.textContent = 'Cannot verify pending booking. Contact the outlet before booking again.'
+}
 async function refresh() {
   slots.replaceChildren()
   history.replaceChildren()
-  if (sessionStorage.pending) {
-    if (JSON.parse(sessionStorage.pending).scope !== scope) {
+  let pending
+  try { pending = readPending() } catch { return hold() }
+  if (pending) {
+    if (pending.scope !== scope) {
       status.textContent = 'Guest session changed. Contact the outlet before booking again.'
       return
     }
-    row(slots, 'Confirmation pending', 'Check again', JSON.parse(sessionStorage.pending).path)
+    row(slots, 'Confirmation pending', 'Check again', pending.path)
     return
   }
   const response = await fetch('/pickup',{headers:{'X-Scope':scope}})
@@ -56,8 +72,12 @@ async function refresh() {
 }
 async function submit(path) {
   document.querySelectorAll('button').forEach(b => b.disabled = true)
-  sessionStorage.pending ??= JSON.stringify({scope,path,key:crypto.randomUUID()})
-  const pending = JSON.parse(sessionStorage.pending)
+  let pending
+  try {
+    sessionStorage.pending ??= JSON.stringify({scope,path,key:crypto.randomUUID()})
+    pending = readPending()
+    if (pending.scope !== scope || pending.path !== path) return hold()
+  } catch { return hold() }
   try {
     const response = await fetch(pending.path, {method:'POST',headers:{'X-Scope':pending.scope,'Idempotency-Key':pending.key}})
     const result = await response.json()

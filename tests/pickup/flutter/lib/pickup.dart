@@ -69,6 +69,9 @@ class _PickupState extends State<Pickup> {
                   'repeat',
                   'conflict',
                   'hidden',
+                  'denied',
+                  'invalid',
+                  'manual',
                 ].contains(result['outcome']))
                   Text('Request declined · ${result['outcome']}'),
                 const Text('Available slots'),

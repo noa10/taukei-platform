@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Disposable local PostgreSQL only. Run from the repository root.
 set -euo pipefail
+if (( $# > 1 )) || [[ $# == 1 && $1 != --mobile && $1 != --web ]]; then
+  echo "Usage: $0 [--mobile|--web]" >&2
+  exit 2
+fi
 umask 077
 scratch=$(mktemp -d /tmp/taukei-pickup.XXXXXXXX)
 cleanup() {
@@ -24,6 +28,9 @@ expect(){
   local actual
   actual=$(sql -c "SELECT $1")
   [[ $actual == "$2" ]] || { echo "$1 returned $actual, expected $2" >&2; exit 1; }
+}
+check_race(){
+  [[ $results == "$1" ]] || { echo "Race returned $results, expected $1" >&2; exit 1; }
 }
 sql -f tests/pickup-lab.sql
 if [[ ${1:-} == --mobile ]]; then
@@ -75,21 +82,21 @@ race(){
   wait "$a"
   wait "$b"
   rm "$scratch/control" "$scratch/locked"
-  sort "$scratch/a" "$scratch/b" | paste -sd, -
+  LC_ALL=C sort "$scratch/a" "$scratch/b" | paste -sd, -
 }
 results=$(race "slots WHERE id='A'" "reserve_place('x','2','A')" "reserve_place('y','2','A')" COMMIT)
-[[ $results == 2,full ]]
+check_race 2,full
 winner=$(sql -c 'SELECT guest FROM reservations WHERE id=2')
 expect "reserve_place('$winner','2','A')" 2
 expect "reserve_place('$winner','2','B')" conflict
 expect "cancel_place('other',2,'a')" denied
 results=$(race "reservations WHERE id=2" "cancel_place('$winner',2,'a')" "cancel_place('$winner',2,'b')" COMMIT)
-[[ $results == released,repeat ]]
+check_race released,repeat
 results=$(race "slots WHERE id='A'" "reserve_place('z','3','A')" "reserve_place('z','3','A')" COMMIT)
-[[ $results == 3,3 ]]
+check_race 3,3
 expect "count(*) FROM reservations WHERE cancelled_by_request IS NULL" 2
 results=$(race "slots WHERE id='B'" "reserve_place('x','4','B')" "reserve_place('y','4','B')" "UPDATE slots SET cutoff=clock_timestamp() WHERE id='B'; COMMIT")
-[[ $results == elapsed,elapsed ]]
+check_race elapsed,elapsed
 sql -c "UPDATE slots SET cutoff=clock_timestamp() WHERE id='A'"
 expect "cancel_place('z',3,'late')" late
 expect "cancel_place('$winner',2,(SELECT cancelled_by_request FROM reservations WHERE id=2))" recovered
@@ -100,7 +107,7 @@ expect "count(*) FROM reservations WHERE cancelled_by_request IS NULL" 2
 sql -c "UPDATE slots SET cutoff=now()+interval '1 hour' WHERE id='B';
   UPDATE slots SET published=true WHERE id='C';"
 results=$(race "slots WHERE id IN ('B','C')" "reserve_place('r','same','B')" "reserve_place('r','same','C')" ROLLBACK)
-[[ $results == 4,conflict ]]
+check_race 4,conflict
 before=$(sql -c "BEGIN; SELECT cancel_place('r',4,'abort');
   SELECT cancelled_by_request FROM reservations WHERE id=4; ROLLBACK;")
 [[ $before == $'released\nabort' ]]
@@ -110,12 +117,13 @@ expect "count(*) FROM reservations WHERE slot IN ('B','C')" 1
 
 sql -c "UPDATE slots SET cutoff=now()+interval '1 hour' WHERE id='A'"
 results=$(race "slots WHERE id='A'" "cancel_place('seed',1,'a')" "cancel_place('z',3,'b')" "UPDATE slots SET cutoff=clock_timestamp() WHERE id='A'; COMMIT")
-[[ $results == late,late ]]
+check_race late,late
 sql -c "BEGIN; SELECT reserve_place('trial','undo','B'); ROLLBACK;"
 expect "count(*) FROM reservations WHERE guest='trial'" 0
-sql -c "SELECT reserve_place('persist','ok','B')" >/dev/null
+persisted=$(sql -c "SELECT reserve_place('persist','ok','B')")
+[[ $persisted =~ ^[0-9]+$ ]]
 pg_ctl -D "$scratch/data" -m fast -w restart -l "$scratch/server.log"
-expect "reserve_place('persist','ok','B')" 6
+expect "reserve_place('persist','ok','B')" "$persisted"
 expect "count(*) FROM reservations WHERE guest='persist'" 1
 expect "count(*) FROM reservations WHERE slot='A' AND cancelled_by_request IS NULL" 2
 echo 'Pickup PostgreSQL rehearsal passed'

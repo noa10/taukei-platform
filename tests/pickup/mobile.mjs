@@ -15,6 +15,8 @@ async function run(...args) {
 let browser
 try {
   assert.deepEqual((await run()).history,[])
+  assert.equal((await run('/cancel/999')).outcome,'denied')
+  assert.deepEqual((await run()).history,[])
   await assert.rejects(run('/book/B','drop'),/Lost reply/)
   await assert.rejects(run('/book/A'),/Pending request requires recovery/)
   const recovered=await run()
