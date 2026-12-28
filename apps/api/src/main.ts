@@ -1,3 +1,4 @@
+import { checkProduction } from "./config";
 import { deviceGate } from "./device";
 import "reflect-metadata";
 import { ValidationPipe } from "@nestjs/common";
@@ -9,6 +10,7 @@ import { APP_CONFIG, AppConfig } from "./config";
 import { ProblemFilter } from "./errors";
 
 async function bootstrap(): Promise<void> {
+  checkProduction(process.env, false);
   const gate = deviceGate(process.env);
   if ((process.env.TAUKEI_REQUIRE_TLS || process.env.TAUKEI_DRAWER === "synthetic") && !gate)
     throw new Error("Client TLS credentials required");
@@ -38,7 +40,7 @@ async function bootstrap(): Promise<void> {
     .addBearerAuth({ type: "http", scheme: "bearer", bearerFormat: "JWT" }, "staffSession")
     .build();
   const document = SwaggerModule.createDocument(app, openApiConfig);
-  SwaggerModule.setup("api/v1/docs", app, document);
+  if (config.nodeEnv !== "production") SwaggerModule.setup("api/v1/docs", app, document);
 
   await app.listen(config.port, process.env.API_HOST ?? "127.0.0.1");
   console.log(

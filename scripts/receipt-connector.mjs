@@ -117,3 +117,34 @@ export async function managerSession(site,port,dir) {
     return job
   }
 }
+
+// Qualification only. Pin the station in the caller, never in ticket data.
+// Accept queued tickets from the kitchen board. Refuse lossy character conversion.
+export function kitchenProof(ticket) {
+  assert.equal(ticket.schemaVersion,1)
+  assert.equal(ticket.type,'order.updated')
+  assert.equal(ticket.stage,'queued')
+  assert.equal(ticket.revision,1)
+  assert.equal(typeof ticket.orderNumber,'string')
+  assert.match(ticket.orderNumber,/^[1-9][0-9]{0,18}$/)
+  assert.ok(Array.isArray(ticket.items) && ticket.items.length && ticket.items.length<=50)
+  const lines=['KITCHEN TEST - DO NOT PREPARE','ORDER '+ticket.orderNumber]
+  function line(prefix,text) {
+    assert.equal(typeof text,'string')
+    assert.match(text,/^[ -~]{1,96}$/)
+    assert.ok(text.trim())
+    const width=32-prefix.length
+    for(let i=0;i<text.length;i+=width)
+      lines.push((i?' '.repeat(prefix.length):prefix)+text.slice(i,i+width))
+  }
+  for(const item of ticket.items) {
+    assert.ok(Number.isSafeInteger(item.quantity)&&item.quantity>0&&item.quantity<=999)
+    line(item.quantity+' x ',item.name)
+    assert.ok(Array.isArray(item.modifiers)&&item.modifiers.length<=10)
+    for(const modifier of item.modifiers)line('  + ',modifier)
+  }
+  lines.push('END TEST '+ticket.orderNumber)
+  assert.ok(lines.length<=120)
+  return Buffer.concat([Buffer.from([27,64]),Buffer.from(lines.join('\n')+'\n','ascii'),
+    Buffer.from([27,100,3,29,86,66,0])])
+}

@@ -1,3 +1,4 @@
+import "./staff-entry"
 import "./styles.css"
 import {createCashierApi} from "./api"
 import {CashierController,SLICE_TOTAL_SEN} from "./controller"
