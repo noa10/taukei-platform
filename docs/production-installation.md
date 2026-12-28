@@ -23,3 +23,5 @@ The owner-only entry point is `db/bootstrap/outlet.sql`. Its psql inputs are sit
 ## Supervised acceptance
 
 Record build hashes, outlet, operator and independent witness. Reconcile a disposable order across ticket, payment, receipt and shift before and after interruption. Verify guest isolation, credential revocation, offline fallback and restore. Stop on any duplicate, lost record, ambiguous print or cash difference. Signed Android builds, physical equipment, region, funding, activation and live transactions need separate approval.
+
+For the disposable HTTPS test, run `pnpm build` then `CATALOG_TLS_TEST=yes bash tests/enroll.sh` with OpenSSL 3 and TLS 1.3 capable curl. Port 14351 must be free. This test enables the role and catalog only inside the disposable cluster. Both API and worker must match the catalog grant with TAUKEI_STAFF_CATALOG. Mismatch or changed SQL fails readiness.

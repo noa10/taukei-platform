@@ -29,5 +29,6 @@ BEGIN
   );
 END $$;
 REVOKE ALL ON FUNCTION staff_catalog(text,text,text,integer) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION staff_catalog(text,text,text,integer) TO taukei_app;
+-- Enabling this read model also requires an explicit owner grant.
+-- GRANT EXECUTE ON FUNCTION staff_catalog(text,text,text,integer) TO taukei_app;
 COMMIT;

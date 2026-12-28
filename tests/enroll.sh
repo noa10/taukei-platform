@@ -61,3 +61,51 @@ BEGIN
 END $$;
 ROLLBACK;
 SQL
+
+# Optional integration check against this script's disposable cluster only.
+[[ ${CATALOG_TLS_TEST:-} == yes ]] || exit 0
+export API_HOST=127.0.0.1
+psql -X -v ON_ERROR_STOP=1 <<'SQL'
+ALTER ROLE taukei_app LOGIN;
+UPDATE installations SET active=true;
+INSERT INTO dining_tables VALUES ('outlet-central','T1');
+SQL
+ver=$(psql -XAtc 'select session_version from staff')
+repo=$PWD
+tmp=$dir
+cd "$tmp"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj /CN=Test -keyout ca.key -out ca.crt
+for id in server till other; do
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN="$id" -keyout "$id.key" -out "$id.csr"
+  echo "extendedKeyUsage=clientAuth" >ext
+  if [ "$id" = server ]; then printf 'extendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n' >ext; fi
+  openssl x509 -req -in "$id.csr" -CA ca.crt -CAkey ca.key -CAcreateserial -days 1 -extfile ext -out "$id.crt"
+done
+cd "$repo"
+export NODE_ENV=production TAUKEI_STAFF_CATALOG=enabled INSTALLATION_ID=central API_ALLOWED_HOSTS=pos.example.org BRAND_NAME=Central PORT=14351
+export AUTH_JWT_SECRET=$(openssl rand -hex 32) AUTH_AUDIENCE=taukei-api AUTH_ISSUER=central-auth
+export DATABASE_URL="postgresql://taukei_app@localhost/postgres?host=$dir"
+export TAUKEI_MTLS_PINS=$(openssl x509 -in "$dir/till.crt" -noout -fingerprint -sha256|cut -d= -f2) TAUKEI_MTLS_KEY=$dir/server.key TAUKEI_MTLS_CA=$dir/ca.crt TAUKEI_MTLS_CERT=$dir/server.crt
+sed 's/taukei-local-auth/central-auth/' scripts/token.mjs >"$dir/token.mjs"
+node --input-type=module -e "import {token} from '$dir/token.mjs';console.log('Authorization: Bearer '+token(process.env.AUTH_JWT_SECRET,'central','owner-central',$ver))" >"$dir/h"
+node apps/api/dist/main.js >"$dir/api.log" 2>&1 &
+pid=$!
+trap 'kill "$pid" || true; wait "$pid" 2>/dev/null || true; pg_ctl -D "$dir/db" -m immediate stop >/dev/null && rm -rf "$dir"' EXIT
+for i in {1..50};do grep -q api_started "$dir/api.log" && break; sleep .1;done
+grep -q api_started "$dir/api.log"
+req(){
+ curl -q -sS --noproxy '*' --max-time 4 --cacert "$dir/ca.crt" --cert "$dir/$1.crt" --key "$dir/$1.key" -H "Host: $2" -H "@$dir/h" "https://127.0.0.1:$PORT/api/v1/catalog" -o "$dir/resp" -w '%{http_code}'
+}
+expect_status(){
+  actual=$(req "$2" "$3")
+  echo "catalog $2 $3 expected $1 got $actual"
+  [[ $actual == "$1" ]]
+}
+expect_status 503 till pos.example.org
+psql -X -v ON_ERROR_STOP=1 -c "GRANT EXECUTE ON FUNCTION staff_catalog(text,text,text,integer) TO taukei_app"
+expect_status 200 till pos.example.org
+node -e 'require("node:assert/strict").deepEqual(JSON.parse(require("node:fs").readFileSync(process.argv[1])),{tables:["T1"],outletId:"outlet-central",products:[],installationId:"central"})' "$dir/resp"
+expect_status 403 other pos.example.org
+expect_status 421 till wrong.example.org
+psql -X -v ON_ERROR_STOP=1 -c 'UPDATE outlet_memberships SET active=false'
+expect_status 401 till pos.example.org
