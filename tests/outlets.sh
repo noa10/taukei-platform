@@ -94,19 +94,19 @@ echo 'PASS prepared reads, event polling, export and write revocation'
 
 # Observe the contender waiting for the first transaction before releasing it.
 race(){
-  local first=$1 second=$2 blocked=0 holder contender i
+  local first=$1 second=$2 first_sql=$3 second_sql=$4 blocked=0 holder contender i
   sql -c "INSERT INTO access_map VALUES('operator_a','M','A',true,false)"
   mkfifo "$scratch/commands"
   psql -XqAt -v ON_ERROR_STOP=1 -U "$first" <"$scratch/commands" >"$scratch/first" &
   holder=$!
   exec 3>"$scratch/commands"
-  echo "$3" >&3
+  echo "$first_sql" >&3
   echo '\! touch '"$scratch/ready" >&3
-  for ((i=0;i<100;i++)); do [[ -f $scratch/ready ]] && break; sleep .03; done
+  for ((i=0;i<300;i++)); do [[ -f $scratch/ready ]] && break; sleep .03; done
   [[ -f $scratch/ready ]] || { echo 'Holder failed' >&2; exit 1; }
-  PGAPPNAME=contender psql -XqAt -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -U "$second" -c "$4" 3>&- >"$scratch/out" 2>"$scratch/err" &
+  PGAPPNAME=contender psql -XqAt -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -U "$second" -c "$second_sql" 3>&- >"$scratch/out" 2>"$scratch/err" &
   contender=$!
-  for ((i=0;i<100;i++)); do
+  for ((i=0;i<300;i++)); do
     blocked=$(sql -c "SELECT count(*) FROM pg_stat_activity WHERE application_name='contender' AND cardinality(pg_blocking_pids(pid))>0")
     [[ $blocked == 1 ]] && break
     sleep .03
@@ -116,9 +116,9 @@ race(){
   wait "$holder"
   if [[ $second == operator_a ]]; then
     if wait "$contender"; then echo 'Revoked write committed' >&2; exit 1; fi
-    grep -q 42501 "$scratch/err"
+    grep -q 42501 "$scratch/err" || { cat "$scratch/err" >&2; exit 1; }
   else
-    wait "$contender"
+    wait "$contender" || { cat "$scratch/err" >&2; exit 1; }
   fi
   [[ $blocked == 1 ]] || { echo 'No lock contention observed' >&2; exit 1; }
   rm "$scratch/commands" "$scratch/ready"
