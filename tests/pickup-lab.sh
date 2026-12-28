@@ -26,6 +26,10 @@ expect(){
   [[ $actual == "$2" ]] || { echo "$1 returned $actual, expected $2" >&2; exit 1; }
 }
 sql -f tests/pickup-lab.sql
+if [[ ${1:-} == --web ]]; then
+  node tests/pickup/browser.mjs
+  exit 0
+fi
 expect "reserve_place('seed','1','A')" 1
 expect "reserve_place('x','2','C')" hidden
 expect "reserve_place('x','2','D')" elapsed

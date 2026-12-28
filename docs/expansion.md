@@ -53,3 +53,9 @@ Agree on permissions, business-day boundaries and export access. Scope every rec
 Run `bash tests/pickup-lab.sh` from the repository root with PostgreSQL 18 tools on PATH as a non-root user. The script creates a private Unix socket and disposable cluster. Failures retain diagnostics under /tmp. Never load the fixture into an existing database.
 
 The fixture uses READ COMMITTED and a shared booking and cancellation cutoff for testing. Each request consumes one place. Guest IDs and the bulk flag are simulated inputs. A real service must derive those from verified identity and outlet policy. A retry returns the original reservation ID even after cancellation. It does not reinstate the place. The test holds rows until both clients are blocked (same-key retries can wait on the advisory lock) and then releases them, including a deadline change while waiting.
+
+## Guest web rehearsal
+
+After a frozen pnpm install, run `bash tests/pickup-lab.sh --web` with Chrome and PostgreSQL 18 tools installed. This starts a loopback HTTP fixture and two isolated Chrome sessions against a fresh PostgreSQL cluster. No merchant API, real outlet or external booking is involved.
+
+The browser displays available synthetic slots and the current guest's history. The server derives the guest from an opaque session cookie. Requests also carry a per-session scope so a retry cannot silently change owners. A lost reply keeps the original request key in tab storage across reload. Losing the cookie blocks replay and requires manual follow-up. These are temporary test identities. Account recovery, actual slot times and operator policy remain open.
