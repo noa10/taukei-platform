@@ -8,7 +8,87 @@ const site=import.meta.env.VITE_TAUKEI_INSTALLATION_ID
 const token=el("token") as HTMLInputElement
 let bearer="",epoch=0
 el("site").textContent=site
+const inspection=el("inspection") as HTMLFormElement
+const file=el("record") as HTMLInputElement
+const outcome=el("observed") as HTMLSelectElement
+const submit=inspection.querySelector("button")!
+const result=el("result")
+el("paper").hidden=import.meta.env.VITE_TAUKEI_CASH_LAB!=="synthetic"
+type Report={orderNumber:string,requestId:string,shiftId:string,target:string,kind:string,attempt:string}
+let report:Report|undefined
+let revision=0
+function resetInspection(){
+  revision++
+  report=undefined
+  inspection.reset()
+  outcome.disabled=false
+  submit.disabled=true
+  inspection.inert=false
+  result.textContent=el("match").textContent=""
+  el("paper").removeAttribute("open")
+}
+el("paper").ontoggle=()=>{
+  if(!(el("paper") as HTMLDetailsElement).open)resetInspection()
+  else el("lock").hidden=false
+}
+file.onchange=async()=>{
+  const seq=++revision
+  report=undefined
+  submit.disabled=true
+  outcome.disabled=false
+  outcome.value=""
+  el("match").textContent=result.textContent=""
+  try{
+    const input=file.files?.[0]
+    if(!input||input.size>1024)throw Error()
+    const data=JSON.parse(await input.text())
+    if(seq!==revision)return
+    const {orderNumber,requestId,shiftId,target,kind,attempt}=data
+    if(typeof orderNumber!=="string"||!/^[1-9][0-9]{0,18}$/.test(orderNumber)||data.site!==site||!["receipt","kitchen"].includes(kind)||
+      typeof shiftId!=="string"||!/^[-a-zA-Z0-9_]{1,100}$/.test(shiftId)||
+      ![requestId,target,attempt].every(v=>typeof v==="string"&&/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v)))throw Error()
+    report={orderNumber,requestId,shiftId,target,kind,attempt}
+    el("match").textContent=(kind==="receipt"?"Receipt REF ":"Kitchen order "+orderNumber+" · ID ending ")+
+      target.slice(-12)+" · Shift "+shiftId+" · Attempt "+attempt.slice(-12)
+    submit.disabled=false
+  }catch{
+    if(seq===revision)result.textContent="Choose a valid attempt file for this station."
+  }
+}
+inspection.onsubmit=async e=>{
+  e.preventDefault()
+  const reviewer=el("reviewer") as HTMLInputElement
+  if(!report||!reviewer.value.trim()||inspection.inert||el("paper").hidden)return
+  const seq=revision
+  const body={...report,observed:outcome.value}
+  inspection.inert=true
+  outcome.disabled=true
+  result.textContent="Recording…"
+  try{
+    const response=await fetch("/api/v1/catalog/inspection",{
+      method:"POST",credentials:"omit",cache:"no-store",redirect:"error",
+      signal:AbortSignal.timeout(10000),body:JSON.stringify(body),
+      headers:{Authorization:"Bearer "+reviewer.value.trim(),"Content-Type":"application/json"}
+    })
+    if(seq!==revision)return
+    if(response.status===401||response.status===403){lock();el("notice").textContent="Inspection denied.";return}
+    if(response.status===409){submit.disabled=true;reviewer.value="";result.textContent="Conflict. Hold for review. Do not reprint.";return}
+    if(!response.ok)throw Error()
+    const ack=await response.json()
+    if(seq!==revision)return
+    if(ack.kind!==body.kind||ack.target!==body.target||ack.attempt!==body.attempt||
+       ack.observed!==body.observed||!ack.checkedAt)throw Error()
+    result.textContent="Recorded "+ack.observed+" · "+ack.checkedAt
+    submit.disabled=true
+    reviewer.value=""
+  }catch{
+    if(seq===revision)result.textContent="Unconfirmed. Retry only the same report. Do not reprint."
+  }finally{
+    if(seq===revision)inspection.inert=false
+  }
+}
 function lock(){
+  resetInspection()
   epoch++
   bearer=token.value=""
   el("editor").hidden=el("lock").hidden=true
@@ -18,6 +98,7 @@ function lock(){
   el("add").removeAttribute("open")
   el("notice").textContent=""
   el("login").hidden=false
+  el("paper").hidden=import.meta.env.VITE_TAUKEI_CASH_LAB!=="synthetic"
 }
 function field(product:Product,choice:Choice){
   const card=document.createElement("article")
@@ -88,6 +169,7 @@ newProduct.onsubmit=e=>{
 }
 async function load(update?:object,path=update?"price":"prices"){
   const current=++epoch
+  el("paper").hidden=true
   el("login").hidden=true
   el("lock").hidden=false
   el("editor").inert=true
@@ -120,6 +202,7 @@ async function load(update?:object,path=update?"price":"prices"){
 }
 el("login").onsubmit=e=>{
   e.preventDefault()
+  resetInspection()
   bearer=token.value.trim()
   token.value=""
   void load()

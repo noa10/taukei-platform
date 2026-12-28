@@ -6,7 +6,15 @@ CREATE TABLE practice_receipts (
   FOREIGN KEY(site_id,request_id) REFERENCES station_quotes
 );
 REVOKE ALL ON practice_receipts FROM PUBLIC,taukei_app;
+CREATE TABLE practice_attempts (
+  site_id text, request_id uuid, kind text CHECK(kind IN ('receipt','kitchen')),
+  attempt uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  PRIMARY KEY(site_id,request_id,kind),
+  FOREIGN KEY(site_id,request_id) REFERENCES station_print_pairs
+);
+REVOKE ALL ON practice_attempts FROM PUBLIC,taukei_app;
 CREATE TABLE practice_inspections (
+  attempt uuid NOT NULL UNIQUE REFERENCES practice_attempts(attempt),
   site_id text, request_id uuid, kind text CHECK(kind IN ('receipt','kitchen')),
   target uuid NOT NULL, reviewer text NOT NULL REFERENCES staff, fingerprint text NOT NULL,
   observed text NOT NULL CHECK(observed IN ('complete','missing','partial','duplicate','uncertain')),
@@ -45,17 +53,22 @@ BEGIN
         AND d.print_enabled AND NOT d.revoked FOR SHARE;
     IF NOT FOUND THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
     PERFORM FROM station_print_pairs j WHERE j.site_id=site AND j.request_id=rid
-      AND j.claimed_at IS NOT NULL AND args->>'target'=CASE args->>'kind'
+      AND j.claimed_at IS NOT NULL
+      AND EXISTS (SELECT FROM practice_receipts r WHERE r.site_id=site AND r.request_id=rid
+        AND r.result->>'orderNumber'=args->>'orderNumber')
+      AND EXISTS (SELECT FROM practice_attempts a WHERE a.site_id=site AND a.request_id=rid
+        AND a.kind=args->>'kind' AND a.attempt::text=args->>'attempt')
+      AND args->>'target'=CASE args->>'kind'
         WHEN 'receipt' THEN j.receipt_id::text WHEN 'kitchen' THEN j.order_id::text END
       FOR SHARE;
     IF NOT FOUND THEN RAISE EXCEPTION 'REQUEST_INCOMPLETE'; END IF;
-    INSERT INTO practice_inspections(site_id,request_id,kind,target,reviewer,fingerprint,observed)
-      VALUES(site,rid,args->>'kind',(args->>'target')::uuid,actor,pin,args->>'observed')
+    INSERT INTO practice_inspections(attempt,site_id,request_id,kind,target,reviewer,fingerprint,observed)
+      VALUES((args->>'attempt')::uuid,site,rid,args->>'kind',(args->>'target')::uuid,actor,pin,args->>'observed')
       ON CONFLICT DO NOTHING;
-    SELECT jsonb_build_object('kind',i.kind,'target',i.target,'observed',i.observed,
+    SELECT jsonb_build_object('attempt',i.attempt,'kind',i.kind,'target',i.target,'observed',i.observed,
       'checkedAt',i.checked_at,'reviewer',i.reviewer) INTO expected
       FROM practice_inspections i WHERE i.site_id=site AND i.request_id=rid
-        AND i.kind=args->>'kind' AND i.target::text=args->>'target' AND i.reviewer=actor
+        AND i.attempt::text=args->>'attempt' AND i.kind=args->>'kind' AND i.target::text=args->>'target' AND i.reviewer=actor
         AND i.fingerprint=pin AND i.observed=args->>'observed';
     IF NOT FOUND THEN RAISE EXCEPTION 'IDEMPOTENCY_CONFLICT'; END IF;
     RETURN expected;
@@ -87,7 +100,11 @@ BEGIN
     UPDATE station_print_pairs SET claimed_at=clock_timestamp()
       WHERE site_id=site AND request_id=rid AND claimed_at IS NULL;
     IF NOT FOUND THEN RAISE EXCEPTION 'REQUEST_INCOMPLETE'; END IF;
-    RETURN jsonb_build_object('installationId',site,'sale',sale,'ticket',ticket);
+    INSERT INTO practice_attempts(site_id,request_id,kind)
+      VALUES(site,rid,'receipt'),(site,rid,'kitchen');
+    RETURN jsonb_build_object('installationId',site,'sale',sale,'ticket',ticket,
+      'attempts',(SELECT jsonb_object_agg(kind,attempt) FROM practice_attempts
+        WHERE site_id=site AND request_id=rid));
   ELSIF FOUND THEN
     IF op='practice' AND tender IS DISTINCT FROM (sale->>'tenderedSen')::integer THEN
       RAISE EXCEPTION 'IDEMPOTENCY_CONFLICT';

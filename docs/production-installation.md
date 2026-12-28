@@ -109,12 +109,13 @@ The integration test simulates two printer routes. Each local write finishes bef
 
 The disposable cash lab accepts POST /api/v1/catalog/inspection with
 `requestId`, `shiftId`, `kind` (receipt or kitchen), `target` (receipt UUID
-or order UUID respectively) and `observed` (complete, missing, partial,
+or order UUID respectively), `orderNumber`, `attempt` (the per-document UUID from dispatch) and `observed` (complete, missing, partial,
 duplicate or uncertain). The enrolling owner must authenticate separately
 from the cashier on the same enrolled, print-enabled station. Only claimed
 pairs in an open shift are eligible. The first observation for each document
 is retained. Identical submissions return the original record. A conflict
 requires manual review. The endpoint never sends bytes, clears a disputed
 journal, reopens a claim, or changes the financial ledger. A reported
-observation alone does not prove physical delivery. The server still lacks
-a binding to the local transport attempt and an independent witness device.
+observation alone does not prove physical delivery. The attempt binds an observation to a dispatch. The server cannot independently verify the printer write or a physical witness.
+
+In the synthetic build, open **Inspect practice print** on prices.html before signing into menu management. Price editing is independent. Export the JSON returned by `inspectionRecord(db, pair, kind)` in scripts/practice-dispatch.mjs from the retained journal using the original dispatch response. Keep the journal and credentials private. Check the printed receipt reference or kitchen order number against the station log before submitting. If the response is lost, retry the same observation. Never reprint to resolve uncertainty.

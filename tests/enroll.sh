@@ -352,9 +352,14 @@ SQL
   expect_status 409 till pos.example.org
   paper_receipt=$(psql -XAtc 'SELECT receipt_id FROM station_print_pairs')
   paper_order=$(psql -XAtc 'SELECT order_id FROM station_print_pairs')
+  paper_number=$(psql -XAtc "SELECT result->>'orderNumber' FROM practice_receipts")
+  receipt_attempt=$rid
+  kitchen_attempt=$rid
   inspection(){
-    printf '{"requestId":"%s","shiftId":"morning","kind":"%s","target":"%s","observed":"%s"}' \
-      "$rid" "$1" "$2" "$3" >"$dir/body"
+    local attempt=$receipt_attempt
+    if [[ $1 == kitchen ]]; then attempt=$kitchen_attempt; fi
+    printf '{"requestId":"%s","shiftId":"morning","kind":"%s","target":"%s","observed":"%s","attempt":"%s","orderNumber":"%s"}' \
+      "$rid" "$1" "$2" "$3" "${5:-$attempt}" "${6:-$paper_number}" >"$dir/body"
     endpoint=/inspection
     expect_status "$4" till pos.example.org
   }
@@ -392,14 +397,21 @@ SQL
       [[ $(psql -XAtc 'SELECT count(*) FROM station_print_pairs WHERE claimed_at IS NOT NULL') == 1 ]]
       cp "$dir/first-sale" "$dir/resp"
       node tests/practice-dispatch.mjs "$dir" "$rid"
+      receipt_attempt=$(psql -XAtc "SELECT attempt FROM practice_attempts WHERE kind='receipt'")
+      kitchen_attempt=$(psql -XAtc "SELECT attempt FROM practice_attempts WHERE kind='kitchen'")
       inspection receipt "$paper_receipt" complete 403
       cp "$dir/reviewer" "$dir/h"
+      inspection receipt "$paper_receipt" complete 409 "$kitchen_attempt"
+      inspection kitchen "$paper_order" complete 409 "$kitchen_attempt" "9$paper_number"
       inspection receipt "$paper_order" complete 409
       inspection kitchen "$paper_receipt" complete 409
       inspection receipt "$paper_receipt" approved 400
       psql -X -v ON_ERROR_STOP=1 -c 'UPDATE station_devices SET revoked=true'
       inspection receipt "$paper_receipt" complete 403
       psql -X -v ON_ERROR_STOP=1 -c 'UPDATE station_devices SET revoked=false'
+      if [[ ${PRICE_BROWSER_TEST:-} == yes ]]; then
+        node apps/web/tests/prices.mjs "$dir" inspect
+      fi
       inspection receipt "$paper_receipt" complete 200
       cp "$dir/resp" "$dir/inspection"
       inspection receipt "$paper_receipt" complete 200

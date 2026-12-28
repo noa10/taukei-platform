@@ -13,6 +13,26 @@
 <label>Owner access token<input id="token" type="password" class="pos-field" required autocomplete="off"></label>
 <button class="pos-button pos-primary">Open price editor</button>
 </form>
+<details hidden id="paper"><summary class="pos-button">Inspect practice print</summary>
+<form id="inspection" autocomplete="off">
+<small>SUPERVISED PRACTICE</small>
+<h2>Check the paper</h2>
+<label>Owner inspection token<input class="pos-field" required type="password" id="reviewer" autocomplete="off"></label>
+<label>Station attempt file<input class="pos-field" type="file" accept=".json" id="record" required></label>
+<p id="match"></p>
+<label>What printed?
+<select class="pos-field" id="observed" required>
+<option value="">Choose an outcome</option>
+<option value="complete">One complete, legible, cut copy</option>
+<option value="missing">Nothing printed</option>
+<option value="partial">Incomplete or unreadable</option>
+<option value="duplicate">Multiple copies</option>
+<option value="uncertain">Unsure</option>
+</select></label>
+<p>Compare the paper with the station log. Reports are permanent. This action never prints.</p>
+<button class="pos-button pos-primary" disabled>Record inspection</button>
+<p role="status" id="result"></p>
+</form></details>
 <section id="editor" hidden>
 <small>MENU MANAGEMENT</small><h1>Menu prices</h1>
 <p>Changes apply to new quotes. Enter prices in RM.</p>

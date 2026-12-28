@@ -8,14 +8,14 @@ const browser=await chromium.launch({channel:'chrome',headless:true})
 try {
   const page=await browser.newPage({viewport:{width:1100,height:760}})
   page.setDefaultTimeout(5000)
-  let stale=false
+  let stale=false,drop=true
   await page.route('**/*',async route=>{
     const r=route.request(), url=new URL(r.url())
     assert.equal(url.origin,'https://pos.example.org')
     if(/^\/(prices\.html|tauke-receipt-logo\.svg|assets\/[\w.-]+)$/.test(url.pathname)){
       return route.fulfill({path:new URL('../dist'+url.pathname,import.meta.url).pathname})
     }
-    if(!['/api/v1/catalog/prices','/api/v1/catalog/price','/api/v1/catalog/menu'].includes(url.pathname))return route.abort()
+    if(!['/api/v1/catalog/prices','/api/v1/catalog/price','/api/v1/catalog/menu','/api/v1/catalog/inspection'].includes(url.pathname))return route.abort()
     // The test adapter supplies the disposable TLS credentials and loopback routing.
     const result=await new Promise((resolve,reject)=>{
       request({host:'127.0.0.1',port:14351,servername:url.hostname,path:url.pathname,
@@ -28,9 +28,37 @@ try {
       }).on('error',reject).end(r.postData())
     })
     assert.equal(result.status,stale?409:200)
+    if(url.pathname.endsWith('/inspection')&&drop){
+      drop=false
+      return route.abort()
+    }
     await route.fulfill(result)
   })
   await page.goto('https://pos.example.org/prices.html')
+  if(process.argv[3]==='inspect'){
+    await page.setViewportSize({width:390,height:844})
+    await page.click('#paper summary')
+    await page.setInputFiles('#record',process.argv[2]+'/receipt.json')
+    await page.getByText(/Receipt REF/).waitFor()
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    await page.fill('#reviewer',fixture('h').toString().trim().split(' ').at(-1))
+    await page.selectOption('#observed','complete')
+    await page.click('#inspection button')
+    await page.getByText(/Unconfirmed/).waitFor()
+    await page.click('#inspection button')
+    await page.getByText(/Recorded complete/).waitFor()
+    assert(await page.isDisabled('#inspection button'))
+    await page.setInputFiles('#record',process.argv[2]+'/kitchen.json')
+    await page.getByText(/Kitchen order/).waitFor()
+    await page.fill('#reviewer',fixture('h').toString().trim().split(' ').at(-1))
+    await page.selectOption('#observed','partial')
+    await page.click('#inspection button')
+    await page.getByText(/Recorded partial/).waitFor()
+    await page.click('#lock')
+    assert.equal(await page.textContent('#match'),'')
+    assert.equal(await page.inputValue('#record'),'')
+    console.log('Owner inspection recovered lost reply, recorded partial kitchen paper and cleared on lock')
+  }else{
   await page.fill('#token',fixture('h').toString().trim().split(' ').at(-1))
   await page.click('#login button')
   await page.getByText('Current · RM6.00').waitFor()
@@ -75,4 +103,5 @@ try {
   assert.equal(await page.inputValue('#token'),'')
   assert.equal(await page.textContent('#products'),'')
   console.log('Owner prices verified on desktop and mobile width')
+  }
 } finally {await browser.close()}

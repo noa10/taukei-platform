@@ -128,8 +128,9 @@ export class CatalogController {
   @HttpCode(200)
   @Header("Cache-Control","no-store")
   inspection(@Req() req: AuthenticatedRequest,@Body() body: unknown) {
-    if (!exact(body,["requestId","shiftId","kind","target","observed"]) ||
-        !requestId(body.requestId) || !id(body.shiftId) || !requestId(body.target) ||
+    if (!exact(body,["requestId","shiftId","kind","target","observed","attempt","orderNumber"]) ||
+        !requestId(body.requestId) || !id(body.shiftId) || typeof body.orderNumber!=="string" || !/^[1-9][0-9]{0,18}$/.test(body.orderNumber) ||
+        !requestId(body.attempt) || !requestId(body.target) ||
         (body.kind!=="receipt" && body.kind!=="kitchen") ||
         typeof body.observed!=="string" ||
         !["complete","missing","partial","duplicate","uncertain"].includes(body.observed))

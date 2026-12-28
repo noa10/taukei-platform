@@ -2,19 +2,23 @@ import {createServer} from 'node:net'
 import {once} from 'node:events'
 import {loopback} from '../scripts/receipt-connector.mjs'
 import assert from 'node:assert/strict'
-import {copyFileSync,readFileSync} from 'node:fs'
+import {copyFileSync,readFileSync,writeFileSync} from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {DatabaseSync} from 'node:sqlite'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
-import {practiceSchema,practiceJobs} from '../scripts/practice-dispatch.mjs'
+import {practiceSchema,practiceJobs,pairedAttempts,inspectionRecord} from '../scripts/practice-dispatch.mjs'
 import {journal} from '../scripts/receipt-journal.mjs'
 
 const [dir,requestId]=process.argv.slice(2)
 const read=name=>JSON.parse(readFileSync(dir+'/'+name))
 const sale=read('resp'), ticket=read('ticket')
 const scope={authority:read("authority"),site:'central',shiftId:'morning',requestId}
-assert.deepEqual(read('claimed'),{installationId:scope.site,sale,ticket})
+const dispatch=read('claimed')
+const attempts=pairedAttempts(dispatch)
+assert.throws(()=>pairedAttempts({attempts:{...attempts,kitchen:attempts.receipt}}))
+const {attempts:_,...payload}=dispatch
+assert.deepEqual(payload,{installationId:scope.site,sale,ticket})
 console.log('Claimed pair matched independent kitchen and receipt reads')
 const other=randomUUID()
 for(const mutate of [
@@ -51,7 +55,7 @@ for(const job of jobs){
   const bytesAtAdmission=Buffer.from(job.kind?pair.kitchenBytes:pair.counterBytes)
   assert.equal(job.id,pair[route])
   assert.equal(route,job.kind?pair.kitchenRoute:pair.counterRoute)
-  const claimed={...job,route,claimed_by:'test',attempt:randomUUID()}
+  const claimed={...job,route,claimed_by:'test',attempt:attempts[route]}
   const chunks=[]
   let connections=0
   let ended
@@ -84,6 +88,9 @@ for(const job of jobs){
   await assert.rejects(send(),/UNIQUE/)
   await db.stop(async()=>({...claimed,stopped_at:new Date().toISOString()}),scope.site,job.id)
   assert.equal(db.read(scope.site,job.id).state,'paper-unverified')
+  const record=inspectionRecord(db,dispatch,route)
+  assert.throws(()=>inspectionRecord(db,{...dispatch,attempts:{receipt:attempts.kitchen,kitchen:attempts.receipt}},route))
+  writeFileSync(dir+'/'+route+'.json',JSON.stringify(record))
   assert.equal(connections,1)
 }
 db.close()

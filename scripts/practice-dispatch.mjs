@@ -60,3 +60,27 @@ export const practiceSchema=`CREATE TABLE pairs(
  site TEXT NOT NULL, request TEXT NOT NULL, receipt TEXT UNIQUE NOT NULL, kitchen TEXT UNIQUE NOT NULL,
  counterRoute TEXT NOT NULL, kitchenRoute TEXT NOT NULL, counterBytes BLOB NOT NULL, kitchenBytes BLOB NOT NULL,
  PRIMARY KEY(site,request)) STRICT`
+
+// Server-issued IDs are single use, including after a lost dispatch reply.
+export function pairedAttempts(pair){
+  const attempts=pair?.attempts
+  const valid=id=>typeof id==='string'&&/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)
+  if(!valid(attempts?.receipt)||!valid(attempts?.kitchen)||attempts.receipt===attempts.kitchen)
+    throw Error('Hold pair for review')
+  return attempts
+}
+
+export function inspectionRecord(db,pair,kind){
+  const attempts=pairedAttempts(pair)
+  const {installationId:site,sale}=pair
+  if(kind!=='receipt'&&kind!=='kitchen')throw Error('Invalid kind')
+  const target=kind==='receipt'?sale.receiptId:sale.orderId
+  const row=db.read(site,target)
+  if(!['paper-unverified','confirmed'].includes(row?.state)||row.attempt!==attempts[kind]||db.review(site,target))
+    throw Error('Hold for manual investigation')
+  const orderNumber=sale.orderNumber
+  if(typeof orderNumber!=='string'||!/^[1-9][0-9]{0,18}$/.test(orderNumber)||
+     (kind==='kitchen'&&!Buffer.from(row.slip).includes(Buffer.from('\nORDER '+orderNumber+'\n'))))
+    throw Error('Order mismatch')
+  return {site,orderNumber,requestId:sale.requestId,shiftId:sale.shiftId,kind,target,attempt:row.attempt}
+}

@@ -45,3 +45,4 @@ aside p{color:var(--muted-ink);font-size:.92rem}
 #add{margin:20px 0}
 #add summary{width:fit-content;cursor:pointer}
 #newProduct{margin:16px 0}
+#observed{width:100%;margin-top:8px}#inspection{margin:14px 0}#paper summary{cursor:pointer;width:fit-content}
