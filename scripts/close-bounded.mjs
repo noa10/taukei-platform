@@ -13,52 +13,37 @@ export async function closeClientWithin(client, milliseconds=3000) {
   }
 }
 
-export async function terminateChildWithin(child,milliseconds=2000) {
-  if(!child||child.exitCode!==null||child.signalCode!==null)return
+const withinDeadline=async(operation,milliseconds,message)=>{
   let timer
   try {
-    await new Promise((resolve,reject)=>{
-      const exited=()=>resolve()
-      child.once('exit',exited)
-      if(child.exitCode!==null||child.signalCode!==null){
-        child.off('exit',exited)
-        resolve()
-        return
-      }
-      if(!child.kill('SIGKILL')){
-        child.off('exit',exited)
-        reject(new Error('Browser process refused forced termination'))
-        return
-      }
-      timer=setTimeout(()=>{
-        child.off('exit',exited)
-        reject(new Error(`Browser process termination exceeded ${milliseconds} ms`))
-      },milliseconds)
-    })
+    return await Promise.race([
+      Promise.resolve().then(operation),
+      new Promise((_,reject)=>{
+        timer=setTimeout(()=>reject(new Error(message)),milliseconds)
+      })
+    ])
   } finally {
     clearTimeout(timer)
   }
 }
 
-export async function closeBrowserWithin(browser,milliseconds=5000,terminationMilliseconds=2000,child=typeof browser.process==='function'?browser.process():undefined) {
-  let closeError,timer
+// BrowserServer owns the launched process. Closing a connected Browser client
+// only disconnects that client and can leave the owning server for a kill.
+export async function closeBrowserServerWithin(server,milliseconds=5000,killMilliseconds=2000) {
+  let closeError
   try {
-    await Promise.race([Promise.resolve().then(()=>browser.close()),new Promise((_,reject)=>{
-      timer=setTimeout(()=>reject(new Error(`Browser cleanup exceeded ${milliseconds} ms`)),milliseconds)
-    })])
+    await withinDeadline(()=>server.close(),milliseconds,`Browser cleanup exceeded ${milliseconds} ms`)
   } catch(error) {
     closeError=error
-  } finally {
-    clearTimeout(timer)
   }
-  let terminationError
+  if(!closeError)return
+  let killError
   try {
-    await terminateChildWithin(child,terminationMilliseconds)
+    await withinDeadline(()=>server.kill(),killMilliseconds,`Browser forced cleanup exceeded ${killMilliseconds} ms`)
   } catch(error) {
-    terminationError=error
+    killError=error
   }
-  if(closeError&&terminationError)
-    throw new AggregateError([closeError,terminationError],`${closeError.message}; ${terminationError.message}`)
-  if(closeError)throw closeError
-  if(terminationError)throw terminationError
+  if(killError)
+    throw new AggregateError([closeError,killError],`${closeError.message}; ${killError.message}`)
+  throw closeError
 }

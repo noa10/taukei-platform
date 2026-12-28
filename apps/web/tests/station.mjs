@@ -1,7 +1,7 @@
 import {chromium} from 'playwright-core'
 import assert from 'node:assert/strict'
 import {createUpstreamRelay} from '../../../scripts/station-upstream.mjs'
-import {closeBrowserWithin} from '../../../scripts/close-bounded.mjs'
+import {closeBrowserServerWithin} from '../../../scripts/close-bounded.mjs'
 import {combineHarnessFailures,readStationFixtures} from '../../../scripts/station-harness.mjs'
 
 // Read every credential before starting a child process. A missing or busy
@@ -14,8 +14,7 @@ reconciliationDropped.promise.catch(()=>{})
 let browser,server,upstream,failure,cleanupFailure,forwardedPractice=0
 try {
   upstream=createUpstreamRelay({ca:fixture('ca.crt'),cert:fixture('till.crt'),key:fixture('till.key'),port:14351})
-  // Keep the launched process handle so cleanup can bound close and forcibly
-  // terminate the browser if close hangs or rejects.
+  // Retain the owning server for graceful close and its bounded kill fallback.
   server=await chromium.launchServer({channel:'chrome',headless:true})
   browser=await chromium.connect(server.wsEndpoint())
   const context=await browser.newContext({viewport:{width:1100,height:760}})
@@ -234,9 +233,9 @@ try {
 } finally {
   upstream?.stop()
   reconciliationDropped.resolve()
-  if(browser||server){
+  if(server){
     try {
-      await closeBrowserWithin(browser??server,5000,2000,server?.process())
+      await closeBrowserServerWithin(server,5000,2000)
     } catch(error) {
       cleanupFailure=error
     }

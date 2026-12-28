@@ -178,7 +178,7 @@ pinned=$(psql -XqAt -v ON_ERROR_STOP=1 -c "UPDATE station_quotes SET snapshot=js
 node -e 'const fs=require("node:fs");const p=process.argv[1];const original=fs.readFileSync(p,"utf8");const v=JSON.parse(original);v.expiresAt=process.argv[2];fs.writeFileSync(p,JSON.stringify(v)+(original.endsWith("\n")?"\n":""))' "$dir/original" "$pinned"
 quotes=2
 if [[ ${STATION_BROWSER_TEST:-} == yes ]]; then
-  node apps/web/tests/station.mjs "$dir"
+  timeout -k 5 30 node apps/web/tests/station.mjs "$dir"
   quotes=3
 fi
 stop_child "$api"

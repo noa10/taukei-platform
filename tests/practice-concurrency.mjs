@@ -82,7 +82,7 @@ const controlSql=`SELECT jsonb_build_object(
   ${declared('practiceWitnesses','practice_witnesses')},
   ${declared('inspections','practice_inspections','WHERE request_id <> ALL($1::uuid[])')}
 ) AS snapshot`
-const control=async()=> (await admin.query(controlSql,[contested])).rows[0].snapshot
+const control=async activeRequestId=> (await admin.query(controlSql,[[activeRequestId]])).rows[0].snapshot
 const sequences=async()=>{
   const result=await admin.query(`SELECT
     (SELECT row_to_json(sequence_state) FROM (SELECT last_value::text,is_called FROM order_number_seq) sequence_state) AS orders,
@@ -280,7 +280,6 @@ try {
   assert.ok(fault===undefined||fault==='while-blocked'||fault==='while-blocked-termination',
     `Unknown fault mode: ${fault}`)
   assert.deepEqual(await counts([id(10)]),ZERO)
-  const baseline=await control()
   const initialSequences=await sequences()
 
   if(fault==='while-blocked'||fault==='while-blocked-termination'){
@@ -288,6 +287,8 @@ try {
     // ticket reserved for denied operations, which never has committed work.
     const requestId=id(10)
     assert.deepEqual(await counts([requestId]),ZERO)
+    const beforeControl=await control(requestId)
+    const beforeSequences=await sequences()
     let injected
     try {
       await hold('injected-open-transaction',requestId,'practice',{},'reconcile')
@@ -301,8 +302,8 @@ try {
       assert.match(injected.message,/Injected waiter termination failure/)
     }
     assert.deepEqual(await counts([requestId]),ZERO,'Failed contention cleanup must leave neither a paid sale nor an abandonment')
-    assertSequenceCalls(initialSequences,await sequences(),1,'An aborted sale attempt consumes a number from each sequence')
-    assert.deepEqual(await control(),baseline)
+    assertSequenceCalls(beforeSequences,await sequences(),1,'An aborted sale attempt consumes a number from each sequence')
+    assert.deepEqual(await control(requestId),beforeControl)
     const active=(await admin.query(`SELECT count(*)::int AS count FROM pg_stat_activity
       WHERE application_name LIKE 'injected-open-transaction-%'`)).rows[0].count
     assert.equal(active,0,'Both contested PostgreSQL backends must be gone after cleanup')
@@ -310,6 +311,7 @@ try {
   } else {
   {
     const requestId=id(6)
+    const beforeControl=await control(requestId)
     const before=await sequences()
     const {first,second,finished}=await hold('sale-first-commit',requestId,'practice',{},'reconcile')
     assert.equal(finished(),true)
@@ -318,10 +320,11 @@ try {
     assert.deepEqual(second.value,first)
     assert.deepEqual(await counts([requestId]),PAID)
     assertSequenceCalls(before,await sequences(),1,'One committed sale allocates one number from each sequence')
-    assert.deepEqual(await control(),baseline)
+    assert.deepEqual(await control(requestId),beforeControl)
   }
   {
     const requestId=id(7)
+    const beforeControl=await control(requestId)
     const before=await sequences()
     const {first,second,finished}=await hold('abandonment-first-commit',requestId,'reconcile',{},'practice')
     assert.equal(finished(),true)
@@ -331,10 +334,11 @@ try {
     assert.equal(second.error.message,'REQUEST_INCOMPLETE')
     assert.deepEqual(await counts([requestId]),ABANDONED)
     assertSequenceCalls(before,await sequences(),0,'Rejected late sale allocates no sequence numbers')
-    assert.deepEqual(await control(),baseline)
+    assert.deepEqual(await control(requestId),beforeControl)
   }
   {
     const requestId=id(8)
+    const beforeControl=await control(requestId)
     const before=await sequences()
     const {second,finished}=await hold('sale-first-rollback',requestId,'practice',{rollback:true},'reconcile')
     assert.equal(finished(),true)
@@ -342,10 +346,11 @@ try {
     abandonedShape(requestId,second.value)
     assert.deepEqual(await counts([requestId]),ABANDONED)
     assertSequenceCalls(before,await sequences(),1,'Rolled-back sale consumes one number from each sequence')
-    assert.deepEqual(await control(),baseline)
+    assert.deepEqual(await control(requestId),beforeControl)
   }
   {
     const requestId=id(9)
+    const beforeControl=await control(requestId)
     const before=await sequences()
     const {second,finished}=await hold('abandonment-first-rollback',requestId,'reconcile',{rollback:true},'practice')
     assert.equal(finished(),true)
@@ -353,7 +358,7 @@ try {
     paidShape(requestId,second.value)
     assert.deepEqual(await counts([requestId]),PAID)
     assertSequenceCalls(before,await sequences(),1,'Committed sale after abandoned rollback allocates one number from each sequence')
-    assert.deepEqual(await control(),baseline)
+    assert.deepEqual(await control(requestId),beforeControl)
   }
 
   const deniedClient=worker('practice-denial-probe')
@@ -364,20 +369,29 @@ try {
       ['wrong shift',{shiftId:'morning'}],
       ['wrong actor',{actor:'owner-central'}]
     ]){
+      const beforeControl=await control(requestId)
+      const beforeSequences=await sequences()
       await denied(()=>call(deniedClient,requestId,'reconcile',overrides),'STAFF_FORBIDDEN')
       assert.deepEqual(await counts([requestId]),ZERO,label+' must not create a tombstone or sale')
+      assert.deepEqual(await control(requestId),beforeControl,label+' must preserve every unrelated record')
+      assert.deepEqual(await sequences(),beforeSequences,label+' must preserve both number sequences exactly')
     }
     const enrolled=await admin.query('SELECT site_id,fingerprint,revoked FROM station_devices WHERE fingerprint=$1 FOR UPDATE',[pin])
     assert.equal(enrolled.rowCount,1)
+    const beforeRevocation=await control(requestId)
     try {
       await admin.query('UPDATE station_devices SET revoked=true WHERE site_id=$1 AND fingerprint=$2',[enrolled.rows[0].site_id,pin])
+      const beforeDenial=await control(requestId)
+      const beforeSequences=await sequences()
       await denied(()=>call(deniedClient,requestId,'reconcile'),'STAFF_FORBIDDEN')
       assert.deepEqual(await counts([requestId]),ZERO,'A revoked device must not create a tombstone or sale')
+      assert.deepEqual(await control(requestId),beforeDenial,'Revoked device denial must preserve every unrelated record')
+      assert.deepEqual(await sequences(),beforeSequences,'Revoked device denial must preserve both number sequences exactly')
     } finally {
       await admin.query('UPDATE station_devices SET revoked=$3 WHERE site_id=$1 AND fingerprint=$2',
         [enrolled.rows[0].site_id,pin,enrolled.rows[0].revoked])
     }
-    assert.deepEqual(await control(),baseline)
+    assert.deepEqual(await control(requestId),beforeRevocation,'Restoring the enrolled device must restore its original record')
   } finally {
     await closeClientWithin(deniedClient)
   }

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
-import {EventEmitter} from 'node:events'
 import test from 'node:test'
-import {closeBrowserWithin,closeClientWithin,terminateChildWithin} from '../scripts/close-bounded.mjs'
+import {closeBrowserServerWithin,closeClientWithin} from '../scripts/close-bounded.mjs'
 
 test('normal client cleanup finishes before the deadline',async()=>{
   let started=false
@@ -20,40 +19,45 @@ test('a rejected normal cleanup is reported',async()=>{
   await assert.rejects(closeClientWithin({end:()=>Promise.reject(new Error('socket already failed'))},100),/socket already failed/)
 })
 
-const runningChild=()=>{
-  const child=new EventEmitter()
-  child.exitCode=null
-  child.signalCode=null
-  child.signals=[]
-  child.kill=signal=>{
-    child.signals.push(signal)
-    queueMicrotask(()=>{
-      child.signalCode=signal
-      child.emit('exit',null,signal)
-    })
+test('a normally closed browser server exits without its forced fallback',async()=>{
+  let closed=false,killed=0
+  const server={async close(){closed=true},async kill(){killed++;throw new Error('unexpected kill')}}
+  await closeBrowserServerWithin(server,100,100)
+  assert.equal(closed,true)
+  assert.equal(killed,0)
+})
+
+test('a hanging browser server close falls back to awaited kill and reports the close deadline',async()=>{
+  let killed=0
+  const server={close:()=>new Promise(()=>{}),async kill(){killed++}}
+  await assert.rejects(closeBrowserServerWithin(server,25,100),/Browser cleanup exceeded 25 ms/)
+  assert.equal(killed,1)
+})
+
+test('a rejected browser server close still awaits kill and reports the close error',async()=>{
+  let killed=0
+  const server={async close(){throw new Error('browser refused close')},async kill(){killed++}}
+  await assert.rejects(closeBrowserServerWithin(server,100,100),/browser refused close/)
+  assert.equal(killed,1)
+})
+
+test('failed graceful and forced server cleanup preserve both errors',async()=>{
+  const server={async close(){throw new Error('browser refused close')},async kill(){throw new Error('browser refused kill')}}
+  await assert.rejects(closeBrowserServerWithin(server,100,100),error=>{
+    assert.ok(error instanceof AggregateError)
+    assert.deepEqual(error.errors.map(item=>item.message),['browser refused close','browser refused kill'])
     return true
-  }
-  return child
-}
-
-test('a hanging browser close is bounded and forcibly terminates its process',async()=>{
-  const child=runningChild()
-  const browser={close:()=>new Promise(()=>{})}
-  await assert.rejects(closeBrowserWithin(browser,25,100,child),/Browser cleanup exceeded 25 ms/)
-  assert.deepEqual(child.signals,['SIGKILL'])
-  assert.equal(child.signalCode,'SIGKILL')
+  })
 })
 
-test('a rejected browser close still terminates its process and reports the close error',async()=>{
-  const child=runningChild()
-  const browser={process:()=>child,close:()=>Promise.reject(new Error('browser refused close'))}
-  await assert.rejects(closeBrowserWithin(browser,100,100),/browser refused close/)
-  assert.deepEqual(child.signals,['SIGKILL'])
-})
-
-test('forced child termination has a deadline when the process does not exit',async()=>{
-  const child=runningChild()
-  child.kill=signal=>{child.signals.push(signal);return true}
-  await assert.rejects(terminateChildWithin(child,25),/termination exceeded 25 ms/)
-  assert.deepEqual(child.signals,['SIGKILL'])
+test('a hanging forced server cleanup is reported alongside the original close deadline',async()=>{
+  const server={close:()=>new Promise(()=>{}),kill:()=>new Promise(()=>{})}
+  await assert.rejects(closeBrowserServerWithin(server,25,25),error=>{
+    assert.ok(error instanceof AggregateError)
+    assert.deepEqual(error.errors.map(item=>item.message),[
+      'Browser cleanup exceeded 25 ms',
+      'Browser forced cleanup exceeded 25 ms'
+    ])
+    return true
+  })
 })
