@@ -71,7 +71,7 @@ export class DatabaseService implements OnModuleDestroy {
     const drawer = "public.api_drawer(text,text,text,integer,text,timestamptz,text,text,uuid,integer,text,text)";
     const catalog = process.env.TAUKEI_STAFF_CATALOG === "enabled";
     const required = [
-      ...(catalog ? ["public.staff_catalog(text,text,text,integer)"] : []),
+      ...(catalog ? ["public.station_command(text,text,text,integer,text,text,jsonb)"] : []),
       "public.api_installation_ready(text,text[])",
       ...(process.env.TAUKEI_TABLE_LAB==="synthetic" ? ["public.lab_print(text,text,text,integer,text,uuid,uuid,text)", "public.lab_open(text,text,text,integer,text)", "public.lab_store(text,text,integer,text,jsonb,text,jsonb)"] : []),
       ...(strict ? [drawer] : []),
@@ -260,6 +260,14 @@ export class DatabaseService implements OnModuleDestroy {
               AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
               AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')
                 ='c0d7fc194315ec78bc9e03c2d812c847906359037246c0892945185225e2ad94'
+          )
+          AND EXISTS (
+            SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('public.station_command(text,text,text,integer,text,text,jsonb)')
+              AND p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)
+              AND p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, public']
+              AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
+              AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')
+                ='dcedec13f55766983f48f071cd0667d788f9e6f46401548534c3f6346d3e5470'
           )` : ""}
           AND public.api_installation_ready($1, $2)
           AND has_table_privilege('public.menu_items', 'SELECT')

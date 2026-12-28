@@ -1,0 +1,87 @@
+BEGIN;
+-- The installation owner preauthorizes one certificate and a short-lived secret.
+-- A TLS connection proves possession of the associated private key.
+CREATE TABLE station_devices (
+  site_id text REFERENCES installations, outlet_id text REFERENCES outlets,
+  fingerprint text CHECK(fingerprint ~ '^([A-F0-9]{2}:){31}[A-F0-9]{2}$'),
+  challenge_hash bytea NOT NULL UNIQUE CHECK(octet_length(challenge_hash)=32),
+  authorized_owner text NOT NULL REFERENCES staff,
+  expires_at timestamptz NOT NULL, enrolled_at timestamptz, enrolled_by text REFERENCES staff,
+  revoked boolean NOT NULL DEFAULT false, PRIMARY KEY(site_id,fingerprint)
+);
+CREATE TABLE station_quotes (
+  site_id text, fingerprint text, request_id uuid, actor_id text NOT NULL REFERENCES staff,
+  shift_key text NOT NULL REFERENCES shifts, cart jsonb NOT NULL, snapshot jsonb NOT NULL,
+  PRIMARY KEY(site_id,request_id),
+  FOREIGN KEY(site_id,fingerprint) REFERENCES station_devices
+);
+REVOKE ALL ON station_devices,station_quotes FROM PUBLIC,taukei_app;
+
+CREATE FUNCTION station_command(site text, hostname text, actor text, ver integer, pin text, op text, args jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+DECLARE ctx jsonb; menu jsonb; item jsonb; product jsonb; extra jsonb; selected jsonb;
+  line_sen bigint; total bigint:=0; lines jsonb:='[]'; qty int; rid uuid;
+  prior station_quotes%ROWTYPE; result jsonb; choice jsonb;
+BEGIN
+  ctx:=taukei_auth_context(site,hostname,actor,ver,NULL,clock_timestamp());
+  IF op='enroll' THEN
+    UPDATE station_devices SET enrolled_at=clock_timestamp(),enrolled_by=actor
+      WHERE site_id=site AND outlet_id=ctx->>'outletId' AND fingerprint=pin
+        AND authorized_owner=actor AND ctx->>'role'='owner' AND NOT revoked AND enrolled_at IS NULL
+        AND expires_at>clock_timestamp() AND challenge_hash=decode(args->>'digest','hex');
+    IF NOT FOUND THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
+    RETURN jsonb_build_object('installationId',site,'enrolled',true);
+  END IF;
+  PERFORM FROM station_devices WHERE site_id=site AND outlet_id=ctx->>'outletId'
+    AND fingerprint=pin AND enrolled_at IS NOT NULL AND NOT revoked FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
+  IF op='catalog' THEN RETURN staff_catalog(site,hostname,actor,ver); END IF;
+  IF op<>'quote' OR ctx->>'role'<>'cashier' THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
+  IF jsonb_typeof(args->'items') IS DISTINCT FROM 'array' OR
+     jsonb_array_length(args->'items') NOT BETWEEN 1 AND 50 THEN
+    RAISE EXCEPTION 'INVALID_CART';
+  END IF;
+  rid:=(args->>'requestId')::uuid;
+  PERFORM pg_advisory_xact_lock(hashtextextended(site||rid::text,0));
+  SELECT * INTO prior FROM station_quotes WHERE site_id=site AND request_id=rid;
+  IF FOUND THEN
+    IF prior.actor_id<>actor OR prior.fingerprint<>pin OR prior.cart<>args THEN
+      RAISE EXCEPTION 'IDEMPOTENCY_CONFLICT';
+    END IF;
+    RETURN prior.snapshot;
+  END IF;
+  PERFORM FROM shifts WHERE id=args->>'shiftId' AND staff_id=actor
+    AND outlet_id=ctx->>'outletId' AND closed_at IS NULL AND opened_at<=clock_timestamp() FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
+  menu:=staff_catalog(site,hostname,actor,ver);
+  FOR item IN SELECT value FROM jsonb_array_elements(args->'items') LOOP
+    SELECT value INTO product FROM jsonb_array_elements(menu->'products') WHERE value->'id'=item->'productId';
+    IF NOT FOUND THEN RAISE EXCEPTION 'INVALID_CART'; END IF;
+    qty:=(item->>'quantity')::integer;
+    IF qty IS NULL OR qty NOT BETWEEN 1 AND 99 OR
+       jsonb_typeof(item->'modifiers') IS DISTINCT FROM 'array' OR
+       jsonb_array_length(item->'modifiers')>10 OR
+       (SELECT count(*)<>count(DISTINCT value) FROM jsonb_array_elements(item->'modifiers')) THEN
+      RAISE EXCEPTION 'INVALID_CART';
+    END IF;
+    line_sen:=(product->>'priceSen')::bigint;
+    selected:='[]';
+    FOR choice IN SELECT value FROM jsonb_array_elements(item->'modifiers') LOOP
+      SELECT value INTO extra FROM jsonb_array_elements(product->'modifiers') WHERE value->'id'=choice;
+      IF NOT FOUND THEN RAISE EXCEPTION 'INVALID_CART'; END IF;
+      selected:=selected||jsonb_build_array(extra);
+      line_sen:=line_sen+(extra->>'priceSen')::bigint;
+    END LOOP;
+    total:=total+qty*line_sen;
+    lines:=lines||jsonb_build_array((product-'modifiers')||jsonb_build_object(
+      'quantity',qty,'modifiers',selected,'lineSen',qty*line_sen));
+  END LOOP;
+  IF total NOT BETWEEN 1 AND 2147483647 THEN RAISE EXCEPTION 'INVALID_CART'; END IF;
+  result:=jsonb_build_object('installationId',site,'outletId',ctx->>'outletId','requestId',rid,
+    'shiftId',args->>'shiftId','items',lines,'totalSen',total,'currency','MYR',
+    'expiresAt',clock_timestamp()+interval '5 minutes');
+  INSERT INTO station_quotes VALUES(site,pin,rid,actor,args->>'shiftId',args,result);
+  RETURN result;
+END $$;
+REVOKE ALL ON FUNCTION station_command(text,text,text,integer,text,text,jsonb) FROM PUBLIC,taukei_app;
+COMMIT;

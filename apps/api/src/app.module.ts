@@ -16,7 +16,10 @@ import { SalesController } from "./sales.controller";
 import { SalesService } from "./sales.service";
 
 @Module({
-  controllers: [CatalogController, TableController, CashController, HealthController, KitchenController, AuthController, SalesController, ReportsController],
+  // The qualification station cannot submit a quote to the legacy cash routes.
+  controllers: process.env.TAUKEI_STAFF_CATALOG === "enabled"
+    ? [CatalogController, HealthController]
+    : [TableController, CashController, HealthController, KitchenController, AuthController, SalesController, ReportsController],
   providers: [
     { provide: APP_CONFIG, useFactory: loadConfig },
     { provide: APP_GUARD, useClass: AuthGuard },

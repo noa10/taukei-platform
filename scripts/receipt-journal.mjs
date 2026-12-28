@@ -1,6 +1,6 @@
 import {statSync,writeFileSync,unlinkSync} from 'node:fs'
 import {DatabaseSync} from 'node:sqlite'
-import {deliver,render,verifyStop} from './receipt-connector.mjs'
+import {deliver,stationBytes,verifyStop} from './receipt-connector.mjs'
 
 // Local single-use dispatch record. Only a confirmed local close permits
 // recovery of a stop acknowledgement. No recovery path writes ticket bytes.
@@ -57,19 +57,27 @@ export function journal(path,{create=false}={}) {
       db.exec('COMMIT')
     }catch(error){db.exec('ROLLBACK');throw error}
   }
-  return {read,stop,confirmPaper,close:()=>db.close(),async send(call,site,id,route,connect){
+  return {read,stop,confirmPaper,close:()=>db.close(),async send(call,site,id,route,connect,kind="receipt"){
+    if(!["receipt","kitchen"].includes(kind)||typeof route!=="string"||!route.trim())
+      throw Error("Invalid station")
+    const station=kind==="kitchen"?{kind,route}:undefined
     db.prepare("INSERT INTO attempts(site,target,route,state) VALUES(?,?,?,'claiming')").run(site,id,route)
     return deliver(async(op,data)=>{
       if(op==='stop')return stop(call,site,id)
       const job=await call(op,data)
       db.prepare("UPDATE attempts SET state='writing',attempt=?,claimant=?,slip=? WHERE site=? AND target=?")
-        .run(job.attempt,job.claimed_by,render(job,site),site,id)
+        .run(job.attempt,job.claimed_by,stationBytes(job,site,station),site,id)
       return job
     },site,id,async()=>{
       const port=await connect()
       let done=false
-      return {async write(bytes){await port.write(bytes);done=true},
+      return {async write(bytes){
+          const saved=read(site,id)
+          if(saved.state!=='writing'||!bytes.equals(saved.slip))throw Error('Review required')
+          await port.write(bytes)
+          done=true
+        },
         async close(){await port.close();if(done)advance(site,id,'writing','closed')}}
-    })
+    },station)
   }}
 }

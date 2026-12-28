@@ -24,4 +24,35 @@ The owner-only entry point is `db/bootstrap/outlet.sql`. Its psql inputs are sit
 
 Record build hashes, outlet, operator and independent witness. Reconcile a disposable order across ticket, payment, receipt and shift before and after interruption. Verify guest isolation, credential revocation, offline fallback and restore. Stop on any duplicate, lost record, ambiguous print or cash difference. Signed Android builds, physical equipment, region, funding, activation and live transactions need separate approval.
 
-For the disposable HTTPS test, run `pnpm build` then `CATALOG_TLS_TEST=yes bash tests/enroll.sh` with OpenSSL 3 and TLS 1.3 capable curl. Port 14351 must be free. This test enables the role and catalog only inside the disposable cluster. Both API and worker must match the catalog grant with TAUKEI_STAFF_CATALOG. Mismatch or changed SQL fails readiness.
+For the disposable HTTPS test, run `pnpm build` then `CATALOG_TLS_TEST=yes bash tests/enroll.sh` with OpenSSL 3 and TLS 1.3 capable curl. Ports 14351 and 14352 must be free. This test enables the role and catalog only inside the disposable cluster. Both API and worker must match the catalog grant with TAUKEI_STAFF_CATALOG. Mismatch or changed SQL fails readiness.
+
+## Station qualification update
+
+On a **fresh disposable cluster** run the following after the frozen dependency install. Supply PostgreSQL 18, Chrome, Flutter, OpenSSL 3 and TLS 1.3 curl. Use free loopback ports 14351 and 14352.
+
+```sh
+pnpm build
+CATALOG_TLS_TEST=yes STATION_FLUTTER_TEST=yes GUEST_BROWSER_TEST=yes bash tests/enroll.sh
+node --test tests/receipt-connector.test.mjs tests/kitchen/proof.test.mjs
+```
+
+The enabled catalog profile registers only health and catalog controllers. Grant the station function only in the disposable test. Direct staff_catalog access stays revoked. Both services require matching readiness configuration. These bootstrap scripts do not migrate existing installations.
+
+* POST /api/v1/catalog/enroll consumes an owner-bound challenge against a preauthorized client certificate. Reconcile a lost reply by reading the catalog with the same credentials. This step does not provision certificates.
+* POST /api/v1/catalog/quote takes requestId, shiftId and ordered items with productId, quantity and modifier IDs. Store the original request before sending. An identical retry retrieves its original snapshot even after repricing. Five minutes is a provisional display lifetime. No quote authorizes payment. The Flutter transport remains separate from the locked release till.
+* The isolated guest process uses GUEST_DATABASE_URL, INSTALLATION_ID, GUEST_HOST and GUEST_PORT. Only the guest loopback service handles the guest origin. The private link format is https://guest.example.org/# followed by a random 32-byte lowercase hex capability. Use a dedicated origin with no cookies. Chrome verification substitutes the HTTPS edge. No guest orders, real QR distribution, production DNS or public listener.
+* Kitchen delivery uses the existing local journal with kind kitchen, a fixed route and order UUID. A stored claim blocks a second dispatch. Recover only the stop acknowledgment after a completed close. Hold ambiguous output for inspection. The transport is a fixture and has no live authorization.
+
+### Operator and independent witness sheet
+
+Record the build digest, site, device, certificate fingerprint, printer route and two distinct operators. Never record bearer tokens or challenges. Use a disposable shift and play money.
+
+| Step | Required observation | Witness and time |
+|---|---|---|
+| Device | Competing enrollments yield one success. Removed certificate fails. | Pending |
+| Quote | Repeat after restart and menu change returns the original lines and total. | Pending |
+| Guest | Scan the right table, rotate the link and reject the old one. | Pending |
+| Print | Verify physical lines, modifiers, cut and original route after interruption. No duplicate. | Pending |
+| Close | Reconcile orders, receipts, outbox and drawer. Resolve every ambiguous job. | Pending |
+
+Hold the outlet until all evidence is independently reviewed. Keep the existing POS authoritative.

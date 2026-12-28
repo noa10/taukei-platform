@@ -1,4 +1,6 @@
-import {Controller, Get, Header, Inject, Req} from "@nestjs/common";
+import {Body, Controller, Get, Header, HttpCode, Inject, Post, Req} from "@nestjs/common";
+import {createHash} from "node:crypto";
+import {TLSSocket} from "node:tls";
 import {ApiExcludeController} from "@nestjs/swagger";
 import {RequireAuth} from "./auth.decorators";
 import {AuthenticatedRequest} from "./auth.guard";
@@ -6,26 +8,61 @@ import {APP_CONFIG, AppConfig} from "./config";
 import {DatabaseService} from "./database.service";
 import {ApiProblem, problemForDatabaseError} from "./errors";
 
+function exact(value: unknown, keys: string[]): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value) &&
+    Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value,key));
+}
+const id = (v: unknown) => typeof v === "string" && /^[a-zA-Z0-9_-]{1,100}$/.test(v);
+export function validCart(data: unknown): boolean {
+  return exact(data,["requestId","shiftId","items"]) && id(data.shiftId) &&
+    typeof data.requestId === "string" && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(data.requestId) &&
+    Array.isArray(data.items) && data.items.length > 0 && data.items.length <= 50 &&
+    data.items.every(i => exact(i,["productId","quantity","modifiers"]) && id(i.productId) &&
+      typeof i.quantity === "number" && Number.isInteger(i.quantity) && i.quantity >= 1 && i.quantity <= 99 &&
+      Array.isArray(i.modifiers) && i.modifiers.length <= 10 && i.modifiers.every(id) &&
+      new Set(i.modifiers).size === i.modifiers.length);
+}
+
 @ApiExcludeController()
 @Controller("catalog")
+@RequireAuth("bearer")
 export class CatalogController {
   constructor(@Inject(APP_CONFIG) private readonly config: AppConfig, private readonly db: DatabaseService) {}
 
   @Get()
-  @RequireAuth("bearer")
-  @Header("Cache-Control", "no-store")
-  async read(@Req() request: AuthenticatedRequest) {
-    if (process.env.TAUKEI_STAFF_CATALOG !== "enabled" || !process.env.TAUKEI_MTLS_PINS)
-      throw new ApiProblem("DISABLED", "Catalog unavailable", 404);
-    const staff = request.staff!;
+  @Header("Cache-Control","no-store")
+  read(@Req() req: AuthenticatedRequest) {
+    return this.command(req,"catalog",{});
+  }
+
+  @Post("enroll")
+  @HttpCode(200)
+  @Header("Cache-Control","no-store")
+  enroll(@Req() req: AuthenticatedRequest,@Body() body: unknown) {
+    if (!exact(body,["challenge"]) || typeof body.challenge !== "string" || !/^[a-f0-9]{64}$/.test(body.challenge))
+      throw new ApiProblem("INVALID_REQUEST","Invalid enrollment",400);
+    return this.command(req,"enroll",{digest:createHash("sha256").update(body.challenge).digest("hex")});
+  }
+
+  @Post("quote")
+  @HttpCode(200)
+  @Header("Cache-Control","no-store")
+  quote(@Req() req: AuthenticatedRequest,@Body() body: unknown) {
+    if (!validCart(body)) throw new ApiProblem("INVALID_CART","Invalid cart",400);
+    return this.command(req,"quote",body);
+  }
+
+  private async command(req: AuthenticatedRequest, op: string, data: unknown) {
+    if (process.env.TAUKEI_STAFF_CATALOG !== "enabled" || !(req.socket instanceof TLSSocket) || !req.socket.authorized)
+      throw new ApiProblem("DISABLED","Catalog unavailable",404);
+    const staff=req.staff!;
+    const pin=req.socket.getPeerCertificate().fingerprint256;
     try {
-      return await this.db.transaction(async client => {
-        const result = await client.query("SELECT public.staff_catalog($1,$2,$3,$4) AS catalog",
-          [this.config.installationId, staff.host, staff.id, staff.sessionVersion]);
-        return result.rows[0].catalog;
-      });
-    } catch (error) {
-      throw problemForDatabaseError(error) ?? new ApiProblem("UNAVAILABLE", "Catalog unavailable", 503);
+      const [row]=await this.db.guardedQuery("SELECT public.station_command($1,$2,$3,$4,$5,$6,$7) AS result",
+        [this.config.installationId,staff.host,staff.id,staff.sessionVersion,pin,op,data]);
+      return row.result;
+    } catch(error) {
+      throw problemForDatabaseError(error) ?? new ApiProblem("UNAVAILABLE","Catalog unavailable",503);
     }
   }
 }

@@ -43,3 +43,5 @@ COMMIT;
 \ir ../migrations/0013_authority.sql
 \ir ../migrations/0014_lifecycle.sql
 \ir catalog.sql
+\ir station.sql
+\ir guest.sql

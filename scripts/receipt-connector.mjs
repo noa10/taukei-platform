@@ -28,12 +28,23 @@ export function verifyStop(proof,site,id,attempt,claimant) {
   return proof
 }
 
-export async function deliver(call,site,target,connect) {
+export function stationBytes(job,site,station) {
+  if (station === undefined) return render(job,site)
+  assert.equal(station.kind,'kitchen')
+  assert.equal(job.site,site)
+  assert.equal(job.kind,'kitchen')
+  assert.equal(job.route,station.route)
+  assert.match(job.id,/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/)
+  assert.equal(job.document.orderId,job.id)
+  return kitchenProof(job.document)
+}
+
+export async function deliver(call,site,target,connect,station) {
   const job=await call('claim',{target})
   assert.equal(job.id,target)
   assert.match(job.attempt,/^[0-9a-f-]{36}$/)
   assert.ok(typeof job.claimed_by==="string" && job.claimed_by.length)
-  const bytes=render(job,site)
+  const bytes=stationBytes(job,site,station)
   const port=await connect()
   try {
     await port.write(bytes)

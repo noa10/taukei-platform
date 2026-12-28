@@ -78,7 +78,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -su
 for id in server till other; do
   openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN="$id" -keyout "$id.key" -out "$id.csr"
   echo "extendedKeyUsage=clientAuth" >ext
-  if [ "$id" = server ]; then printf 'extendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n' >ext; fi
+  if [ "$id" = server ]; then printf 'extendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1,DNS:pos.example.org\n' >ext; fi
   openssl x509 -req -in "$id.csr" -CA ca.crt -CAkey ca.key -CAcreateserial -days 1 -extfile ext -out "$id.crt"
 done
 cd "$repo"
@@ -93,19 +93,130 @@ pid=$!
 trap 'kill "$pid" || true; wait "$pid" 2>/dev/null || true; pg_ctl -D "$dir/db" -m immediate stop >/dev/null && rm -rf "$dir"' EXIT
 for i in {1..50};do grep -q api_started "$dir/api.log" && break; sleep .1;done
 grep -q api_started "$dir/api.log"
+endpoint=""
+body=()
 req(){
- curl -q -sS --noproxy '*' --max-time 4 --cacert "$dir/ca.crt" --cert "$dir/$1.crt" --key "$dir/$1.key" -H "Host: $2" -H "@$dir/h" "https://127.0.0.1:$PORT/api/v1/catalog" -o "$dir/resp" -w '%{http_code}'
+ curl -q -sS --noproxy '*' --max-time 4 --cacert "$dir/ca.crt" --cert "$dir/$1.crt" --key "$dir/$1.key" -H "Host: $2" -H "@$dir/h" ${body[@]+"${body[@]}"} "https://127.0.0.1:$PORT/api/v1/catalog$endpoint" -o "$dir/resp" -w '%{http_code}'
 }
 expect_status(){
   actual=$(req "$2" "$3")
-  echo "catalog $2 $3 expected $1 got $actual"
+  echo "catalog$endpoint $2 $3 expected $1 got $actual"
   [[ $actual == "$1" ]]
 }
 expect_status 503 till pos.example.org
-psql -X -v ON_ERROR_STOP=1 -c "GRANT EXECUTE ON FUNCTION staff_catalog(text,text,text,integer) TO taukei_app"
+psql -X -v ON_ERROR_STOP=1 -c "GRANT EXECUTE ON FUNCTION station_command(text,text,text,integer,text,text,jsonb) TO taukei_app"
+expect_status 403 till pos.example.org
+challenge=$(openssl rand -hex 32)
+digest=$(printf %s "$challenge" | openssl dgst -sha256 -binary | od -An -tx1 | tr -d '[:space:]')
+psql -X -v ON_ERROR_STOP=1 -v pin="$TAUKEI_MTLS_PINS" -v digest="$digest" <<'SQL'
+INSERT INTO station_devices(site_id,outlet_id,fingerprint,challenge_hash,authorized_owner,expires_at)
+VALUES ('central','outlet-central',:'pin',decode(:'digest','hex'),'owner-central',now()+interval '1 minute');
+SQL
+endpoint=/enroll
+body=(-H 'Content-Type: application/json' --data-binary "@$dir/body")
+printf '{"challenge":"%064d"}' 0 >"$dir/body"
+expect_status 403 till pos.example.org
+printf '{"challenge":"%s"}' "$challenge" >"$dir/body"
+req till pos.example.org >"$dir/one" & first=$!
+req till pos.example.org >"$dir/two" & second=$!
+wait "$first"; wait "$second"
+pair=$(cat "$dir/one" "$dir/two")
+[[ $pair == 200403 || $pair == 403200 ]]
+echo "one-use enrollment race $pair"
+expect_status 403 till pos.example.org
+endpoint=""
+body=()
 expect_status 200 till pos.example.org
 node -e 'require("node:assert/strict").deepEqual(JSON.parse(require("node:fs").readFileSync(process.argv[1])),{tables:["T1"],outletId:"outlet-central",products:[],installationId:"central"})' "$dir/resp"
 expect_status 403 other pos.example.org
 expect_status 421 till wrong.example.org
 psql -X -v ON_ERROR_STOP=1 -c 'UPDATE outlet_memberships SET active=false'
 expect_status 401 till pos.example.org
+psql -X -v ON_ERROR_STOP=1 <<'SQL'
+INSERT INTO staff(id,display_name,role) VALUES('clerk','Clerk','cashier');
+INSERT INTO outlet_memberships VALUES('clerk','outlet-central','cashier',true);
+INSERT INTO shifts(id,staff_id,opened_at,opening_float_sen,outlet_id)
+ VALUES('morning','clerk',now(),0,'outlet-central');
+INSERT INTO menu_items VALUES ('rice','Rice',500,true);
+INSERT INTO outlet_products VALUES ('outlet-central','rice');
+INSERT INTO modifiers VALUES ('egg','Egg',150,true);
+INSERT INTO product_modifiers VALUES ('rice','egg');
+SQL
+node --input-type=module -e "import {token} from '$dir/token.mjs';console.log('Authorization: Bearer '+token(process.env.AUTH_JWT_SECRET,'central','clerk',1))" >"$dir/h"
+endpoint=/quote
+body=(-H 'Content-Type: application/json' --data-binary "@$dir/body")
+cart='{"requestId":"00000000-0000-4000-8000-000000000001","shiftId":"morning","items":[{"productId":"rice","quantity":2,"modifiers":["egg"]}]}'
+printf %s "$cart" >"$dir/body"
+expect_status 200 till pos.example.org
+grep -q '"totalSen":1300' "$dir/resp"
+cp "$dir/resp" "$dir/original"
+kill "$pid"
+wait "$pid" 2>/dev/null || true
+node apps/api/dist/main.js >"$dir/restart.log" 2>&1 &
+pid=$!
+for i in {1..50};do grep -q api_started "$dir/restart.log" && break; sleep .1;done
+grep -q api_started "$dir/restart.log"
+psql -X -v ON_ERROR_STOP=1 -c 'UPDATE menu_items SET price_sen=600'
+expect_status 200 till pos.example.org
+cmp "$dir/original" "$dir/resp"
+if [[ ${STATION_FLUTTER_TEST:-} == yes ]]; then (cd apps/mobile && STATION_FIXTURE="$dir" flutter test --no-pub -r expanded test/station_test.dart); fi
+printf %s "${cart/quantity\":2/quantity\":3}" >"$dir/body"
+expect_status 409 till pos.example.org
+printf %s "${cart/000001/000002}" >"$dir/body"
+expect_status 200 till pos.example.org
+grep -q '"totalSen":1500' "$dir/resp"
+printf %s "${cart/000001/000003}" | sed 's/"egg"/"egg","egg"/' >"$dir/body"
+expect_status 400 till pos.example.org
+printf %s "${cart/000001/000003}" | sed 's/"egg"/"missing"/' >"$dir/body"
+expect_status 400 till pos.example.org
+psql -X -v ON_ERROR_STOP=1 -c 'UPDATE shifts SET closed_at=now()'
+printf %s "${cart/000001/000003}" >"$dir/body"
+expect_status 403 till pos.example.org
+[[ $(psql -XAtc 'SELECT (SELECT count(*) FROM station_quotes),(SELECT count(*) FROM payments),(SELECT count(*) FROM receipts)') == '2|0|0' ]]
+psql -X -v ON_ERROR_STOP=1 -c 'UPDATE station_devices SET revoked=true'
+expect_status 403 till pos.example.org
+
+# Dedicated guest role, guest origin and disposable table capability.
+guestkey=$(openssl rand -hex 32)
+digest=$(printf %s "$guestkey" | openssl dgst -sha256 -binary | od -An -tx1 | tr -d '[:space:]')
+psql -X -v ON_ERROR_STOP=1 -v digest="$digest" <<'SQL'
+ALTER ROLE taukei_guest LOGIN;
+INSERT INTO guest_tables(outlet_id,label,site_id,guest_host,token_hash,expires_at,revoked) VALUES('outlet-central','T1','central','guest.example.org',
+ decode(:'digest','hex'),now()+interval '1 minute',false);
+DO $$ BEGIN
+  IF has_table_privilege('taukei_guest','staff','SELECT') OR
+     has_function_privilege('taukei_guest','station_command(text,text,text,integer,text,text,jsonb)','EXECUTE') OR
+     guest_menu('other','guest.example.org',(SELECT token_hash FROM guest_tables)) IS NOT NULL THEN
+    RAISE EXCEPTION 'guest boundary failed';
+  END IF;
+END $$;
+SQL
+printf 'X-Table-Session: %s\n' "$guestkey" >"$dir/guest"
+GUEST_DATABASE_URL="postgresql://taukei_guest@localhost/postgres?host=$dir" GUEST_HOST=guest.example.org GUEST_PORT=14352 node apps/api/dist/guest.js >"$dir/guest.log" 2>&1 &
+guestpid=$!
+trap 'kill "$guestpid" "$pid" 2>/dev/null || true; wait "$guestpid" "$pid" 2>/dev/null || true; pg_ctl -D "$dir/db" -m immediate stop >/dev/null && rm -rf "$dir"' EXIT
+for i in {1..50}; do grep -q guest_started "$dir/guest.log" && break; sleep .1; done
+grep -q guest_started "$dir/guest.log"
+guest(){
+  expected=$1; shift
+  actual=$(curl -q -sS --noproxy '*' --max-time 4 -d '' -H "@$dir/guest" -H "Host: $1" "http://127.0.0.1:14352$2" "${@:3}" -o "$dir/resp" -w '%{http_code}')
+  echo "guest $1 $2 expected $expected got $actual"
+  [[ $actual == "$expected" ]]
+}
+if [[ ${GUEST_BROWSER_TEST:-} == yes ]]; then node apps/web/tests/guest-menu.mjs "$dir/guest"; fi
+guest 200 guest.example.org /menu
+node -e 'require("node:assert/strict").deepEqual(JSON.parse(require("node:fs").readFileSync(process.argv[1])),{table:"T1",outlet:"Central",currency:"MYR",items:[{name:"Rice",priceSen:600}]})' "$dir/resp"
+guest 404 pos.example.org /menu
+guest 404 guest.example.org /api/v1/catalog
+guest 404 guest.example.org /menu -H "Cookie: staff=test"
+psql -X -v ON_ERROR_STOP=1 -c 'UPDATE guest_tables SET revoked=true'
+guest 404 guest.example.org /menu
+psql -X -v ON_ERROR_STOP=1 -c 'UPDATE guest_tables SET revoked=false, expires_at=now()'
+guest 404 guest.example.org /menu
+
+psql -X -v ON_ERROR_STOP=1 -c "UPDATE guest_tables SET expires_at=now()+interval '1 hour', issued_at=now()+interval '1 minute'"
+guest 404 guest.example.org /menu
+psql -X -v ON_ERROR_STOP=1 -c "UPDATE guest_tables SET issued_at=now(),token_hash=sha256(gen_random_uuid()::text::bytea)"
+guest 404 guest.example.org /menu
+[[ $(psql -XAtc 'SELECT (SELECT count(*) FROM orders),(SELECT count(*) FROM payments),(SELECT count(*) FROM receipts),(SELECT count(*) FROM outbox_events)') == '0|0|0|0' ]]
+echo "No orders, payments, receipts or outbox events"

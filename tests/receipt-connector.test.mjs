@@ -156,3 +156,43 @@ test('a cleanly closed populated v53 journal in default mode stays fenced and by
   assert.throws(()=>journal(file,{create:true}),{code:'EEXIST'})
   assert.deepEqual(readFileSync(file),before)
 })
+
+for(const fault of ['write','stop','reroute','wrong-order']){
+  test('kitchen journal holds '+fault+' across reopen',async t=>{
+    const dir=mkdtempSync(tmpdir()+'/ticket-')
+    t.after(()=>rmSync(dir,{recursive:true}))
+    const path=dir+'/jobs.db'
+    let db=journal(path,{create:true})
+    const kitchen={...job,kind:'kitchen',route:fault==='reroute'?'other':'line1',
+      document:{schemaVersion:1,type:'order.updated',stage:'queued',revision:1,
+        orderId:fault==='wrong-order'?randomUUID():id,orderNumber:'45',
+        items:[{name:'Rice',quantity:2,modifiers:['Egg']}]}}
+    let writes=0
+    const send=()=>db.send(async op=>{
+      if(op==='stop')throw Error('lost acknowledgement')
+      return kitchen
+    },'a',id,'line1',async()=>({
+      write(bytes){
+        writes++
+        assert.deepEqual(Buffer.from(db.read('a',id).slip),bytes)
+        assert.match(bytes.toString(),/2 x Rice\n  \+ Egg/)
+        if(fault==='write')throw Error('partial')
+      },close(){}
+    }),'kitchen')
+    await assert.rejects(send())
+    db.close()
+    db=journal(path)
+    await assert.rejects(send(),/UNIQUE/)
+    await assert.rejects(db.send(()=>assert.fail(),'a',randomUUID(),'line1',()=>{},'kitchen'),/UNIQUE/)
+    if(fault==='stop'){
+      await db.stop(async()=>({...kitchen,stopped_at:new Date().toISOString()}),'a',id)
+      db.confirmPaper('a',id,'witness')
+      assert.equal(db.read('a',id).state,'confirmed')
+    }else{
+      assert.equal(db.read('a',id).state,fault==='write'?'writing':'claiming')
+      assert.throws(()=>db.confirmPaper('a',id,'witness'))
+    }
+    assert.equal(writes,['write','stop'].includes(fault)?1:0)
+    db.close()
+  })
+}
