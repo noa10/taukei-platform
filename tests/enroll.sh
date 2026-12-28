@@ -359,8 +359,11 @@ SQL
     expect_status "$4" till pos.example.org
   }
   cp "$dir/h" "$dir/cashier"
-  ver=$(psql -XAtc "SELECT session_version FROM staff WHERE id='owner-central'")
-  node --input-type=module -e "import {token} from '$dir/token.mjs';console.log('Authorization: Bearer '+token(process.env.AUTH_JWT_SECRET,'central','owner-central',$ver))" >"$dir/reviewer"
+  reviewer_token(){
+    ver=$(psql -XAtc "SELECT session_version FROM staff WHERE id='owner-central'")
+    node --input-type=module -e "import {token} from '$dir/token.mjs';console.log('Authorization: Bearer '+token(process.env.AUTH_JWT_SECRET,'central','owner-central',$ver))" >"$dir/reviewer"
+  }
+  reviewer_token
   cp "$dir/reviewer" "$dir/h"
   inspection receipt "$paper_receipt" complete 409
   cp "$dir/cashier" "$dir/h"
@@ -454,6 +457,10 @@ JS
   endpoint=/dispatch
   expect_status 403 till pos.example.org
   [[ $(psql -XAtc 'SELECT count(*),count(claimed_at) FROM station_print_pairs') == '2|1' ]]
+  # The inactive-owner close test rotates the session. Exercise both guards.
+  cp "$dir/reviewer" "$dir/h"
+  inspection receipt "$paper_receipt" complete 401
+  reviewer_token
   cp "$dir/reviewer" "$dir/h"
   inspection receipt "$paper_receipt" complete 403
   cp "$dir/cashier" "$dir/h"
