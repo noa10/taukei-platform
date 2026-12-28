@@ -204,6 +204,10 @@ for hop in cut back;do
     echo "$SITE verified $table"
   done
 if [ "$active" != yes ]; then
+target -f tests/fallback-ledger.sql >"$scratch/restored-ledger"
+cmp "$book/ledger" "$scratch/restored-ledger"
+node tests/manual-fallback.mjs verify "$book"
+echo "$SITE $hop restored ledger matches numbered fallback records"
 target <tests/check-resolved.sql
 if test "$SITE" = b;then target <tests/witness-hold.sql;fi
 fi
