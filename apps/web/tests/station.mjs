@@ -13,6 +13,7 @@ try {
   const sales=[]
   let lookups=0, dropPractice=false, dropReconciliation=true
   const delayed=Promise.withResolvers()
+  const reconciliationDropped=Promise.withResolvers()
   await context.route('**/*',async route=>{
     const r=route.request(), url=new URL(r.url())
     assert.equal(url.origin,'https://pos.example.org')
@@ -57,7 +58,10 @@ try {
     if(url.pathname.endsWith('/reconcile')&&dropReconciliation){
       dropReconciliation=false
       assert.equal(JSON.parse(result.body).status,'abandoned')
-      return route.abort()
+      await page.getByText('Checking practice receipt…').waitFor()
+      await route.abort()
+      reconciliationDropped.resolve()
+      return
     }
     await route.fulfill(result)
   })
@@ -157,6 +161,7 @@ try {
     const pendingId=await page.evaluate(()=>sessionStorage.getItem('taukei.quote.central.pending'))
     assert(pendingId)
     await page.getByRole('button',{name:'Close if unpaid'}).click()
+    await reconciliationDropped.promise
     await page.getByText('Practice sale unconfirmed').waitFor()
     assert(await page.isHidden('#next'))
     assert.equal(await page.evaluate(()=>sessionStorage.getItem('taukei.quote.central.pending')),pendingId)
