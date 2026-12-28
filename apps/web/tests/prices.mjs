@@ -9,7 +9,7 @@ const browser=await chromium.launch({channel:'chrome',headless:true})
 try {
   const page=await browser.newPage({viewport:{width:1100,height:760}})
   page.setDefaultTimeout(5000)
-  let stale=false,drop=true
+  let stale=false,drop=true,wrongPrice=false
   await page.route('**/*',async route=>{
     const r=route.request(), url=new URL(r.url())
     assert.equal(url.origin,'https://pos.example.org')
@@ -34,7 +34,16 @@ try {
       await route.fulfill({status:500,contentType:'application/json',body:JSON.stringify({message})})
       throw Error(message)
     }
-    if(url.pathname.endsWith('/menu')&&r.postDataJSON().name==='Tea')return route.abort()
+    if(url.pathname.endsWith('/menu')&&r.postDataJSON().name==='Tea'){
+      wrongPrice=true
+      return route.abort()
+    }
+    if(wrongPrice&&url.pathname.endsWith('/prices')){
+      wrongPrice=false
+      const data=JSON.parse(result.body)
+      data.inventory.find(item=>item.name==='Tea').priceSen++
+      result.body=JSON.stringify(data)
+    }
     if(url.pathname.endsWith('/inspection')&&drop){
       drop=false
       return route.abort()
@@ -85,7 +94,7 @@ try {
   }
   async function save(name,value){
     await page.getByLabel('Price for '+name,{exact:true}).fill(value)
-    await page.getByText('Save RM'+value,{exact:true}).click()
+    await page.getByRole('button',{name:'Save RM'+value+' for '+name,exact:true}).press('Enter')
     await page.getByText((name==='Rice'?'Current':'Add-on')+' · RM'+value).waitFor()
   }
   await save('Rice','6.50')
@@ -96,12 +105,38 @@ try {
   await page.fill('#name','Tea')
   await page.fill('#category','Drinks')
   await page.fill('#amount','3.50')
+  let original
+  await page.route('**/catalog/menu',route=>{
+    original=route.request().postDataJSON()
+    return route.abort()
+  },{times:1})
   await page.click('#newProduct button')
   await page.getByText(/Save unconfirmed/).waitFor()
   await page.reload()
   await page.fill('#token',fixture('h').toString().trim().split(' ').at(-1))
   await page.click('#login button')
+  await page.getByText(/Product unconfirmed/).waitFor()
+  assert.equal(await page.inputValue('#name'),'Tea')
+  for(const [field,value] of [['name','Coffee'],['category','Cold'],['amount','4.50']]){
+    const previous=await page.inputValue('#'+field)
+    await page.fill('#'+field,value)
+    await page.click('#newProduct button')
+    await page.getByText(/Restore the original details/).waitFor()
+    await page.fill('#'+field,previous)
+  }
+  const retry=page.waitForRequest('**/catalog/menu')
+  await page.click('#newProduct button')
+  assert.deepEqual((await retry).postDataJSON(),original)
+  await page.getByText(/Save unconfirmed/).waitFor()
+  await page.reload()
+  await page.fill('#token',fixture('h').toString().trim().split(' ').at(-1))
+  await page.click('#login button')
+  await page.getByText(/Product details conflict/).waitFor()
+  assert.deepEqual(await page.evaluate(()=>JSON.parse(sessionStorage.getItem('taukei.pendingProduct.central'))),original)
+  await page.fill('#token',fixture('h').toString().trim().split(' ').at(-1))
+  await page.click('#login button')
   await page.getByText('Product already saved · Tea').waitFor()
+  assert.equal(await page.evaluate(()=>sessionStorage.getItem('taukei.pendingProduct.central')),null)
   const tea=page.locator('#inventory article').filter({hasText:'Tea'})
   await tea.getByText('Unavailable',{exact:true}).waitFor()
   await tea.getByRole('button',{name:'Make available'}).click()

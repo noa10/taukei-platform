@@ -89,7 +89,7 @@ BEGIN
     END IF;
     RETURN staff_catalog(site,hostname,actor,ver)||jsonb_build_object('inventory',COALESCE((
       SELECT jsonb_agg(jsonb_build_object('id',i.id,'name',i.name,'category',p.category,
-        'available',i.active,'revision',p.menu_revision) ORDER BY p.category,i.name,i.id)
+        'priceSen',i.price_sen,'available',i.active,'revision',p.menu_revision) ORDER BY p.category,i.name,i.id)
       FROM outlet_products p JOIN menu_items i ON i.id=p.product_id
       WHERE p.outlet_id=ctx->>'outletId'),'[]'));
   END IF;

@@ -3,24 +3,15 @@ set -euo pipefail
 # libpq can prefer an inherited address or service over the local socket.
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS PGTARGETSESSIONATTRS
 export PGPORT=5432 PGUSER="$(id -un)"
-pid=
-guestpid=
+umask 077
 dir=$(mktemp -d /tmp/enroll.XXXXXXXX)
-cleanup(){
-  for child in "${guestpid:-}" "${pid:-}"; do
-    [[ -n $child ]] || continue
-    kill "$child" 2>/dev/null || true
-    wait "$child" 2>/dev/null || true
-  done
-  if [[ -f "$dir/db/postmaster.pid" ]]; then
-    pg_ctl -D "$dir/db" -m immediate stop >/dev/null || { echo "Check retained fixture $dir" >&2; exit 1; }
-  fi
-  rm -rf "$dir"
-}
-trap cleanup EXIT
+scratch=$dir
+alert_id=
+source tests/drill-cleanup.sh
+trap 'echo "Enrollment fixture failed at line $LINENO (status $?)" >&2' ERR
 initdb -D "$dir/db" -A trust --no-locale -E UTF8 >/dev/null
 export PGHOST=$dir PGDATABASE=postgres
-pg_ctl -D "$dir/db" -l "$dir/log" -o "-k $dir -h ''" start
+start_cluster db "$dir"
 [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SHOW data_directory") -ef "$dir/db" ]]
 enroll() {
   psql -Xq -v site="$1" -v host="$2" -v merchant="Chef's" -v outlet=Central \
@@ -115,8 +106,7 @@ export DATABASE_URL="postgresql://taukei_app@localhost/postgres?host=$dir"
 export TAUKEI_MTLS_PINS=$(openssl x509 -in "$dir/till.crt" -noout -fingerprint -sha256|cut -d= -f2) TAUKEI_MTLS_KEY=$dir/server.key TAUKEI_MTLS_CA=$dir/ca.crt TAUKEI_MTLS_CERT=$dir/server.crt
 sed 's/taukei-local-auth/central-auth/' scripts/token.mjs >"$dir/token.mjs"
 node --input-type=module -e "import {token} from '$dir/token.mjs';console.log('Authorization: Bearer '+token(process.env.AUTH_JWT_SECRET,'central','owner-central',$ver))" >"$dir/h"
-node apps/api/dist/main.js >"$dir/api.log" 2>&1 &
-pid=$!
+start_child api node apps/api/dist/main.js >"$dir/api.log" 2>&1
 for i in {1..50};do grep -q api_started "$dir/api.log" && break; sleep .1;done
 grep -q api_started "$dir/api.log"
 endpoint=""
@@ -191,11 +181,9 @@ if [[ ${STATION_BROWSER_TEST:-} == yes ]]; then
   node apps/web/tests/station.mjs "$dir"
   quotes=3
 fi
-kill "$pid"
-wait "$pid" 2>/dev/null || true
-unset pid
-node apps/api/dist/main.js >"$dir/restart.log" 2>&1 &
-pid=$!
+stop_child "$api"
+api=
+start_child api node apps/api/dist/main.js >"$dir/restart.log" 2>&1
 for i in {1..50};do grep -q api_started "$dir/restart.log" && break; sleep .1;done
 grep -q api_started "$dir/restart.log"
 psql -X -v ON_ERROR_STOP=1 -f tests/menu-price.sql
@@ -291,8 +279,7 @@ END $$;
 SQL
 printf 'X-Table-Session: %s\n' "$guestkey" >"$dir/guest"
 start_guest(){
-GUEST_DATABASE_URL="postgresql://taukei_guest@localhost/postgres?host=$dir" GUEST_HOST=guest.example.org GUEST_PORT=14352 node apps/api/dist/guest.js >"$dir/guest.log" 2>&1 &
-guestpid=$!
+start_child listener env GUEST_DATABASE_URL="postgresql://taukei_guest@localhost/postgres?host=$dir" GUEST_HOST=guest.example.org GUEST_PORT=14352 node apps/api/dist/guest.js >"$dir/guest.log" 2>&1
 for i in {1..50}; do grep -q guest_started "$dir/guest.log" && break; sleep .1; done
 grep -q guest_started "$dir/guest.log"
 }
@@ -319,9 +306,8 @@ guest 404 guest.example.org /menu
 # Simulate an old restored row, still unexpired and carrying the original digest.
 psql -X -v ON_ERROR_STOP=1 -c "UPDATE guest_tables SET issued_at=now()"
 guest 200 guest.example.org /menu
-kill "$guestpid"
-wait "$guestpid" 2>/dev/null || true
-unset guestpid
+stop_child "$listener"
+listener=
 export GUEST_LINK_GENERATION=$(openssl rand -hex 32)
 start_guest
 guest 404 guest.example.org /menu
@@ -341,14 +327,12 @@ if [[ ${CASH_BROWSER_TEST:-} == yes ]]; then
   endpoint=/receipt
   printf %s "$recover" >"$dir/body"
   expect_status 404 till pos.example.org
-  kill "$pid"
-  wait "$pid" 2>/dev/null || true
-  unset pid
+  stop_child "$api"
+  api=
   psql -X -v ON_ERROR_STOP=1 -f tests/practice-cash.sql
   psql -X -v ON_ERROR_STOP=1 -c 'UPDATE station_devices SET revoked=false; UPDATE menu_items SET price_sen=500'
   witness=$(openssl x509 -in "$dir/other.crt" -noout -fingerprint -sha256|cut -d= -f2)
-  TAUKEI_MTLS_PINS="$TAUKEI_MTLS_PINS,$witness" NODE_ENV=test TAUKEI_CASH_LAB=synthetic node apps/api/dist/main.js >"$dir/cash.log" 2>&1 &
-  pid=$!
+  start_child api env TAUKEI_MTLS_PINS="$TAUKEI_MTLS_PINS,$witness" NODE_ENV=test TAUKEI_CASH_LAB=synthetic node apps/api/dist/main.js >"$dir/cash.log" 2>&1
   for i in {1..50};do grep -q api_started "$dir/cash.log" && break; sleep .1;done
   grep -q api_started "$dir/cash.log"
   endpoint=/quote

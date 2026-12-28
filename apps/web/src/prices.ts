@@ -114,13 +114,14 @@ function field(product:Product,choice:Choice){
   input.placeholder="New price in RM"
   const save=document.createElement("button")
   save.className="pos-button pos-primary"
-  save.setAttribute("aria-description",name)
+  save.setAttribute("aria-label","Save price for "+name)
   save.textContent="Save price"
   save.disabled=true
   input.oninput=()=>{
     const value=parseStationCash(input.value)
     save.disabled=value===null||value===choice.priceSen
     save.textContent=save.disabled?"Save price":"Save "+formatSen(value!)
+    save.setAttribute("aria-label",save.textContent+" for "+name)
   }
   save.onclick=()=>{
     const priceSen=parseStationCash(input.value)
@@ -131,7 +132,7 @@ function field(product:Product,choice:Choice){
   card.append(title,price,input,save)
   return card
 }
-type Item={id:string,name:string,category:string,available:boolean,revision:number}
+type Item={id:string,priceSen:number,name:string,category:string,available:boolean,revision:number}
 function itemCard(item:Item){
   const card=document.createElement("article")
   const title=document.createElement("strong")
@@ -170,9 +171,16 @@ newProduct.onsubmit=e=>{
   }
   // A lost reply may follow a committed insert. Only retry with the same
   // identity until an authenticated inventory read resolves it.
-  const productId=sessionStorage.getItem(createKey)??crypto.randomUUID()
-  sessionStorage.setItem(createKey,productId)
-  void load({productId,name:value("name"),category:value("category"),priceSen,available:false},"menu")
+  const stored=sessionStorage.getItem(createKey)
+  const productId=stored?JSON.parse(stored).productId:crypto.randomUUID()
+  const intent={productId,name:value("name"),category:value("category"),priceSen,available:false}
+  const serialized=JSON.stringify(intent)
+  if(stored!==null&&stored!==serialized){
+    el("notice").textContent="Unconfirmed product. Restore the original details before retrying."
+    return
+  }
+  sessionStorage.setItem(createKey,serialized)
+  void load(intent,"menu")
 }
 async function load(update?:object,path=update?"price":"prices"){
   const current=++epoch
@@ -195,18 +203,29 @@ async function load(update?:object,path=update?"price":"prices"){
     el("products").replaceChildren(...cards)
     el("inventory").replaceChildren(...data.inventory.map(itemCard))
     const pending=sessionStorage.getItem(createKey)
-    const recovered=pending&&data.inventory.find((item:Item)=>item.id===pending)
+    const intent=pending&&JSON.parse(pending)
+    const recovered=intent&&data.inventory.find((item:Item)=>item.id===intent.productId)
+    if(recovered&&(recovered.name!==intent.name||recovered.category!==intent.category||
+      recovered.priceSen!==intent.priceSen||recovered.available!==false)){
+      throw Error("creation conflict")
+    }
     if(recovered)sessionStorage.removeItem(createKey)
     el("editor").inert=false
     newProduct.reset()
     el("add").removeAttribute("open")
+    if(intent&&!recovered){
+      for(const [id,value] of [["name",intent.name],["category",intent.category],["amount",formatSen(intent.priceSen)]])
+        (el(id) as HTMLInputElement).value=value
+      el("add").setAttribute("open","")
+    }
     el("editor").hidden=false
     el("notice").textContent=recovered&&!update?"Product already saved · "+recovered.name:
       pending&&!recovered?"Product unconfirmed. Retry the original item only.":update?"Menu saved.":data.inventory.length?"":"No published items."
   }catch(e){
     if(current!==epoch)return
     lock()
-    el("notice").textContent=e instanceof Error&&e.message==="409"?
+    el("notice").textContent=e instanceof Error&&e.message==="creation conflict"?
+      "Product details conflict. Hold for owner review.":e instanceof Error&&e.message==="409"?
       "Menu changed. Sign in to review the current menu.":update?
       "Save unconfirmed. Sign in and check the price before retrying.":"Owner access unavailable."
   }

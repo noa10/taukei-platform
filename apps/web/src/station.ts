@@ -92,14 +92,14 @@ function ticket(keep=false){
     const product=products.find(p=>p.id===line.productId)!
     const row=node("div","","row")
     const names=product.modifiers.filter(m=>line.modifiers.includes(m.id)).map(m=>m.name)
+    const description=[product.name,...names].join(" + ")
     const controls=node("div","","quantity")
     for(const delta of [-1,1]){
       const b=button(delta===1?"+":"−",()=>{line.quantity+=delta;ticket()}) as HTMLButtonElement
-      b.setAttribute("aria-label",(delta===1?"Increase ":"Decrease ")+product.name)
+      b.setAttribute("aria-label",(delta===1?"Increase ":"Decrease ")+description)
       b.disabled=delta===1?line.quantity>=99:line.quantity<=1
       controls.append(b)
     }
-    const description=[product.name,...names].join(" + ")
     const remove=button("Remove",()=>{cart.splice(index,1);ticket()})
     remove.setAttribute("aria-label","Remove "+description)
     row.append(node("span",line.quantity+" × "+description),controls,remove)
