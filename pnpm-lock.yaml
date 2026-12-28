@@ -11,6 +11,9 @@ importers:
       '@openapitools/openapi-generator-cli':
         specifier: 2.25.2
         version: 2.25.2(@types/node@25.0.3)(class-transformer@0.5.1)(class-validator@0.15.1)
+      stripe:
+        specifier: 23.4.0
+        version: 23.4.0(@types/node@25.0.3)
       typescript:
         specifier: 5.9.3
         version: 5.9.3
@@ -1543,6 +1546,15 @@ packages:
   strip-ansi@6.0.1:
     resolution: {integrity: sha512-Y38VPSHcqkFrCpFnQ9vuSXmquuv5oXOKpGeT6aGrr3o3Gc9AlVa6JBfUSOCnbxGGZF+/0ooI7KrPuUSztUdU5A==}
     engines: {node: '>=8'}
+
+  stripe@23.4.0:
+    resolution: {integrity: sha512-9TCSxe0M1pQheiq1CwF0at7AOLZn3FWQma5KOk3k239jNZRMbknTsMeNPQO2xCxXEzDAoYn9LNznScfroZq91A==}
+    engines: {node: '>=20'}
+    peerDependencies:
+      '@types/node': '>=20'
+    peerDependenciesMeta:
+      '@types/node':
+        optional: true
 
   strtok3@10.10.1:
     resolution: {integrity: sha512-uuXU2KlNtsS0DzVX2XrWkinJexA8aKUORvf4h1sbejC8YB572RgXo5iwo3hK/io/dEp77eR2101wHZF3Tm2z9A==}
@@ -3161,6 +3173,10 @@ snapshots:
   strip-ansi@6.0.1:
     dependencies:
       ansi-regex: 5.0.1
+
+  stripe@23.4.0(@types/node@25.0.3):
+    optionalDependencies:
+      '@types/node': 25.0.3
 
   strtok3@10.10.1:
     dependencies:
