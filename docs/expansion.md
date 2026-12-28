@@ -47,3 +47,9 @@ Agree on permissions, business-day boundaries and export access. Scope every rec
 - Payments — a browser redirect alone leaves the order unpaid. Vary account, environment, checkout, currency and amount by one sen where applicable. Reject mismatches even with a valid signature. Reserve pending refunds against the refundable balance. Race two RM50 requests against RM85 and allow at most one.
 - Offline — roll the clock back and revoke the device while disconnected. Remote revocation cannot be observed immediately offline. Require a bounded offline grant, hold unverifiable work and deny stale authority on reconnect. Agree the expiry and provisional receipt wording before use.
 - Outlets — test commit before and after revocation. Preserve earlier authorized writes and reject writes after revocation. Compare reports at a common snapshot with held amounts shown separately.
+
+## PostgreSQL pickup rehearsal
+
+Run `bash tests/pickup-lab.sh` from the repository root with PostgreSQL 18 tools on PATH as a non-root user. The script creates a private Unix socket and disposable cluster. Failures retain diagnostics under /tmp. Never load the fixture into an existing database.
+
+The fixture uses READ COMMITTED and a shared booking and cancellation cutoff for testing. Each request consumes one place. Guest IDs and the bulk flag are simulated inputs. A real service must derive those from verified identity and outlet policy. A retry returns the original reservation ID even after cancellation. It does not reinstate the place. The test holds rows until both clients are blocked and then releases them, including a deadline change while waiting.
