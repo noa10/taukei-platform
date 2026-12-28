@@ -25,10 +25,10 @@ function macPort(ip){
   }
 }
 
-export function lanStation(file,site,ip,{create=false,witness,transport='tcp'}={}){
+export function lanStation(file,site,ip,{create=false,witness,anchor,transport='tcp'}={}){
   if(!isIPv4(ip)||!ip.startsWith('192.168.')||/\.(0|255)$/.test(ip))throw Error('Invalid printer')
   if(transport!=='tcp'&&!(transport==='mac-nc'&&process.platform==='darwin'))throw Error('Invalid transport')
-  const db=journal(file,{create,witness})
+  const db=journal(file,{create,witness,anchor})
   const route=ip+':9100'
   return {
     send:(call,id,kind='receipt')=>db.send(call,site,id,route,

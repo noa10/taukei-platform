@@ -293,3 +293,62 @@ test('process death mid-write retains the attempt and fences the next ticket',as
   assert.deepEqual(readEvidence(dir+'/output'),render(job,'a').subarray(0,8))
   db.close()
 })
+
+test('retained anchor refuses simultaneous rollback of both printer files',async t=>{
+  const dir=mkdtempSync(tmpdir()+'/restore-')
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const file=dir+'/main',witness=dir+'/mirror',anchor=dir+'/anchor'
+  const open=()=>journal(file,{witness,anchor})
+  journal(file,{create:true,witness,anchor}).close()
+  assert.throws(()=>journal(file,{witness}),/supervised/)
+  for(const path of [file,witness,anchor])copyFileSync(path,path+'.old')
+  const db=open()
+  let writes=0
+  await db.send(async op=>op==='claim'?job:{...job,stopped_at:new Date().toISOString()},
+    'a',id,'printer',()=>({write(){writes++},close(){}}))
+  db.close()
+  const restored=open()
+  restored.confirmPaper('a',id,'operator')
+  restored.close()
+  const check=open()
+  assert.equal(check.read('a',id).state,'confirmed')
+  check.close()
+  assert.throws(()=>journal(file,{witness,anchor:anchor+'.old'}),/Stale/)
+  assert.throws(()=>journal(file,{witness,anchor:dir+'/missing'}),/ENOENT/)
+  assert.throws(()=>journal(file,{witness,anchor:file}),/separate/)
+  for(const path of [file,witness])copyFileSync(path+'.old',path)
+  assert.throws(open,/Stale/)
+  assert.equal(writes,1)
+})
+
+test('a cloned sender cannot claim the same generation after reservation',async t=>{
+  const dir=mkdtempSync(tmpdir()+'/clone-')
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const file=dir+'/main',witness=dir+'/mirror',anchor=dir+'/anchor'
+  const original=journal(file,{create:true,witness,anchor})
+  for(const path of [file,witness])copyFileSync(path,path+'.clone')
+  const clone=journal(file+'.clone',{witness:witness+'.clone',anchor})
+  await assert.rejects(original.send(async()=>{
+    await assert.rejects(clone.send(()=>assert.fail(),'a',id,'printer',()=>assert.fail()),/Stale/)
+    throw Error('claim response lost')
+  },'a',id,'printer',()=>assert.fail()),/claim response lost/)
+  clone.close()
+  original.close()
+  const held=journal(file,{witness,anchor})
+  assert.equal(held.read('a',id).state,'claiming')
+  held.dispute('a',id,'operator','uncertain')
+  held.close()
+  const reopened=journal(file,{witness,anchor})
+  assert.equal(reopened.review('a',id).observed,'uncertain')
+  reopened.close()
+})
+
+test('removing the open anchor prevents a claim',async t=>{
+  const dir=mkdtempSync(tmpdir()+'/removed-')
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const witness=dir+'/mirror',anchor=dir+'/anchor'
+  const db=journal(dir+'/main',{create:true,witness,anchor})
+  rmSync(anchor)
+  await assert.rejects(db.send(()=>assert.fail(),'a',id,'printer',()=>assert.fail()),{code:'ENOENT'})
+  db.close()
+})

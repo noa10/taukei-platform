@@ -145,3 +145,13 @@ paper with `dispute`. A dispute holds the route even after a late acknowledgemen
 Preserve both files for manager review. No automatic retry or unlock exists.
 The operator label is a local rehearsal record. Production still requires
 authenticated independent inspection and an external recovery record.
+
+For a new version 65 practice station supply both `witness` and `anchor` paths.
+Keep the anchor on durable local storage outside both printer and producer
+restore sets. Retain its rollback journal. Every mutation advances a random
+generation there before committing the two printer files. An interruption
+between commits intentionally blocks further use. Preserve all files and
+inspect paper and server records under supervision. Never reset a generation
+or copy a stale anchor to resume printing. Existing version 64 stations stay
+on their original files. This check cannot detect a rollback of all three
+files, malicious edits or loss of the entire host.

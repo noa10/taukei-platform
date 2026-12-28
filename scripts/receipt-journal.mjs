@@ -1,13 +1,24 @@
 import {statSync,writeFileSync,unlinkSync} from 'node:fs'
+import {randomUUID} from 'node:crypto'
 import {DatabaseSync} from 'node:sqlite'
 import {deliver,stationBytes,verifyStop} from './receipt-connector.mjs'
 
 // Local single-use dispatch record. Only a confirmed local close permits
 // recovery of a stop acknowledgement. No recovery path writes ticket bytes.
-export function journal(path,{create=false,witness}={}) {
+export function journal(path,{create=false,witness,anchor}={}) {
+  if(anchor!==undefined && (!anchor || !witness))throw Error('Anchor requires mirrored journals')
   if(create)writeFileSync(path,'',{flag:'wx',mode:0o600})
   else if(!statSync(path).size)throw Error('Empty journal')
-  let db,createdWitness=false
+  let db,createdWitness=false,head,createdHead=false,external
+  const token=()=>db.prepare('SELECT id FROM main.identity').get()?.id
+  function verifyHead(){
+    const file=statSync(anchor,{bigint:true})
+    if(file.dev!==external.dev || file.ino!==external.ino)throw Error('Anchor replaced')
+    const current=token()
+    if(!current || head.prepare('SELECT token FROM checkpoint WHERE singleton=1').get()?.token!==current)
+      throw Error('Stale printer history: supervised recovery required')
+    return current
+  }
   // Separate SQLite file, rollback journals only. Both copies participate in
   // one SQLite super-journal commit. Restore neither from a producer backup.
   function checkCopies(){
@@ -23,7 +34,18 @@ export function journal(path,{create=false,witness}={}) {
     db.exec('BEGIN IMMEDIATE')
     try{
       checkCopies()
+      const previous=head && verifyHead()
+      const before=head && db.prepare('SELECT total_changes() AS n').get().n
       const result=fn()
+      if(head && db.prepare('SELECT total_changes() AS n').get().n!==before){
+        const next=randomUUID()
+        write('UPDATE @identity SET id=? WHERE id=?',next,previous)
+        checkCopies()
+        // Commit the independent compare-and-swap first. Death before the
+        // mirrored commit must leave a mismatch, never a reusable generation.
+        if(head.prepare('UPDATE checkpoint SET token=? WHERE singleton=1 AND token=?')
+          .run(next,previous).changes!==1)throw Error('Stale printer history')
+      }
       checkCopies()
       db.exec('COMMIT')
       return result
@@ -46,7 +68,8 @@ export function journal(path,{create=false,witness}={}) {
       CREATE TABLE reviews(site TEXT,target TEXT,operator TEXT NOT NULL,observed TEXT NOT NULL,
         checked INTEGER NOT NULL,PRIMARY KEY(site,target)) STRICT;
       COMMIT`)
-    const expected=witness?protectedSchema:schema
+    const expected=anchor?protectedSchema.replace('user_version=64','user_version=65'):witness?protectedSchema:schema
+    const version=anchor?65:witness?64:54
     if(create)db.exec(expected)
     const reference=new DatabaseSync(':memory:')
     const shape=conn=>JSON.stringify(conn.prepare('SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name').all())
@@ -54,7 +77,7 @@ export function journal(path,{create=false,witness}={}) {
       reference.exec(expected)
       if(shape(db)!==shape(reference))throw Error('Journal needs supervised recovery')
     }finally{reference.close()}
-    if(db.prepare('PRAGMA user_version').get().user_version!==(witness?64:54) ||
+    if(db.prepare('PRAGMA user_version').get().user_version!==version ||
       db.prepare('PRAGMA quick_check').get().quick_check!=='ok')
       throw Error('Journal needs supervised recovery')
     if(witness){
@@ -73,16 +96,39 @@ export function journal(path,{create=false,witness}={}) {
            db.prepare(`PRAGMA ${name}.quick_check`).get().quick_check!=='ok')
           throw Error('Unsafe journal mode or integrity')
       }
-      if(db.prepare('PRAGMA guard.user_version').get().user_version!==64 ||
+      if(db.prepare('PRAGMA guard.user_version').get().user_version!==version ||
         JSON.stringify(db.prepare('SELECT type,name,tbl_name,sql FROM guard.sqlite_schema ORDER BY type,name').all())!==shape(db))
         throw Error('Witness needs supervised recovery')
       if(create)change(()=>db.exec('INSERT INTO main.identity VALUES(hex(randomblob(32))); INSERT INTO guard.identity SELECT * FROM main.identity'))
+      if(anchor){
+        if(create){
+          writeFileSync(anchor,'',{flag:'wx',mode:0o600})
+          createdHead=true
+        }else if(!statSync(anchor).size)throw Error('Empty anchor')
+        external=statSync(anchor,{bigint:true})
+        if([primary,secondary].some(f=>f.dev===external.dev && f.ino===external.ino))
+          throw Error('Anchor must be separate')
+        head=new DatabaseSync(anchor)
+        head.exec('PRAGMA synchronous=FULL; PRAGMA busy_timeout=3000')
+        const definition='CREATE TABLE checkpoint(singleton INTEGER PRIMARY KEY CHECK(singleton=1), token TEXT NOT NULL) STRICT'
+        if(create){
+          head.exec(definition)
+          head.prepare('INSERT INTO checkpoint VALUES(1,?)').run(token())
+        }
+        const objects=head.prepare('SELECT sql FROM sqlite_schema').all()
+        if(objects.length!==1 || objects[0].sql!==definition ||
+           head.prepare('PRAGMA quick_check').get().quick_check!=='ok' ||
+           head.prepare('PRAGMA journal_mode').get().journal_mode!=='delete')
+          throw Error('Invalid anchor')
+      }
       change(()=>{
         if(db.prepare('SELECT count(*) n FROM main.identity').get().n!==1)throw Error('Missing identity')
       })
     }
   } catch(error){
+    head?.close()
     db?.close()
+    if(createdHead)unlinkSync(anchor)
     if(createdWitness)unlinkSync(witness)
     if(create)unlinkSync(path)
     throw error
@@ -127,7 +173,8 @@ export function journal(path,{create=false,witness}={}) {
   function review(site,id){
     if(witness)return change(()=>db.prepare('SELECT * FROM reviews WHERE site=? AND target=?').get(site,id))
   }
-  return {read,dispute,review,stop,confirmPaper,close:()=>db.close(),async send(call,site,id,route,connect,kind="receipt"){
+  return {read:head?(site,id)=>change(()=>read(site,id)):read,dispute,review,stop,confirmPaper,
+    close(){head?.close();db.close()},async send(call,site,id,route,connect,kind="receipt"){
     if(!["receipt","kitchen"].includes(kind)||typeof route!=="string"||!route.trim())
       throw Error("Invalid station")
     const station=kind==="kitchen"?{kind,route}:undefined
