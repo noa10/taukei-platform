@@ -18,7 +18,7 @@ const expectedShape=(()=>{
   }finally{db.close()}
 })()
 function shape(db){
-  return JSON.stringify(db.prepare('SELECT type,name,tbl_name,sql FROM sqlite_schema').all())
+  return JSON.stringify(db.prepare('SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name').all())
 }
 export function provisionRetention(path){
   writeFileSync(path,'',{flag:'wx',mode:0o600})

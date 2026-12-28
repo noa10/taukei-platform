@@ -43,6 +43,7 @@ export function lanStation(file,site,ip,{create=false,witness,anchor,retained,tr
       return db.send(call,site,id,route,connect,kind)
     },
     async practice(scope,pair,kind,consume,stop){
+      if(transport!=='tcp')throw Error('Practice authorization requires connected TCP')
       if(!anchor||!witness||site!==scope.site)throw Error('Protected station required')
       return sendPractice(db,scope,pair,kind,route,connect,consume,stop,retained)
     },

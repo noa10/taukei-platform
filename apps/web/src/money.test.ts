@@ -1,8 +1,11 @@
 import {describe,expect,it} from "vitest"
-import {formatSen,parseCashToSen} from "./money"
+import {formatSen,parseCashToSen,parseStationCash} from "./money"
 
 describe("cash amount parsing",()=>{
   it("accepts ringgit with optional RM and thousands separators",()=>{
+    expect(parseStationCash("20,000,000")).toBe(2000000000)
+    expect(parseStationCash("21474836.47")).toBe(2147483647)
+    expect(parseStationCash("21474836.48")).toBeNull()
     expect(parseCashToSen("20")).toBe(2000)
     expect(parseCashToSen("20.00")).toBe(2000)
     expect(parseCashToSen("RM 19.50")).toBe(1950)

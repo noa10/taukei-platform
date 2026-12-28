@@ -128,7 +128,7 @@ export function checkProduction(env: NodeJS.ProcessEnv, worker = false): void {
   const site = env.INSTALLATION_ID ?? "";
   const allowedHosts = parseAllowedHosts(env);
   const host = allowedHosts.length === 1
-    ? allowedHosts[0].replace(/:[0-9]+$/, "")
+    ? allowedHosts[0]
     : "";
   if (!validStationAddress(site,host) ||
       !env.BRAND_NAME?.trim() || /synthetic/i.test(env.BRAND_NAME) ||

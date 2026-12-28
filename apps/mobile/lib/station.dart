@@ -45,6 +45,8 @@ class StationClient {
             .timeout(const Duration(seconds: 16));
         if (response == null) throw const HttpException('Station unavailable');
         text = response;
+      } on MissingPluginException {
+        throw const HttpException('Station unavailable');
       } on PlatformException {
         throw const HttpException('Station unavailable');
       } on TimeoutException {

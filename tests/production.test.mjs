@@ -11,7 +11,9 @@ test('production configuration preflight', () => {
   checkProduction(valid)
   checkProduction({...valid,TAUKEI_MTLS_PINS:undefined},true)
   checkProduction({NODE_ENV:'test'})
-  checkProduction({...valid,API_ALLOWED_HOSTS:' POS.EXAMPLE.ORG:443 '})
+  checkProduction({...valid,API_ALLOWED_HOSTS:' POS.EXAMPLE.ORG '})
+  for(const port of [443,8443])
+    assert.throws(()=>checkProduction({...valid,API_ALLOWED_HOSTS:'pos.example.org:'+port}),/enrolled/)
 })
 for(const [key,value] of Object.entries({
   INSTALLATION_ID:'a', BRAND_NAME:'Synthetic Restaurant', API_ALLOWED_HOSTS:'pos.example.org,evil.org',

@@ -1,6 +1,6 @@
 import "./staff-entry"
 import "./station.css"
-import {formatSen,parseCashToSen} from "./money"
+import {formatSen,parseStationCash} from "./money"
 
 import {verifiedLines,type Product,type Line} from "./station-quote"
 const el=(id:string)=>document.getElementById(id)!
@@ -34,7 +34,7 @@ function clearPrice(){
 function change(){
   if(!total||Date.now()>=deadline){ticket();return}
   const value=input("tender").value.trim()
-  const amount=parseCashToSen(value)
+  const amount=parseStationCash(value)
   practice.disabled=amount===null||amount<total||amount>2147483647
   el("change").textContent=!value?"":amount===null?"Enter a valid amount":
     amount<total?"Short by "+formatSen(total-amount):"Change · "+formatSen(amount-total)
@@ -99,8 +99,10 @@ function ticket(keep=false){
       b.disabled=delta===1?line.quantity>=99:line.quantity<=1
       controls.append(b)
     }
-    row.append(node("span",line.quantity+" × "+[product.name,...names].join(" + ")),controls,
-      button("Remove",()=>{cart.splice(index,1);ticket()}))
+    const description=[product.name,...names].join(" + ")
+    const remove=button("Remove",()=>{cart.splice(index,1);ticket()})
+    remove.setAttribute("aria-label","Remove "+description)
+    row.append(node("span",line.quantity+" × "+description),controls,remove)
     lines.append(row)
   })
 }
@@ -117,11 +119,12 @@ function menu(){
       const label=node("label",m.name+" +"+formatSen(m.priceSen))
       const box=document.createElement("input")
       box.type="checkbox"
+      box.setAttribute("aria-label",p.name+" + "+m.name+" "+formatSen(m.priceSen))
       box.value=m.id
       label.prepend(box)
       card.append(label)
     }
-    card.append(button("Add to ticket",()=>{
+    const add=button("Add to ticket",()=>{
       const modifiers=Array.from(card.querySelectorAll<HTMLInputElement>(":checked"),b=>b.value)
       const line=cart.find(l=>l.productId===p.id&&JSON.stringify(l.modifiers)===JSON.stringify(modifiers))
       if(modifiers.length>10||(line?line.quantity>=99:cart.length>=50)){
@@ -131,7 +134,9 @@ function menu(){
       if(line)line.quantity++
       else cart.push({productId:p.id,quantity:1,modifiers})
       ticket()
-    }))
+    })
+    add.setAttribute("aria-label","Add to ticket · "+p.name)
+    card.append(add)
     list.append(card)
   }
   if(!list.childElementCount)list.textContent="No matching items."
@@ -216,11 +221,13 @@ async function confirmSale(tenderedSen?:number){
     }
     el("result").textContent="Practice sale unconfirmed"
     el("lookup").hidden=false
-    el("next").hidden=!(tenderedSen!==undefined&&error instanceof Error&&["409","422"].includes(error.message))
+    // A conflict may be a committed payment with a different tender.
+    if(error instanceof Error&&["409","422"].includes(error.message))
+      el("summary").textContent="Hold for review. Check the original receipt before continuing."
   }
 }
 practice.onclick=()=>{
-  const amount=parseCashToSen(input("tender").value.trim())
+  const amount=parseStationCash(input("tender").value.trim())
   if(!lab||practice.disabled||amount===null||amount<total||Date.now()>=deadline)return
   sessionStorage.setItem(amountsKey,JSON.stringify([requestId,total,amount]))
   sessionStorage.setItem(pendingKey,requestId)
@@ -228,6 +235,7 @@ practice.onclick=()=>{
 }
 el("lookup").onclick=()=>confirmSale()
 el("next").onclick=()=>{
+  if(el("next").hidden)return
   sessionStorage.removeItem(pendingKey)
   sessionStorage.removeItem(amountsKey)
   cart=[]

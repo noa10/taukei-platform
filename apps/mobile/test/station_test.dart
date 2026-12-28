@@ -207,6 +207,11 @@ void main() {
       ReleaseProfile.parse('central', 'pos.example.org', 'mtls')!,
     );
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    messenger.setMockMethodCallHandler(channel, null);
+    await expectLater(
+      client.enroll('owner', 'challenge'),
+      throwsA(isA<HttpException>()),
+    );
     messenger.setMockMethodCallHandler(channel, (_) async {
       throw PlatformException(code: 'LOCKED', message: 'Station unavailable');
     });

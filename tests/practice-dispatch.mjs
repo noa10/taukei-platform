@@ -118,8 +118,11 @@ for(const job of jobs){
   await assert.rejects(send(),/UNIQUE/)
   await db.stop(async()=>({...claimed,stopped_at:new Date().toISOString()}),scope.site,job.id)
   assert.equal(db.read(scope.site,job.id).state,'paper-unverified')
-  const report=inspectionRecord(db,dispatch,route)
-  assert.throws(()=>inspectionRecord(db,{...dispatch,attempts:{receipt:attempts.kitchen,kitchen:attempts.receipt}},route),/Hold for manual investigation/)
+  const report=inspectionRecord(db,dispatch,route,scope)
+  assert.throws(()=>inspectionRecord(db,{...dispatch,attempts:{receipt:attempts.kitchen,kitchen:attempts.receipt}},route,scope),/Hold for manual investigation/)
+  for(const patch of [{shiftId:'night'},{orderNumber:'9999999'},{requestId:randomUUID()}]){
+    assert.throws(()=>inspectionRecord(db,{...dispatch,sale:{...sale,...patch}},route,scope),assertion)
+  }
   writeFileSync(dir+'/'+route+'.json',JSON.stringify(report))
   assert.equal(connections,1)
   await assert.rejects(fencedPort(sink,consume,record).write([]),/Fence 409/)

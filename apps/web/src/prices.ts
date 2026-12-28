@@ -1,6 +1,6 @@
 import "./staff-entry"
 import "./station.css"
-import {formatSen,parseCashToSen} from "./money"
+import {formatSen,parseStationCash} from "./money"
 import type {Product,Choice} from "./station-quote"
 
 const el=(id:string)=>document.getElementById(id)!
@@ -71,7 +71,7 @@ inspection.onsubmit=async e=>{
       headers:{Authorization:"Bearer "+reviewer.value.trim(),"Content-Type":"application/json"}
     })
     if(seq!==revision)return
-    if(response.status===401||response.status===403){lock();el("notice").textContent="Inspection denied.";return}
+    if(response.status===401||response.status===403||response.status===421){lock();el("notice").textContent="Inspection denied. Keep the attempt file for review. Do not reprint.";return}
     if(response.status===409){submit.disabled=true;reviewer.value="";result.textContent="Conflict. Hold for review. Do not reprint.";return}
     if(!response.ok)throw Error()
     const ack=await response.json()
@@ -114,15 +114,16 @@ function field(product:Product,choice:Choice){
   input.placeholder="New price in RM"
   const save=document.createElement("button")
   save.className="pos-button pos-primary"
+  save.setAttribute("aria-description",name)
   save.textContent="Save price"
   save.disabled=true
   input.oninput=()=>{
-    const value=parseCashToSen(input.value)
+    const value=parseStationCash(input.value)
     save.disabled=value===null||value===choice.priceSen
     save.textContent=save.disabled?"Save price":"Save "+formatSen(value!)
   }
   save.onclick=()=>{
-    const priceSen=parseCashToSen(input.value)
+    const priceSen=parseStationCash(input.value)
     if(priceSen===null||priceSen===choice.priceSen)return
     void load({productId:product.id,modifierId:choice===product?null:choice.id,
       expectedSen:choice.priceSen,priceSen})
@@ -153,19 +154,25 @@ function itemCard(item:Item){
   toggle.onclick=()=>publish(!item.available,item.category)
   const status=document.createElement("span")
   status.textContent=item.available?"Available":"Unavailable"
+  for(const button of [save,toggle])button.setAttribute("aria-label",button.textContent+" · "+item.name)
   card.append(title,status,category,save,toggle)
   return card
 }
+const createKey="taukei.pendingProduct."+site
 const newProduct=el("newProduct") as HTMLFormElement
 newProduct.onsubmit=e=>{
   e.preventDefault()
   const value=(id:string)=>(el(id) as HTMLInputElement).value.trim()
-  const priceSen=parseCashToSen(value("amount"))
+  const priceSen=parseStationCash(value("amount"))
   if(!priceSen||!value("name")||!value("category")){
     el("notice").textContent="Enter a name, category and positive price."
     return
   }
-  void load({productId:crypto.randomUUID(),name:value("name"),category:value("category"),priceSen,available:false},"menu")
+  // A lost reply may follow a committed insert. Only retry with the same
+  // identity until an authenticated inventory read resolves it.
+  const productId=sessionStorage.getItem(createKey)??crypto.randomUUID()
+  sessionStorage.setItem(createKey,productId)
+  void load({productId,name:value("name"),category:value("category"),priceSen,available:false},"menu")
 }
 async function load(update?:object,path=update?"price":"prices"){
   const current=++epoch
@@ -187,11 +194,15 @@ async function load(update?:object,path=update?"price":"prices"){
     const cards=data.products.flatMap((p:Product)=>[field(p,p),...p.modifiers.map(m=>field(p,m))])
     el("products").replaceChildren(...cards)
     el("inventory").replaceChildren(...data.inventory.map(itemCard))
+    const pending=sessionStorage.getItem(createKey)
+    const recovered=pending&&data.inventory.find((item:Item)=>item.id===pending)
+    if(recovered)sessionStorage.removeItem(createKey)
     el("editor").inert=false
     newProduct.reset()
     el("add").removeAttribute("open")
     el("editor").hidden=false
-    el("notice").textContent=update?"Menu saved.":data.inventory.length?"":"No published items."
+    el("notice").textContent=recovered&&!update?"Product already saved · "+recovered.name:
+      pending&&!recovered?"Product unconfirmed. Retry the original item only.":update?"Menu saved.":data.inventory.length?"":"No published items."
   }catch(e){
     if(current!==epoch)return
     lock()

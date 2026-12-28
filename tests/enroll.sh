@@ -1,16 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# libpq can prefer an inherited address or service over the local socket.
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS PGTARGETSESSIONATTRS
+export PGPORT=5432 PGUSER="$(id -un)"
+pid=
+guestpid=
 dir=$(mktemp -d /tmp/enroll.XXXXXXXX)
-cleanup(){ pg_ctl -D "$dir/db" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$dir"; }
+cleanup(){
+  for child in "${guestpid:-}" "${pid:-}"; do
+    [[ -n $child ]] || continue
+    kill "$child" 2>/dev/null || true
+    wait "$child" 2>/dev/null || true
+  done
+  if [[ -f "$dir/db/postmaster.pid" ]]; then
+    pg_ctl -D "$dir/db" -m immediate stop >/dev/null || { echo "Check retained fixture $dir" >&2; exit 1; }
+  fi
+  rm -rf "$dir"
+}
 trap cleanup EXIT
 initdb -D "$dir/db" -A trust --no-locale -E UTF8 >/dev/null
 export PGHOST=$dir PGDATABASE=postgres
 pg_ctl -D "$dir/db" -l "$dir/log" -o "-k $dir -h ''" start
+[[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SHOW data_directory") -ef "$dir/db" ]]
 enroll() {
   psql -Xq -v site="$1" -v host="$2" -v merchant="Chef's" -v outlet=Central \
     -v operator_name="Operator One" -f db/bootstrap/outlet.sql
 }
-for bad in 'a pos.example.org' 'central localhost' 'central pos.example.org/path' 'central 127.0.0.1'; do
+for bad in 'a pos.example.org' 'central synthetic.example.org' 'central localhost' 'central pos.example.org/path' 'central 127.0.0.1'; do
   if enroll $bad 2>"$dir/error"; then exit 1; fi
   grep -q 'violates check constraint' "$dir/error"
 done
@@ -101,15 +117,13 @@ sed 's/taukei-local-auth/central-auth/' scripts/token.mjs >"$dir/token.mjs"
 node --input-type=module -e "import {token} from '$dir/token.mjs';console.log('Authorization: Bearer '+token(process.env.AUTH_JWT_SECRET,'central','owner-central',$ver))" >"$dir/h"
 node apps/api/dist/main.js >"$dir/api.log" 2>&1 &
 pid=$!
-cleanup(){ kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; pg_ctl -D "$dir/db" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$dir"; }
-trap cleanup EXIT
 for i in {1..50};do grep -q api_started "$dir/api.log" && break; sleep .1;done
 grep -q api_started "$dir/api.log"
 endpoint=""
 body=()
 req(){
   local output=${3:-"$dir/resp"}
- curl -q -sS --noproxy '*' --max-time 4 --cacert "$dir/ca.crt" --cert "$dir/$1.crt" --key "$dir/$1.key" -H "Host: $2" -H "@$dir/h" ${body[@]+"${body[@]}"} "https://127.0.0.1:$PORT/api/v1/catalog$endpoint" -o "$dir/resp" -w '%{http_code}'
+ curl -q -sS --noproxy '*' --max-time 4 --cacert "$dir/ca.crt" --cert "$dir/$1.crt" --key "$dir/$1.key" -H "Host: $2" -H "@$dir/h" ${body[@]+"${body[@]}"} "https://127.0.0.1:$PORT/api/v1/catalog$endpoint" -o "$output" -w '%{http_code}'
 }
 expect_status(){
   actual=$(req "$2" "$3")
@@ -137,6 +151,7 @@ printf '{"challenge":"%s"}' "$challenge" >"$dir/body"
 req till pos.example.org "$dir/race-one.json" >"$dir/one" & first=$!
 req till pos.example.org "$dir/race-two.json" >"$dir/two" & second=$!
 wait "$first"; wait "$second"
+[[ -s "$dir/race-one.json" && -s "$dir/race-two.json" ]]
 pair=$(cat "$dir/one" "$dir/two")
 [[ $pair == 200403 || $pair == 403200 ]]
 echo "one-use enrollment race $pair"
@@ -178,6 +193,7 @@ if [[ ${STATION_BROWSER_TEST:-} == yes ]]; then
 fi
 kill "$pid"
 wait "$pid" 2>/dev/null || true
+unset pid
 node apps/api/dist/main.js >"$dir/restart.log" 2>&1 &
 pid=$!
 for i in {1..50};do grep -q api_started "$dir/restart.log" && break; sleep .1;done
@@ -277,8 +293,6 @@ printf 'X-Table-Session: %s\n' "$guestkey" >"$dir/guest"
 start_guest(){
 GUEST_DATABASE_URL="postgresql://taukei_guest@localhost/postgres?host=$dir" GUEST_HOST=guest.example.org GUEST_PORT=14352 node apps/api/dist/guest.js >"$dir/guest.log" 2>&1 &
 guestpid=$!
-cleanup(){ kill "$guestpid" "$pid" 2>/dev/null || true; wait "$guestpid" "$pid" 2>/dev/null || true; pg_ctl -D "$dir/db" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$dir"; }
-trap cleanup EXIT
 for i in {1..50}; do grep -q guest_started "$dir/guest.log" && break; sleep .1; done
 grep -q guest_started "$dir/guest.log"
 }
@@ -307,6 +321,7 @@ psql -X -v ON_ERROR_STOP=1 -c "UPDATE guest_tables SET issued_at=now()"
 guest 200 guest.example.org /menu
 kill "$guestpid"
 wait "$guestpid" 2>/dev/null || true
+unset guestpid
 export GUEST_LINK_GENERATION=$(openssl rand -hex 32)
 start_guest
 guest 404 guest.example.org /menu
@@ -328,6 +343,7 @@ if [[ ${CASH_BROWSER_TEST:-} == yes ]]; then
   expect_status 404 till pos.example.org
   kill "$pid"
   wait "$pid" 2>/dev/null || true
+  unset pid
   psql -X -v ON_ERROR_STOP=1 -f tests/practice-cash.sql
   psql -X -v ON_ERROR_STOP=1 -c 'UPDATE station_devices SET revoked=false; UPDATE menu_items SET price_sen=500'
   witness=$(openssl x509 -in "$dir/other.crt" -noout -fingerprint -sha256|cut -d= -f2)

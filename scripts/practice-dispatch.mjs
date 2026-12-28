@@ -77,7 +77,9 @@ export function pairedAttempts(pair){
   return attempts
 }
 
-export function inspectionRecord(db,pair,kind){
+export function inspectionRecord(db,pair,kind,scope){
+  assert.equal(pair.installationId,scope.site)
+  const jobs=practiceJobs(scope,pair.sale,pair.ticket)
   const attempts=pairedAttempts(pair)
   const {installationId:site,sale}=pair
   if(kind!=='receipt'&&kind!=='kitchen')throw Error('Invalid kind')
@@ -85,6 +87,8 @@ export function inspectionRecord(db,pair,kind){
   const row=db.read(site,target)
   if(!['paper-unverified','confirmed'].includes(row?.state)||row.attempt!==attempts[kind]||db.review(site,target))
     throw Error('Hold for manual investigation')
+  const expected=kind==='receipt'?render(jobs[0],site):kitchenProof(jobs[1].document)
+  if(!expected.equals(row.slip))throw Error('Inspection output mismatch')
   const orderNumber=sale.orderNumber
   if(typeof orderNumber!=='string'||!/^[1-9][0-9]{0,18}$/.test(orderNumber)||
      (kind==='kitchen'&&!Buffer.from(row.slip).includes(Buffer.from('\nORDER '+orderNumber+'\n'))))
@@ -99,10 +103,12 @@ export function fencedPort(port,consume,record){
   const expected={attempt:record.attempt,target:record.target,kind:record.kind}
   return {
     close:()=>port.close(),
-    async write(bytes){
+    async write(bytes,verify){
       assert.equal(used,false)
       used=true
       assert.deepEqual(await consume({...record}),expected)
+      // The journal may have changed while reservation or consume was pending.
+      verify?.()
       await port.write(bytes)
     }
   }

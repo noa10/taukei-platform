@@ -6,12 +6,13 @@ import assert from 'node:assert/strict'
 const fixture=name=>readFileSync(process.argv[2]+'/'+name)
 const browser=await chromium.launch({channel:'chrome',headless:true})
 try {
-  const page=await browser.newPage({viewport:{width:1100,height:760}})
+  const context=await browser.newContext({viewport:{width:1100,height:760}})
+  const page=await context.newPage()
   page.setDefaultTimeout(5000)
   const attempts=[]
   const sales=[]
   let lookups=0
-  await page.route('**/*',async route=>{
+  await context.route('**/*',async route=>{
     const r=route.request(), url=new URL(r.url())
     assert.equal(url.origin,'https://pos.example.org')
     if(/^\/(station\.html|tauke-receipt-logo\.svg|assets\/[\w.-]+)$/.test(url.pathname)){
@@ -29,6 +30,8 @@ try {
         res.on('end',()=>resolve({status:res.statusCode,body,contentType:'application/json'}))
       }).on('error',reject).end(r.postData())
     })
+    if(url.pathname.endsWith('/practice')&&r.postDataJSON().tenderedSen===3000)
+      return route.fulfill(result)
     assert.equal(result.status,200)
     if(url.pathname.endsWith('/quote')){
       attempts.push(r.postData())
@@ -80,8 +83,25 @@ try {
     if(process.env.STATION_PREVIEW)await page.screenshot({path:process.env.STATION_PREVIEW+width+'.png',fullPage:true})
   }
   if(process.env.PRACTICE_SALE==='yes'){
+    const clone=await context.newPage()
+    clone.setDefaultTimeout(5000)
+    await clone.goto(page.url())
+    await clone.evaluate(entries=>Object.assign(sessionStorage,entries),
+      await page.evaluate(()=>({...sessionStorage})))
+    await clone.fill('#shift','morning')
+    await clone.fill('#token',ownerToken)
+    await clone.click('#connect')
+    await clone.click('#recover')
+    await clone.fill('#tender','30')
     await page.click('#practice')
     await page.getByText('Practice sale unconfirmed').waitFor()
+    const conflict=clone.waitForResponse(r=>r.url().endsWith('/practice'))
+    await clone.click('#practice')
+    assert.equal((await conflict).status(),409)
+    await clone.getByText(/Hold for review/).waitFor()
+    assert(await clone.isHidden('#next'))
+    assert.equal(await clone.evaluate(()=>sessionStorage.getItem('taukei.quote.central.pending')),sales[0].requestId)
+    await clone.close()
     await page.reload()
     await page.fill('#shift','morning')
     await page.fill('#token',fixture('h').toString().trim().split(' ').at(-1))

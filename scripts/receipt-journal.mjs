@@ -58,11 +58,11 @@ export function journal(path,{create=false,witness,anchor}={}) {
       throw e
     }
   }
-  // Reads use a shared snapshot. They must verify both copies and the
-  // independent anchor without taking the writer's RESERVED lock.
+  // An anchored writer advances the separate checkpoint before committing
+  // the copies. Serialize anchored readers across that interval.
   function observe(fn){
     if(!witness)return fn()
-    db.exec('BEGIN DEFERRED')
+    db.exec(head?'BEGIN IMMEDIATE':'BEGIN DEFERRED')
     try{
       checkCopies()
       if(head)verifyHead()
@@ -226,12 +226,15 @@ export function journal(path,{create=false,witness,anchor}={}) {
       const port=await connect()
       let done=false
       return {async write(bytes){
-          const saved=change(()=>{
-            if(witness && db.prepare('SELECT 1 FROM reviews WHERE site=? AND target=?').get(site,id))throw Error('Disputed paper')
-            return read(site,id)
-          })
-          if(saved.state!=='writing'||!bytes.equals(saved.slip))throw Error('Review required')
-          await port.write(bytes)
+          const verify=()=>{
+            const saved=observe(()=>{
+              if(witness && db.prepare('SELECT 1 FROM reviews WHERE site=? AND target=?').get(site,id))throw Error('Disputed paper')
+              return read(site,id)
+            })
+            if(saved?.state!=='writing'||!bytes.equals(saved.slip))throw Error('Review required')
+          }
+          verify()
+          await port.write(bytes,verify)
           done=true
         },
         async close(){await port.close();if(done)change(()=>advance(site,id,'writing','closed'))}}

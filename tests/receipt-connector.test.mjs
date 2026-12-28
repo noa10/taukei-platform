@@ -413,3 +413,22 @@ test('abrupt loss after retention commit holds the same slip with fresh IDs',t=>
     assert.throws(()=>store.reserve({...fresh,kind:'kitchen'}),/Hold print for review/)
   }finally{store.close()}
 })
+
+test('a dispute committed during consume prevents the first byte',async t=>{
+  const dir=mkdtempSync(tmpdir()+'/consume-')
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const options={witness:dir+'/mirror',anchor:dir+'/anchor'}
+  const writer=journal(dir+'/main',{...options,create:true})
+  const reviewer=journal(dir+'/main',options)
+  t.after(()=>{writer.close();reviewer.close()})
+  const record={attempt:job.attempt,target:id,kind:'receipt'}
+  let writes=0
+  const connect=()=>fencedPort({write(){writes++},close(){}},async()=>{
+    reviewer.dispute('a',id,'operator','uncertain')
+    return record
+  },record)
+  await assert.rejects(writer.send(()=>job,'a',id,'printer',connect),/Disputed paper/)
+  assert.equal(writes,0)
+  assert.equal(writer.read('a',id).state,'writing')
+  assert.equal(writer.review('a',id).observed,'uncertain')
+})
