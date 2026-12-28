@@ -15,7 +15,7 @@ internal object StationTransport {
     // stations may proceed independently.
     private val chainLocks = ConcurrentHashMap<String, Any>()
 
-    fun post(root: File, site: String, host: String, op: String, bearer: String, body: ByteArray): String {
+    fun post(root: File, site: String, host: String, op: String, bearer: String, body: ByteArray, started: Long): String {
         require(op in setOf("enroll", "quote", "receipt", "dispatch"))
         require(bearer.matches(Regex("[A-Za-z0-9._-]{1,8192}")) && body.size <= 65536)
         val entry = StationIdentity.open(site)
@@ -43,6 +43,10 @@ internal object StationTransport {
         }
         val km = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(keys,null) }
         val ctx = SSLContext.getInstance("TLS").apply { init(km.keyManagers,tm.trustManagers,null) }
+        fun requireFresh() {
+            check(!Thread.currentThread().isInterrupted && System.nanoTime() - started < 15_000_000_000L)
+        }
+        requireFresh()
         return Socket().use { raw ->
             raw.connect(InetSocketAddress(host,443),5000)
             (ctx.socketFactory.createSocket(raw,host,443,true) as SSLSocket).use { socket ->
@@ -54,6 +58,9 @@ internal object StationTransport {
                 socket.startHandshake()
                 val headers = "POST /api/v1/catalog/$op HTTP/1.1\r\nHost: $host\r\nAuthorization: Bearer $bearer\r\n" +
                     "Content-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                // DNS and TLS can outlast the Flutter request. Check again
+                // immediately before sending the non-retriable operation.
+                requireFresh()
                 socket.outputStream.apply { write(headers.toByteArray()); write(body); flush() }
                 // Direct station API only. Reject redirects, chunking and incomplete replies.
                 val bytes = java.io.ByteArrayOutputStream()

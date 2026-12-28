@@ -8,17 +8,12 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.security.KeyStore
-import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
 class MainActivity : FlutterActivity() {
-    private val stationWorkers = ThreadPoolExecutor(
-        4, 4, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(16)
-    )
+    private val stationWorkers = stationExecutor()
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
@@ -37,10 +32,11 @@ class MainActivity : FlutterActivity() {
                 result.error("INVALID","Malformed station request",null)
                 return@setMethodCallHandler
             }
+            val started = System.nanoTime()
             try {
                 stationWorkers.execute {
                     try {
-                        val response = StationTransport.post(noBackupFilesDir, site, host, op, bearer, body)
+                        val response = StationTransport.post(noBackupFilesDir, site, host, op, bearer, body, started)
                         runOnUiThread { result.success(response) }
                     } catch (failure: Exception) {
                         // Record only the exception type. Never log bearers or request bodies.
