@@ -79,6 +79,10 @@ The normal station build keeps settlement disabled. For a separate local test bu
 
 After a dropped submission response, sign back in to the same tab and shift. The pending UUID triggers a receipt lookup. The tab retains the expected quote and tender in sen until Next. A missing or mismatched amount record requires manual review. The Flutter test uses the same disposable certificate and verifies the receipt against the database. A closed tab can lose the UUID. An unresolved lookup requires operator reconciliation before starting another ticket.
 
+If receipt lookup cannot confirm a sale, the practice screen offers **Close if unpaid** after a failed sale or lookup. Where paper exists, check the original receipt before using it. The server returns the committed receipt when a sale exists. Otherwise it records abandonment under the same request lock as settlement, so that request can never commit later. This permanently closes that synthetic ticket. An unpaid ticket cannot be retried with the same UUID. Starting another ticket requires explicit closure, and receipt recovery continues to use the original UUID.
+
+After a lost closure response, sign in again in the same tab. Ordinary receipt lookup recovers the confirmed closure and shows **Unpaid practice ticket closed**. The tab keeps the pending reference until Next so the operator can inspect the outcome. Closure works only in the disposable synthetic cash build. Production endpoints do not mount the practice or reconciliation routes.
+
 ### Owner price editor
 
 Serve prices.html only on the staff origin. The API requires TAUKEI_OWNER_PRICES=enabled and a provisioning administrator must enable station_devices.price_editor for the specific owner-enrolled certificate. Both are off by default. An owner token alone cannot edit prices. Test with PRICE_BROWSER_TEST=yes alongside the station checks.
