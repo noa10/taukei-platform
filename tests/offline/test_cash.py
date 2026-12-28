@@ -99,6 +99,28 @@ class CashTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "audit missing"):
             self.lab.reconcile()
 
+    def test_revocation_survives_restart_even_without_pending_orders(self):
+        self.prepare()
+        self.lab.server.execute("UPDATE authority SET active=0")
+        for operation in (self.lab.sync, self.lab.reconcile):
+            with self.assertRaisesRegex(ValueError, "revoked"):
+                operation()
+        self.lab.close()
+        self.lab = Rehearsal(self.root)
+        self.lab.server.execute("UPDATE authority SET active=1")
+        with self.assertRaisesRegex(ValueError, "device blocked"):
+            self.lab.capture("a", 1500, 1)
+        self.prepare()
+        self.lab.capture("a", 1500, 1)
+
+    def test_first_replay_checks_stored_amount(self):
+        self.prepare()
+        self.lab.capture("a", 1500, 1)
+        self.lab.device.execute("UPDATE queue SET sen=-1")
+        with self.assertRaisesRegex(ValueError, "invalid cash order"):
+            self.lab.sync()
+        self.assertEqual(self.lab.server.execute("SELECT count(*) FROM ledger").fetchone(), (0,))
+
     def test_revocation_and_altered_replay(self):
         self.prepare()
         self.lab.capture("a", 1500, 1)
@@ -107,6 +129,8 @@ class CashTests(unittest.TestCase):
             self.lab.sync()
         self.assertEqual(self.lab.server.execute("SELECT count(*) FROM ledger").fetchone(), (0,))
         self.lab.server.execute("UPDATE authority SET active=1")
+        with self.assertRaisesRegex(ValueError, "device blocked"):
+            self.lab.capture("b", 1500, 2)
         self.crash("lost_ack")
         self.lab.device.execute("UPDATE queue SET sen=1499")
         with self.assertRaisesRegex(ValueError, "payload conflict"):

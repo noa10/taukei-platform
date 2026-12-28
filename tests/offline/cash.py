@@ -48,9 +48,13 @@ class Rehearsal:
         self.device.close()
         self.server.close()
 
-    def capture(self, token, sen, tick, *, seat=None, kind="new_cash", before_commit=None):
+    @staticmethod
+    def validate(token, sen):
         check(type(token) is str and token.strip() and type(sen) is int and 0 < sen <= 10000,
               "invalid cash order")
+
+    def capture(self, token, sen, tick, *, seat=None, kind="new_cash", before_commit=None):
+        self.validate(token, sen)
         check(kind == "new_cash", "offline operation denied")
         # Keep observed time even if eligibility fails or the order rolls back.
         check(type(tick) is int, "device blocked")
@@ -74,11 +78,21 @@ class Rehearsal:
             if before_commit:
                 before_commit()
 
+    def check_authority(self):
+        if self.server.execute("SELECT active FROM authority").fetchone() != (1,):
+            # Persist the observed revocation independently of server rollback.
+            self.device.execute("UPDATE grant_data SET approved=0")
+            raise ValueError("revoked")
+
     def sync(self, after_commit=None):
+        self.check_authority()  # Also check when the queue is empty.
         for token, sen, seat, revision in self.device.execute(
                 "SELECT token,sen,seat,revision FROM queue WHERE state IN ('pending','held')").fetchall():
+            self.validate(token, sen)
+            check((seat is None and revision is None) or
+                  (isinstance(seat, str) and seat and type(revision) is int), "invalid table")
             with transaction(self.server):
-                check(self.server.execute("SELECT active FROM authority").fetchone()[0], "revoked")
+                self.check_authority()
                 prior = self.server.execute("SELECT * FROM ledger WHERE token=?", (token,)).fetchone()
                 if prior:
                     check(prior[:4] == (token, sen, seat, revision), "payload conflict")
@@ -100,7 +114,7 @@ class Rehearsal:
     def resolve_as_separate_cash(self, token, actor, reason):
         check(actor == "supervisor-A" and isinstance(reason, str) and reason.strip(), "review denied")
         with transaction(self.server):
-            check(self.server.execute("SELECT active FROM authority").fetchone()[0], "revoked")
+            self.check_authority()
             changed = self.server.execute(
                 "UPDATE ledger SET state='separate' WHERE token=? AND state='held'", (token,)).rowcount
             check(changed, "no held order")
@@ -108,6 +122,7 @@ class Rehearsal:
                                 (token, actor, reason))
 
     def reconcile(self):
+        self.check_authority()
         queued = self.device.execute("SELECT * FROM queue ORDER BY token").fetchall()
         remote = self.server.execute("SELECT * FROM ledger ORDER BY token").fetchall()
         check(queued == remote, "not synchronized")
