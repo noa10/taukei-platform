@@ -76,6 +76,10 @@ const controlSql=`SELECT jsonb_build_object(
   ${declared('outbox','outbox_events','WHERE order_id IS NULL OR order_id NOT IN (SELECT id FROM orders WHERE checkout_id=ANY($1::text[]))')},
   ${declared('kitchen','kitchen_tickets','WHERE order_id NOT IN (SELECT id FROM orders WHERE checkout_id=ANY($1::text[]))')},
   ${declared('pairs','station_print_pairs','WHERE NOT request_id=ANY($1::uuid[])')},
+  ${declared('practiceReceipts','practice_receipts','WHERE NOT request_id=ANY($1::uuid[])')},
+  ${declared('practiceAbandonments','practice_abandonments','WHERE NOT request_id=ANY($1::uuid[])')},
+  ${declared('practiceAttempts','practice_attempts','WHERE NOT request_id=ANY($1::uuid[])')},
+  ${declared('practiceWitnesses','practice_witnesses')},
   ${declared('inspections','practice_inspections','WHERE request_id <> ALL($1::uuid[])')}
 ) AS snapshot`
 const control=async()=> (await admin.query(controlSql,[contested])).rows[0].snapshot
@@ -112,16 +116,29 @@ const assertSequenceCalls=(before,after,calls,label)=>{
 }
 
 const pause=milliseconds=>new Promise(resolve=>setTimeout(resolve,milliseconds))
+let failWaiterTermination=fault==='while-blocked-termination'
+const backendAbsent=async pid=>{
+  if(!pid)return true
+  const alive=(await admin.query('SELECT count(*)::int AS count FROM pg_stat_activity WHERE pid=$1',[pid])).rows[0].count
+  return alive===0
+}
+const awaitBackendAbsent=async(pid,milliseconds=3000)=>{
+  const deadline=Date.now()+milliseconds
+  do {
+    if(await backendAbsent(pid))return true
+    await pause(25)
+  } while(Date.now()<deadline)
+  return backendAbsent(pid)
+}
 const interruptBackend=async client=>{
   if(!client.processID)return
-  await admin.query('SELECT pg_terminate_backend($1)',[client.processID])
-  const deadline=Date.now()+3000
-  while(Date.now()<deadline){
-    const alive=(await admin.query('SELECT count(*)::int AS count FROM pg_stat_activity WHERE pid=$1',[client.processID])).rows[0].count
-    if(alive===0)return
-    await pause(25)
+  if(failWaiterTermination){
+    failWaiterTermination=false
+    throw new Error('Injected waiter termination failure')
   }
-  throw new Error(`PostgreSQL session ${client.processID} remained after termination`)
+  await admin.query('SELECT pg_terminate_backend($1)',[client.processID])
+  if(!(await awaitBackendAbsent(client.processID)))
+    throw new Error(`PostgreSQL session ${client.processID} remained after termination`)
 }
 const rollbackWithin=async(client,milliseconds=3000)=>{
   let timer
@@ -144,14 +161,19 @@ const hold=async(name,requestId,op,overrides,loserOp)=>{
   const connectionErrors=[]
   winner.on('error',error=>connectionErrors.push(error))
   loser.on('error',error=>connectionErrors.push(error))
-  let transactionOpen=false,failure
+  let winnerOpen=false,loserOpen=false,loserCloseAttempted=false,failure
   try {
     await Promise.all([winner.connect(),loser.connect()])
     for(const client of [winner,loser])
       assert.equal((await client.query('SHOW transaction_isolation')).rows[0].transaction_isolation,'read committed')
     await winner.query('BEGIN')
-    transactionOpen=true
+    winnerOpen=true
     const first=await call(winner,requestId,op,overrides)
+    // The competing write runs in an explicit transaction. Even if its
+    // connection cannot be stopped promptly, the harness never sends COMMIT
+    // on the failing path, so an unblocked promise cannot publish work itself.
+    await loser.query('BEGIN')
+    loserOpen=true
     let finished=false
     const second=call(loser,requestId,loserOp,overrides).then(value=>({ok:true,value}),error=>({ok:false,error}))
       .finally(()=>{finished=true})
@@ -173,46 +195,95 @@ const hold=async(name,requestId,op,overrides,loserOp)=>{
     }
     assert.equal(blocked,true,'The second transaction must be observed waiting on the held transaction')
     assert.equal(finished,false,'The second transaction cannot finish while the first holds the lock')
-    if(fault==='while-blocked')throw new Error('Injected early assertion failure while a database transaction is open')
+    if(fault==='while-blocked'||fault==='while-blocked-termination')
+      throw new Error('Injected early assertion failure while a database transaction is open')
     await winner.query(overrides.rollback?'ROLLBACK':'COMMIT')
-    transactionOpen=false
-    return {first,second:await second,finished:()=>finished}
+    winnerOpen=false
+    const outcome=await second
+    if(outcome.ok){
+      await loser.query('COMMIT')
+    } else {
+      await loser.query('ROLLBACK')
+    }
+    loserOpen=false
+    return {first,second:outcome,finished:()=>finished}
   } catch(error) {
     failure=error
     throw error
   } finally {
     const cleanupErrors=[]
-    if(transactionOpen){
-      try {
-        // The waiting session must be gone before releasing the advisory lock.
-        // Otherwise a failed rollback test could let that session commit work.
-        await interruptBackend(loser)
-        await rollbackWithin(winner)
-        transactionOpen=false
-      } catch(error) {
-        cleanupErrors.push(error.message)
+    if(winnerOpen){
+      let waiterGone=!(loserOpen&&loser.processID)
+      if(loserOpen&&!waiterGone){
+        // Keep the holder's transaction open until the competing backend is
+        // absent. A failed administrative termination falls back to closing
+        // the waiter's own socket, whose effect is bounded and rollback-only.
         try {
-          await interruptBackend(winner)
-          transactionOpen=false
-        } catch(fallbackError) {
-          cleanupErrors.push(fallbackError.message)
+          await interruptBackend(loser)
+          waiterGone=true
+        } catch(error) {
+          cleanupErrors.push(error.message)
+        }
+        if(!waiterGone){
+          loserCloseAttempted=true
+          try {
+            await closeClientWithin(loser)
+          } catch(error) {
+            cleanupErrors.push(error.message)
+          }
+          // Closing the client socket may not stop a backend waiting in a
+          // query. Retry administrative termination while the holder remains
+          // open, and confirm the waiter is gone before releasing that lock.
+          try {
+            await admin.query('SELECT pg_terminate_backend($1)',[loser.processID])
+            waiterGone=await awaitBackendAbsent(loser.processID)
+            if(!waiterGone)cleanupErrors.push(`PostgreSQL waiter backend ${loser.processID} could not be confirmed absent`)
+          } catch(error) {
+            cleanupErrors.push(error.message)
+          }
         }
       }
+      if(waiterGone){
+        try {
+          await rollbackWithin(winner)
+          winnerOpen=false
+          loserOpen=false
+        } catch(error) {
+          cleanupErrors.push(error.message)
+        }
+      } else {
+        cleanupErrors.push('The holder transaction stayed open because the waiter backend was not confirmed absent')
+      }
     }
-    const closed=await Promise.allSettled([closeClientWithin(winner),closeClientWithin(loser)])
+    const closing=[]
+    let winnerCloseAttempted=false
+    if(!winnerOpen||!loserOpen||await backendAbsent(loser.processID)){
+      closing.push(closeClientWithin(winner))
+      winnerCloseAttempted=true
+    } else {
+      cleanupErrors.push(`PostgreSQL holder backend ${winner.processID} was left open to protect the unfinished waiter`)
+    }
+    if(!loserCloseAttempted)closing.push(closeClientWithin(loser))
+    const closed=await Promise.allSettled(closing)
     for(const result of closed)if(result.status==='rejected')cleanupErrors.push(result.reason.message)
+    for(const client of [winner,loser]){
+      if(client===winner&&!winnerCloseAttempted)continue
+      if(client.processID&&!(await awaitBackendAbsent(client.processID)))
+        cleanupErrors.push(`PostgreSQL backend ${client.processID} remained after client cleanup`)
+    }
     if(cleanupErrors.length)
       throw new Error(`Contention cleanup failed${failure?` after ${failure.message}`:''}: ${cleanupErrors.join('; ')}`)
   }
 }
 
 try {
-  assert.ok(fault===undefined||fault==='while-blocked',`Unknown fault mode: ${fault}`)
+  assert.ok(fault===undefined||fault==='while-blocked'||fault==='while-blocked-termination',
+    `Unknown fault mode: ${fault}`)
   assert.deepEqual(await counts([id(10)]),ZERO)
   const baseline=await control()
   const initialSequences=await sequences()
 
-  if(fault==='while-blocked'){
+  if(fault==='while-blocked'||fault==='while-blocked-termination'){
     // This mode runs after the normal cases against the same fixture. Use the
     // ticket reserved for denied operations, which never has committed work.
     const requestId=id(10)
@@ -223,11 +294,19 @@ try {
     } catch(error) {
       injected=error
     }
-    assert.equal(injected?.message,'Injected early assertion failure while a database transaction is open')
+    if(fault==='while-blocked'){
+      assert.equal(injected?.message,'Injected early assertion failure while a database transaction is open')
+    } else {
+      assert.match(injected?.message,/^Contention cleanup failed after Injected early assertion failure while a database transaction is open: /)
+      assert.match(injected.message,/Injected waiter termination failure/)
+    }
     assert.deepEqual(await counts([requestId]),ZERO,'Failed contention cleanup must leave neither a paid sale nor an abandonment')
     assertSequenceCalls(initialSequences,await sequences(),1,'An aborted sale attempt consumes a number from each sequence')
     assert.deepEqual(await control(),baseline)
-    console.log('Practice cleanup: terminated the waiter, rolled back the open sale and restored control records')
+    const active=(await admin.query(`SELECT count(*)::int AS count FROM pg_stat_activity
+      WHERE application_name LIKE 'injected-open-transaction-%'`)).rows[0].count
+    assert.equal(active,0,'Both contested PostgreSQL backends must be gone after cleanup')
+    console.log('Practice cleanup: stopped the explicit waiter transaction, rolled back the open sale and restored control records')
   } else {
   {
     const requestId=id(6)

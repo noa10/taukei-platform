@@ -100,3 +100,18 @@ test('an early assertion releases a gated request without forwarding it',async()
   assert.equal(forwarded,0)
   assert.equal(relay.activeCount(),0)
 })
+
+test('a release is retained when the gated request registers afterwards',async()=>{
+  const relay=createUpstreamRelay({ca:cert,cert,key:privateKey,port:1})
+  relay.release()
+  let timer
+  try {
+    await Promise.race([relay.waitForRelease(),new Promise((_,reject)=>{
+      timer=setTimeout(()=>reject(new Error('Registered waiter missed the earlier release')),100)
+    })])
+    assert.equal(relay.isStopped(),false)
+  } finally {
+    clearTimeout(timer)
+    relay.stop()
+  }
+})

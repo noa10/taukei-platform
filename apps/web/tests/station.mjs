@@ -1,16 +1,23 @@
 import {chromium} from 'playwright-core'
-import {readFileSync} from 'node:fs'
 import assert from 'node:assert/strict'
 import {createUpstreamRelay} from '../../../scripts/station-upstream.mjs'
+import {closeBrowserWithin} from '../../../scripts/close-bounded.mjs'
+import {combineHarnessFailures,readStationFixtures} from '../../../scripts/station-harness.mjs'
 
-const fixture=name=>readFileSync(process.argv[2]+'/'+name)
-const browser=await chromium.launch({channel:'chrome',headless:true})
-const upstream=createUpstreamRelay({ca:fixture('ca.crt'),cert:fixture('till.crt'),key:fixture('till.key'),port:14351})
+// Read every credential before starting a child process. A missing or busy
+// fixture therefore cannot strand a browser outside the protected cleanup.
+const fixtures=readStationFixtures(process.argv[2])
+const fixture=name=>fixtures[name]
 const fault=process.env.STATION_HARNESS_FAULT
 const reconciliationDropped=Promise.withResolvers()
 reconciliationDropped.promise.catch(()=>{})
-let failure,forwardedPractice=0
+let browser,server,upstream,failure,cleanupFailure,forwardedPractice=0
 try {
+  upstream=createUpstreamRelay({ca:fixture('ca.crt'),cert:fixture('till.crt'),key:fixture('till.key'),port:14351})
+  // Keep the launched process handle so cleanup can bound close and forcibly
+  // terminate the browser if close hangs or rejects.
+  server=await chromium.launchServer({channel:'chrome',headless:true})
+  browser=await chromium.connect(server.wsEndpoint())
   const context=await browser.newContext({viewport:{width:1100,height:760}})
   const page=await context.newPage()
   page.setDefaultTimeout(5000)
@@ -184,6 +191,8 @@ try {
     const beforeReload={receipts:receipts.length,reconciles:reconciles.length,sales:sales.length,
       practiceRequests:structuredClone(practiceRequests),quoteRequests:structuredClone(quoteRequests)}
     assert.equal(beforeReload.reconciles,1)
+    assert.equal(reconciles.at(-1).requestId,pendingId)
+    assert.equal(reconciles.at(-1).shiftId,'morning')
     assert.equal(beforeReload.practiceRequests.at(-1).requestId,pendingId)
     assert.equal(beforeReload.practiceRequests.at(-1).shiftId,'morning')
     await page.reload()
@@ -223,21 +232,21 @@ try {
 } catch(error) {
   failure=error
 } finally {
-  upstream.stop()
+  upstream?.stop()
   reconciliationDropped.resolve()
-  let closeTimer
-  try {
-    await Promise.race([browser.close(),new Promise((_,reject)=>{
-      closeTimer=setTimeout(()=>reject(new Error('Browser cleanup exceeded 5000 ms')),5000)
-    })])
-  } finally {
-    clearTimeout(closeTimer)
+  if(browser||server){
+    try {
+      await closeBrowserWithin(browser??server,5000,2000,server?.process())
+    } catch(error) {
+      cleanupFailure=error
+    }
   }
 }
-if(fault==='while-gated'){
+const harnessFailure=combineHarnessFailures(failure,cleanupFailure)
+if(fault==='while-gated'&&!cleanupFailure){
   assert.equal(failure?.message,'Injected early assertion failure while sale reply is gated')
   assert.equal(forwardedPractice,0,'A gated request released during cleanup must never reach the service')
   console.log('Station cleanup cancelled the gated sale without forwarding it')
-}else if(failure){
-  throw failure
+}else if(harnessFailure){
+  throw harnessFailure
 }

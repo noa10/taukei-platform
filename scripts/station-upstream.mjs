@@ -2,6 +2,7 @@ import {request} from 'node:https'
 
 export function createUpstreamRelay({ca,cert,key,host='127.0.0.1',port,deadlineMs=5000}) {
   let stopped=false
+  let released=false
   const active=new Set()
   const releases=new Set()
 
@@ -33,8 +34,9 @@ export function createUpstreamRelay({ca,cert,key,host='127.0.0.1',port,deadlineM
     req.end(body)
   })
 
-  const waitForRelease=()=>stopped?Promise.resolve():new Promise(resolve=>releases.add(resolve))
+  const waitForRelease=()=>stopped||released?Promise.resolve():new Promise(resolve=>releases.add(resolve))
   const release=()=>{
+    released=true
     for(const resume of releases)resume()
     releases.clear()
   }

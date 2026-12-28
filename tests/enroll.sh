@@ -359,7 +359,7 @@ DO $$ BEGIN
 END $$;
 SQL
   echo "Pair failure rolled back sale and publications"
-  PRACTICE_SALE=yes node apps/web/tests/station.mjs "$dir"
+  PRACTICE_SALE=yes timeout -k 5 30 node apps/web/tests/station.mjs "$dir"
   STATION_HARNESS_FAULT=while-gated PRACTICE_SALE=yes timeout -k 5 30 node apps/web/tests/station.mjs "$dir"
   rid=$(psql -XAtc 'SELECT request_id FROM practice_receipts')
   abandoned=$(psql -XAtc 'SELECT request_id FROM practice_abandonments')
@@ -599,12 +599,32 @@ JS
   [[ $(psql -XAtc "SELECT (SELECT count(*) FROM practice_abandonments WHERE request_id='00000000-0000-4000-8000-000000000010')||'|'||(SELECT count(*) FROM practice_receipts WHERE request_id='00000000-0000-4000-8000-000000000010')") == '0|0' ]]
   timeout -k 5 30 node tests/practice-concurrency.mjs "$dir" central pos.example.org clerk "$clerkver" "$TAUKEI_MTLS_PINS"
   PRACTICE_HARNESS_FAULT=while-blocked timeout -k 5 30 node tests/practice-concurrency.mjs "$dir" central pos.example.org clerk "$clerkver" "$TAUKEI_MTLS_PINS"
-  psql -XAt -v ON_ERROR_STOP=1 -f tests/practice-snapshot.sql >"$dir/before-late"
+  PRACTICE_HARNESS_FAULT=while-blocked-termination timeout -k 5 30 node tests/practice-concurrency.mjs "$dir" central pos.example.org clerk "$clerkver" "$TAUKEI_MTLS_PINS"
+  late_abandoned=00000000-0000-4000-8000-000000000007
+  [[ $(psql -XAtc "SELECT count(*) FROM practice_abandonments WHERE request_id='$late_abandoned'") == 1 ]]
+  paid_request=$(psql -XAtc "SELECT request_id FROM practice_receipts WHERE request_id IN ('00000000-0000-4000-8000-000000000006','00000000-0000-4000-8000-000000000008','00000000-0000-4000-8000-000000000009') ORDER BY request_id LIMIT 1")
+  [[ -n $paid_request ]]
+  psql -XAt -v ON_ERROR_STOP=1 -c "SELECT to_jsonb(a) FROM practice_abandonments a WHERE request_id='$late_abandoned'" >"$dir/abandoned-record"
+  psql -XAt -v ON_ERROR_STOP=1 -c "SELECT result FROM practice_receipts WHERE request_id='$paid_request'" >"$dir/paid-record"
+  psql -XAt -v ON_ERROR_STOP=1 -f tests/practice-state.sql >"$dir/before-late"
   endpoint=/practice
   printf '%s' '{"requestId":"00000000-0000-4000-8000-000000000007","shiftId":"concurrency","tenderedSen":10000}' >"$dir/body"
   expect_status 409 till pos.example.org
   jq -e '.code=="REQUEST_INCOMPLETE"' "$dir/resp"
-  psql -XAt -v ON_ERROR_STOP=1 -f tests/practice-snapshot.sql >"$dir/after-late"
-  cmp -s "$dir/before-late" "$dir/after-late"
-  echo "Practice concurrency and late-sale rejection verified without financial or sequence changes"
+  psql -XAt -v ON_ERROR_STOP=1 -f tests/practice-state.sql >"$dir/after-late"
+  cmp "$dir/before-late" "$dir/after-late"
+  # Readback of the settled siblings must return their persisted records and
+  # leave every practice, financial and sequence row byte-for-byte unchanged.
+  endpoint=/receipt
+  printf '{"requestId":"%s","shiftId":"concurrency"}' "$late_abandoned" >"$dir/body"
+  expect_status 200 till pos.example.org
+  jq -e --arg rid "$late_abandoned" '.installationId=="central" and .outletId=="outlet-central" and .requestId==$rid and .shiftId=="concurrency" and .practice==true and .status=="abandoned"' "$dir/resp" >/dev/null
+  printf '{"requestId":"%s","shiftId":"concurrency"}' "$paid_request" >"$dir/body"
+  expect_status 200 till pos.example.org
+  jq -e --slurpfile expected "$dir/paid-record" '.==$expected[0]' "$dir/resp" >/dev/null
+  psql -XAt -v ON_ERROR_STOP=1 -f tests/practice-state.sql >"$dir/after-readback"
+  cmp "$dir/before-late" "$dir/after-readback"
+  [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT to_jsonb(a) FROM practice_abandonments a WHERE request_id='$late_abandoned'") == "$(cat "$dir/abandoned-record")" ]]
+  [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT result FROM practice_receipts WHERE request_id='$paid_request'") == "$(cat "$dir/paid-record")" ]]
+  echo "Practice concurrency, cleanup failure, late denial and settled receipt readback verified without control changes"
 fi
