@@ -127,3 +127,21 @@ Stop on any failure. Never derive the expected value from the database being
 checked. This read-only check catches coordinated ownership drift at check
 time. It cannot detect a compromised database administrator or a recreated
 role with the same name.
+
+### Supervised practice printer recovery
+
+Use a single local journal per physical printer. For a new protected rehearsal pass
+a separate persistent SQLite file as `witness` to `lanStation`. Keep both files
+and their rollback journals outside the producer restore set. Use `create` only
+during first provisioning. Version 54 journals remain separate and cannot be
+upgraded by supplying an empty file. Missing, stale or inconsistent copies
+require a supervised hold. Never restore both copies or recreate the station
+to clear a hold. A coordinated rollback of both files is undetectable locally.
+
+After the sender is stopped, inspect each slip separately. Only recover the stop
+acknowledgement from a closed attempt. Confirm exactly one complete matching
+slip in paper-unverified state. Record missing, partial, duplicate or uncertain
+paper with `dispute`. A dispute holds the route even after a late acknowledgement.
+Preserve both files for manager review. No automatic retry or unlock exists.
+The operator label is a local rehearsal record. Production still requires
+authenticated independent inspection and an external recovery record.

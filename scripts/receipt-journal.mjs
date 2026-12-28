@@ -4,10 +4,31 @@ import {deliver,stationBytes,verifyStop} from './receipt-connector.mjs'
 
 // Local single-use dispatch record. Only a confirmed local close permits
 // recovery of a stop acknowledgement. No recovery path writes ticket bytes.
-export function journal(path,{create=false}={}) {
+export function journal(path,{create=false,witness}={}) {
   if(create)writeFileSync(path,'',{flag:'wx',mode:0o600})
   else if(!statSync(path).size)throw Error('Empty journal')
-  let db
+  let db,createdWitness=false
+  // Separate SQLite file, rollback journals only. Both copies participate in
+  // one SQLite super-journal commit. Restore neither from a producer backup.
+  function checkCopies(){
+    if(!witness)return
+    for(const table of ['attempts','inspections','reviews','identity']){
+      for(const [a,b] of [['main','guard'],['guard','main']]){
+        if(db.prepare(`SELECT * FROM ${a}.${table} EXCEPT SELECT * FROM ${b}.${table} LIMIT 1`).get())
+          throw Error('Journal mismatch: supervised recovery required')
+      }
+    }
+  }
+  function change(fn){
+    db.exec('BEGIN IMMEDIATE')
+    try{
+      checkCopies()
+      const result=fn()
+      checkCopies()
+      db.exec('COMMIT')
+      return result
+    }catch(e){db.exec('ROLLBACK');throw e}
+  }
   try {
     db=new DatabaseSync(path)
     db.exec('PRAGMA busy_timeout=3000; PRAGMA synchronous=FULL')
@@ -20,64 +41,121 @@ export function journal(path,{create=false}={}) {
     CREATE UNIQUE INDEX IF NOT EXISTS route_owner ON attempts(route)
       WHERE state IN ('claiming','writing','closed','paper-unverified');
     COMMIT`
-    if(create)db.exec(schema)
+    const protectedSchema=schema.replace('user_version=54','user_version=64').replace('COMMIT',`
+      CREATE TABLE identity(id TEXT NOT NULL PRIMARY KEY) STRICT;
+      CREATE TABLE reviews(site TEXT,target TEXT,operator TEXT NOT NULL,observed TEXT NOT NULL,
+        checked INTEGER NOT NULL,PRIMARY KEY(site,target)) STRICT;
+      COMMIT`)
+    const expected=witness?protectedSchema:schema
+    if(create)db.exec(expected)
     const reference=new DatabaseSync(':memory:')
     const shape=conn=>JSON.stringify(conn.prepare('SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name').all())
     try {
-      reference.exec(schema)
+      reference.exec(expected)
       if(shape(db)!==shape(reference))throw Error('Journal needs supervised recovery')
     }finally{reference.close()}
-    if(db.prepare('PRAGMA user_version').get().user_version!==54 ||
+    if(db.prepare('PRAGMA user_version').get().user_version!==(witness?64:54) ||
       db.prepare('PRAGMA quick_check').get().quick_check!=='ok')
       throw Error('Journal needs supervised recovery')
+    if(witness){
+      if(create){
+        writeFileSync(witness,'',{flag:'wx',mode:0o600})
+        createdWitness=true
+        const guard=new DatabaseSync(witness)
+        try{guard.exec(expected)}finally{guard.close()}
+      }else if(!statSync(witness).size)throw Error('Empty witness')
+      const primary=statSync(path,{bigint:true}),secondary=statSync(witness,{bigint:true})
+      if(primary.dev===secondary.dev && primary.ino===secondary.ino)throw Error('Witness must be separate')
+      db.prepare('ATTACH DATABASE ? AS guard').run(witness)
+      db.exec('PRAGMA guard.synchronous=FULL')
+      for(const name of ['main','guard']){
+        if(db.prepare(`PRAGMA ${name}.journal_mode`).get().journal_mode!=='delete' ||
+           db.prepare(`PRAGMA ${name}.quick_check`).get().quick_check!=='ok')
+          throw Error('Unsafe journal mode or integrity')
+      }
+      if(db.prepare('PRAGMA guard.user_version').get().user_version!==64 ||
+        JSON.stringify(db.prepare('SELECT type,name,tbl_name,sql FROM guard.sqlite_schema ORDER BY type,name').all())!==shape(db))
+        throw Error('Witness needs supervised recovery')
+      if(create)change(()=>db.exec('INSERT INTO main.identity VALUES(hex(randomblob(32))); INSERT INTO guard.identity SELECT * FROM main.identity'))
+      change(()=>{
+        if(db.prepare('SELECT count(*) n FROM main.identity').get().n!==1)throw Error('Missing identity')
+      })
+    }
   } catch(error){
     db?.close()
+    if(createdWitness)unlinkSync(witness)
     if(create)unlinkSync(path)
     throw error
   }
   const read=(site,id)=>db.prepare('SELECT * FROM attempts WHERE site=? AND target=?').get(site,id)
+  function write(sql,...args){
+    for(const schema of witness?['main','guard']:['main']){
+      if(db.prepare(sql.replace('@',schema+'.')).run(...args).changes!==1)throw Error('Review required')
+    }
+  }
   function advance(site,id,from,to){
-    if(db.prepare('UPDATE attempts SET state=? WHERE site=? AND target=? AND state=?')
-      .run(to,site,id,from).changes!==1)throw Error('Review required')
+    write('UPDATE @attempts SET state=? WHERE site=? AND target=? AND state=?',to,site,id,from)
   }
   async function stop(call,site,id){
-    const row=read(site,id)
+    const row=change(()=>read(site,id))
     if(row?.state!=='closed')throw Error('Review required')
     const proof=await call('stop',{target:id,requestId:row.attempt})
     verifyStop(proof,site,id,row.attempt,row.claimant)
-    advance(site,id,'closed','paper-unverified')
+    change(()=>advance(site,id,'closed','paper-unverified'))
     return proof
   }
   function confirmPaper(site,id,operator){
     if(typeof operator!=='string'||!/^[a-z0-9-]{1,48}$/.test(operator))throw Error('Operator required')
-    db.exec('BEGIN IMMEDIATE')
-    try {
+    change(()=>{
+      if(witness && db.prepare('SELECT 1 FROM reviews WHERE site=? AND target=?').get(site,id))
+        throw Error('Disputed paper')
       advance(site,id,'paper-unverified','confirmed')
-      db.prepare('INSERT INTO inspections VALUES(?,?,?,?)').run(site,id,operator,Date.now())
-      db.exec('COMMIT')
-    }catch(error){db.exec('ROLLBACK');throw error}
+      write('INSERT INTO @inspections VALUES(?,?,?,?)',site,id,operator,Date.now())
+    })
   }
-  return {read,stop,confirmPaper,close:()=>db.close(),async send(call,site,id,route,connect,kind="receipt"){
+  // An adverse observation is terminal for automatic dispatch. Preserve
+  // the original state and route lock even if a late stop arrives.
+  function dispute(site,id,operator,observed){
+    if(!witness || typeof operator!=='string'||!/^[a-z0-9-]{1,48}$/.test(operator) ||
+       !['missing','partial','duplicate','uncertain'].includes(observed))throw Error('Invalid review')
+    change(()=>{
+      if(!['closed','paper-unverified','writing','claiming'].includes(read(site,id)?.state))
+        throw Error('Review required')
+      write('INSERT INTO @reviews VALUES(?,?,?,?,?)',site,id,operator,observed,Date.now())
+    })
+  }
+  function review(site,id){
+    if(witness)return change(()=>db.prepare('SELECT * FROM reviews WHERE site=? AND target=?').get(site,id))
+  }
+  return {read,dispute,review,stop,confirmPaper,close:()=>db.close(),async send(call,site,id,route,connect,kind="receipt"){
     if(!["receipt","kitchen"].includes(kind)||typeof route!=="string"||!route.trim())
       throw Error("Invalid station")
     const station=kind==="kitchen"?{kind,route}:undefined
-    db.prepare("INSERT INTO attempts(site,target,route,state) VALUES(?,?,?,'claiming')").run(site,id,route)
+    change(()=>write("INSERT INTO @attempts(site,target,route,state) VALUES(?,?,?,'claiming')",site,id,route))
     return deliver(async(op,data)=>{
       if(op==='stop')return stop(call,site,id)
       const job=await call(op,data)
-      db.prepare("UPDATE attempts SET state='writing',attempt=?,claimant=?,slip=? WHERE site=? AND target=?")
-        .run(job.attempt,job.claimed_by,stationBytes(job,site,station),site,id)
+      if(witness && (job.id!==id || (job.route!==undefined && job.route!==route) ||
+          (job.kind??'receipt')!==kind))throw Error('Dispatch mismatch')
+      change(()=>{
+        if(witness && db.prepare('SELECT 1 FROM reviews WHERE site=? AND target=?').get(site,id))throw Error('Disputed paper')
+        write("UPDATE @attempts SET state='writing',attempt=?,claimant=?,slip=? WHERE site=? AND target=? AND state='claiming'",
+          job.attempt,job.claimed_by,stationBytes(job,site,station),site,id)
+      })
       return job
     },site,id,async()=>{
       const port=await connect()
       let done=false
       return {async write(bytes){
-          const saved=read(site,id)
+          const saved=change(()=>{
+            if(witness && db.prepare('SELECT 1 FROM reviews WHERE site=? AND target=?').get(site,id))throw Error('Disputed paper')
+            return read(site,id)
+          })
           if(saved.state!=='writing'||!bytes.equals(saved.slip))throw Error('Review required')
           await port.write(bytes)
           done=true
         },
-        async close(){await port.close();if(done)advance(site,id,'writing','closed')}}
+        async close(){await port.close();if(done)change(()=>advance(site,id,'writing','closed'))}}
     },station)
   }}
 }

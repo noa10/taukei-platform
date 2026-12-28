@@ -25,10 +25,10 @@ function macPort(ip){
   }
 }
 
-export function lanStation(file,site,ip,{create=false,transport='tcp'}={}){
+export function lanStation(file,site,ip,{create=false,witness,transport='tcp'}={}){
   if(!isIPv4(ip)||!ip.startsWith('192.168.')||/\.(0|255)$/.test(ip))throw Error('Invalid printer')
   if(transport!=='tcp'&&!(transport==='mac-nc'&&process.platform==='darwin'))throw Error('Invalid transport')
-  const db=journal(file,{create})
+  const db=journal(file,{create,witness})
   const route=ip+':9100'
   return {
     send:(call,id,kind='receipt')=>db.send(call,site,id,route,
@@ -41,6 +41,14 @@ export function lanStation(file,site,ip,{create=false,transport='tcp'}={}){
     async recover(call,id){
       if(this.status(id)==='closed')await db.stop(call,site,id)
       return this.status(id)
+    },
+    dispute(id,operator,observed){
+      this.status(id)
+      db.dispute(site,id,operator,observed)
+    },
+    review(id){
+      this.status(id)
+      return db.review(site,id)
     },
     confirm(id,operator){
       if(this.status(id)!=='paper-unverified')throw Error('Review required')

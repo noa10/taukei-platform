@@ -226,3 +226,70 @@ test('LAN restart recovers a stop only on the original printer and never redials
   assert.deepEqual(events,['stop'])
   port.close()
 })
+
+import {copyFileSync} from 'node:fs'
+for(const side of ['primary','witness']){
+  test('restoring only '+side+' blocks dispatch before claim',async t=>{
+    const dir=mkdtempSync(tmpdir()+'/paired-')
+    t.after(()=>rmSync(dir,{recursive:true,force:true}))
+    const file=dir+'/primary',witness=dir+'/witness'
+    const db=journal(file,{create:true,witness})
+    copyFileSync(dir+'/'+side,dir+'/old')
+    await db.send(async op=>op==='claim'?job:{...job,stopped_at:new Date().toISOString()},
+      'a',id,'printer',()=>({write(){},close(){}}))
+    db.confirmPaper('a',id,'operator')
+    db.close()
+    assert.throws(()=>journal(file),/supervised/)
+    copyFileSync(dir+'/old',dir+'/'+side)
+    assert.throws(()=>journal(file,{witness}),/mismatch/)
+  })
+}
+test('disputed slip retains printer lock after late stop and restart',async t=>{
+  const dir=mkdtempSync(tmpdir()+'/dispute-')
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const file=dir+'/main',witness=dir+'/copy',ip='192.168.0.99'
+  const db=journal(file,{create:true,witness})
+  await assert.rejects(db.send(async op=>{
+    if(op==='claim')return job
+    throw Error('lost')
+  },'a',id,ip+':9100',()=>({write(){},close(){}})),/lost/)
+  db.close()
+  let port=lanStation(file,'a',ip,{witness})
+  assert.throws(()=>port.dispute(id,'operator','ok'))
+  port.dispute(id,'operator','partial')
+  port.close()
+  port=lanStation(file,'a',ip,{witness})
+  assert.equal(port.review(id).observed,'partial')
+  assert.equal(await port.recover(async()=>({...job,stopped_at:new Date().toISOString()}),id),'paper-unverified')
+  assert.throws(()=>port.confirm(id,'operator'),/Disputed/)
+  await assert.rejects(port.send(()=>assert.fail(),randomUUID()),/UNIQUE/)
+  port.close()
+})
+
+import {spawnSync} from 'node:child_process'
+import {readFileSync as readEvidence} from 'node:fs'
+test('process death mid-write retains the attempt and fences the next ticket',async t=>{
+  const dir=mkdtempSync(tmpdir()+'/killed-')
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const file=dir+'/primary',witness=dir+'/witness'
+  const result=spawnSync(process.execPath,['--input-type=module','-e',`
+    import {journal} from '${new URL('../scripts/receipt-journal.mjs',import.meta.url)}'
+    import {appendFileSync} from 'node:fs'
+    const db=journal('primary',{create:true,witness:'witness'})
+    await db.send(()=>${JSON.stringify([job])}[0],'a','${id}','printer',()=>({
+      write(bytes){
+        appendFileSync('output',bytes.subarray(0,8))
+        process.kill(process.pid,'SIGKILL')
+      },close(){}
+    }))
+  `],{cwd:dir,timeout:5000})
+  assert.equal(result.signal,'SIGKILL',result.stderr.toString())
+  const db=journal(file,{witness})
+  assert.equal(db.read('a',id).state,'writing')
+  assert.equal(db.read('a',id).attempt,job.attempt)
+  await assert.rejects(db.stop(()=>assert.fail(),'a',id),/Review/)
+  for(const target of [id,randomUUID()])
+    await assert.rejects(db.send(()=>assert.fail(),'a',target,'printer',()=>assert.fail()),/UNIQUE/)
+  assert.deepEqual(readEvidence(dir+'/output'),render(job,'a').subarray(0,8))
+  db.close()
+})
