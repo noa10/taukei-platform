@@ -112,3 +112,13 @@ test('concurrent RM50 requests cannot reserve more than RM85',async t=>{
   assert.deepEqual(results.sort(),['excess','pending'])
   assert.equal(db.report('A').pending,5000)
 })
+
+test('missing metadata is rejected without consuming the event ID',t=>{
+  const {db}=setup(t)
+  for(const metadata of [undefined,null,{}, {order:'web'}, {order:42,outlet:'A'}])
+    assert.throws(()=>db.callback(...signed({...payment,metadata})),/missing order metadata/)
+  assert.equal(db.callback(...signed()),'posted')
+  db.refund('web','r1',2500)
+  assert.throws(()=>db.callback(...signed({...refund,metadata:payment.metadata},'evt_r')),/missing refund metadata/)
+  assert.equal(db.callback(...signed(refund,'evt_r')),'posted')
+})

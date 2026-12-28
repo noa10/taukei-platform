@@ -9,7 +9,7 @@ function requireMatch(ok, reason) {
 
 export function ledger(path, secret) {
   const db = new DatabaseSync(path)
-  db.exec("PRAGMA busy_timeout=5000")
+  db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000')
   const stripe = new Stripe('sk_test_fixture_only')
   db.exec(`
     CREATE TABLE IF NOT EXISTS orders (
@@ -57,7 +57,10 @@ export function ledger(path, secret) {
   }
   function callback(raw, header) {
     const event = stripe.webhooks.constructEvent(raw,header,secret)
-    const obj = event.data.object
+    const obj = event?.data?.object
+    const validRef = value => typeof value === 'string' && value.trim().length > 0
+    requireMatch(validRef(obj?.metadata?.order) && validRef(obj.metadata.outlet),'missing order metadata')
+    if (event.type==='refund.updated') requireMatch(validRef(obj.metadata.request),'missing refund metadata')
     requireMatch(event.account==='acct_fixture' && event.livemode===false &&
       obj.livemode===false && obj.currency==='myr' && obj.status==='succeeded' &&
       typeof event.id==='string' && event.id.length>0,'event scope')
