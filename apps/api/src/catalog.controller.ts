@@ -13,9 +13,10 @@ function exact(value: unknown, keys: string[]): value is Record<string, unknown>
     Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value,key));
 }
 const id = (v: unknown) => typeof v === "string" && /^[a-zA-Z0-9_-]{1,100}$/.test(v);
+const requestId = (v:unknown) => typeof v === "string" && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
 export function validCart(data: unknown): boolean {
   return exact(data,["requestId","shiftId","items"]) && id(data.shiftId) &&
-    typeof data.requestId === "string" && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(data.requestId) &&
+    requestId(data.requestId) &&
     Array.isArray(data.items) && data.items.length > 0 && data.items.length <= 50 &&
     data.items.every(i => exact(i,["productId","quantity","modifiers"]) && id(i.productId) &&
       typeof i.quantity === "number" && Number.isInteger(i.quantity) && i.quantity >= 1 && i.quantity <= 99 &&
@@ -50,6 +51,15 @@ export class CatalogController {
   quote(@Req() req: AuthenticatedRequest,@Body() body: unknown) {
     if (!validCart(body)) throw new ApiProblem("INVALID_CART","Invalid cart",400);
     return this.command(req,"quote",body);
+  }
+
+  @Post("recover")
+  @HttpCode(200)
+  @Header("Cache-Control","no-store")
+  recover(@Req() req: AuthenticatedRequest,@Body() body: unknown) {
+    if (!exact(body,["requestId","shiftId"]) || !requestId(body.requestId) || !id(body.shiftId))
+      throw new ApiProblem("INVALID_REQUEST","Invalid recovery request",400);
+    return this.command(req,"recover",body);
   }
 
   private async command(req: AuthenticatedRequest, op: string, data: unknown) {

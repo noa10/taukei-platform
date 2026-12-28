@@ -14,13 +14,24 @@
 <label>Staff access token<input id="token" type="password" class="pos-field" required autocomplete="off"></label>
 <button class="pos-button pos-primary" disabled id="connect">Connect to outlet</button>
 </form>
+<section hidden id="resume">
+<h2>Interrupted price check</h2>
+<p>Recover the last quote from this tab or start a new ticket.</p>
+<button id="recover" class="pos-button pos-primary">Recover ticket</button>
+<button id="discard" class="pos-button">Start new ticket</button>
+</section>
 <div id="workspace" hidden>
 <section><small>OUTLET MENU</small><h1>Build a ticket</h1>
 <input id="search" class="pos-field" type="search" placeholder="Search menu" aria-label="Search menu">
 <div id="products"></div></section>
 <aside><small id="shiftLabel"></small><h2>Current ticket</h2><div id="lines"></div>
 <p id="total"></p><button class="pos-button pos-primary" id="quote">Check price</button>
-<p>Price check only. No order or payment is recorded.</p></aside>
+<div hidden id="calculator">
+<label>Practice tender (RM)<input id="tender" class="pos-field" inputmode="decimal" autocomplete="off" placeholder="0.00"></label>
+<div id="notes"></div>
+<output id="change" aria-live="polite"></output>
+</div>
+<p>Practice only. Do not collect cash. No sale is recorded.</p></aside>
 </div>
 <p id="notice" role="status"></p>
 </main>

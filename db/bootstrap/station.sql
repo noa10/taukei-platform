@@ -36,17 +36,28 @@ BEGIN
     AND fingerprint=pin AND enrolled_at IS NOT NULL AND NOT revoked FOR SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
   IF op='catalog' THEN RETURN staff_catalog(site,hostname,actor,ver); END IF;
-  IF op<>'quote' OR ctx->>'role'<>'cashier' THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
-  IF jsonb_typeof(args->'items') IS DISTINCT FROM 'array' OR
-     jsonb_array_length(args->'items') NOT BETWEEN 1 AND 50 THEN
-    RAISE EXCEPTION 'INVALID_CART';
-  END IF;
+  IF op NOT IN ('quote','recover') OR ctx->>'role'<>'cashier' THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
   rid:=(args->>'requestId')::uuid;
   PERFORM pg_advisory_xact_lock(hashtextextended(site||rid::text,0));
   PERFORM FROM shifts WHERE id=args->>'shiftId' AND staff_id=actor
     AND outlet_id=ctx->>'outletId' AND closed_at IS NULL AND opened_at<=clock_timestamp() FOR SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
   SELECT * INTO prior FROM station_quotes WHERE site_id=site AND request_id=rid;
+  IF FOUND AND ((prior.snapshot->>'expiresAt')::timestamptz > clock_timestamp()) IS NOT TRUE THEN
+    RAISE EXCEPTION 'STAFF_FORBIDDEN';
+  END IF;
+  IF op='recover' THEN
+    IF NOT FOUND OR prior.actor_id IS DISTINCT FROM actor OR prior.fingerprint IS DISTINCT FROM pin
+       OR prior.shift_key IS DISTINCT FROM (args->>'shiftId')
+       THEN
+      RAISE EXCEPTION 'STAFF_FORBIDDEN';
+    END IF;
+    RETURN prior.snapshot;
+  END IF;
+  IF jsonb_typeof(args->'items') IS DISTINCT FROM 'array' OR
+     jsonb_array_length(args->'items') NOT BETWEEN 1 AND 50 THEN
+    RAISE EXCEPTION 'INVALID_CART';
+  END IF;
   IF FOUND THEN
     IF prior.actor_id<>actor OR prior.fingerprint<>pin OR prior.cart<>args THEN
       RAISE EXCEPTION 'IDEMPOTENCY_CONFLICT';

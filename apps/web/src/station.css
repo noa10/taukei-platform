@@ -27,3 +27,16 @@ aside p{color:var(--muted-ink);font-size:.92rem}
 #total{font-size:1.25rem;color:var(--color-pandan);font-weight:800}
 #notice{text-align:center;color:var(--pos-error)}
 @media(max-width:740px){#workspace{grid-template-columns:100%}article,aside{padding:16px}header img{width:80px}}
+#resume{max-width:520px;margin:6vh auto}
+#resume button{margin-bottom:10px}
+#lines .row{flex-wrap:wrap}
+#lines .row>span{width:100%;font-weight:700}
+#notes,.quantity{display:flex;gap:6px;flex-wrap:wrap}
+.quantity button{min-width:46px;padding:6px}
+#calculator{margin-top:18px}
+#calculator input{margin-bottom:10px}
+#change{display:block;padding:12px;margin-top:12px;border-radius:12px;background:var(--color-sage);font-weight:800}
+#change:empty{display:none}
+#notes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+#notes button{padding:6px 2px;font-size:.9rem}
+@media(max-width:360px){#notes{grid-template-columns:repeat(2,minmax(0,1fr))}}

@@ -59,10 +59,16 @@ Hold the outlet until all evidence is independently reviewed. Keep the existing 
 
 ### Cashier and restore qualification
 
-Build the staff web bundle with VITE_TAUKEI_INSTALLATION_ID and VITE_TAUKEI_STAFF_HOST. Expose only station.html and its required assets on the enrolled staff origin for this check. The legacy index is a separate rehearsal. The cashier signs in with a shift ID and temporary token. An in-memory price retry reuses the request ID until an edit, lock or page exit. Closing the tab loses the ticket. No settlement button is enabled.
+Build the staff web bundle with VITE_TAUKEI_INSTALLATION_ID and VITE_TAUKEI_STAFF_HOST. Expose only station.html and its required assets on the enrolled staff origin for this check. The legacy index is a separate rehearsal. The cashier signs in with a shift ID and temporary token. See the recovery instructions below for retry and reload behavior. No settlement button is enabled.
 
 For local verification, build the API and web (central, pos.example.org), then run tests/enroll.sh with CATALOG_TLS_TEST=yes, STATION_BROWSER_TEST=yes and GUEST_BROWSER_TEST=yes. The Chrome adapter supplies the disposable certificate and substitutes the HTTPS edge. The settlement experiment runs inside a rolled-back database transaction. It tests sale atomicity and replay only. A production flow still needs device-bound intent, current outlet membership and product authorization, lost-response recovery and drawer reconciliation.
 
 Set GUEST_LINK_GENERATION to 32 random bytes encoded as 64 lowercase hex characters outside the database backup. Store SHA-256 of the concatenated generation and token (both ASCII hex) in guest_tables.token_hash. Existing unversioned codes must be reissued. Before reopening after restore, stop all guest processes, rotate the generation, restart, check that old codes are refused, then issue and verify new table codes. This step is operator-controlled.
 
 StationIdentity is an Android native key primitive only. It requires hardware key storage. Never regenerate a missing identity during startup. Production enrollment, certificate issuance, renewal and binding to the Flutter transport remain pending.
+
+### Recovering a cashier price check
+
+The current station supersedes the in-memory-only retry described above. The tab stores the quote request UUID in session storage before dispatch. Lock or reload, sign in again with the original shift and select **Recover ticket**. Recovery requires the same enrolled certificate, outlet, active cashier and open shift. The server refuses expired quotes, including ordinary retries. The client rejects changes to the selected items, names or prices. Editing clears the reference and tender. Starting a new ticket forgets the tab reference only. Neither action cancels a sale. Unquoted edits and tender amounts stay in memory.
+
+The change calculator is for practice only. It uses the confirmed total, handles sen without floating-point arithmetic and never submits cash. No money should change hands. The optional browser integration checks a lost response, retry, reload, reauthentication and recovery against a disposable API.

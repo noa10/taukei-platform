@@ -164,6 +164,19 @@ grep -q api_started "$dir/restart.log"
 psql -X -v ON_ERROR_STOP=1 -c 'UPDATE menu_items SET price_sen=600'
 expect_status 200 till pos.example.org
 cmp "$dir/original" "$dir/resp"
+endpoint=/recover
+recover='{"requestId":"00000000-0000-4000-8000-000000000001","shiftId":"morning"}'
+printf %s "$recover" >"$dir/body"
+expect_status 200 till pos.example.org
+cmp "$dir/original" "$dir/resp"
+expect_status 403 other pos.example.org
+printf %s "${recover/000001/000009}" >"$dir/body"
+expect_status 403 till pos.example.org
+printf %s "${recover/morning/night}" >"$dir/body"
+expect_status 403 till pos.example.org
+printf %s "$cart" >"$dir/body"
+expect_status 400 till pos.example.org
+endpoint=/quote
 if [[ ${STATION_FLUTTER_TEST:-} == yes ]]; then (cd apps/mobile && STATION_FIXTURE="$dir" flutter test --no-pub -r expanded test/station_test.dart); fi
 printf %s "${cart/quantity\":2/quantity\":3}" >"$dir/body"
 expect_status 409 till pos.example.org
@@ -181,8 +194,20 @@ expect_status 403 till pos.example.org
 [[ $(psql -XAtc 'SELECT (SELECT count(*) FROM station_quotes),(SELECT count(*) FROM payments),(SELECT count(*) FROM receipts)') == "$quotes|0|0" ]]
 printf %s "$cart" >"$dir/body"
 expect_status 403 till pos.example.org
+endpoint=/recover
+printf %s "$recover" >"$dir/body"
+expect_status 403 till pos.example.org
 psql -X -v ON_ERROR_STOP=1 -c 'UPDATE shifts SET closed_at=NULL'
 expect_status 200 till pos.example.org
+psql -X -v ON_ERROR_STOP=1 -c "UPDATE station_devices SET revoked=true"
+expect_status 403 till pos.example.org
+psql -X -v ON_ERROR_STOP=1 -c "UPDATE station_devices SET revoked=false"
+psql -X -v ON_ERROR_STOP=1 -c "UPDATE station_quotes SET snapshot=jsonb_set(snapshot,'{expiresAt}',to_jsonb(now()-interval '1 minute'))"
+expect_status 403 till pos.example.org
+endpoint=/quote
+printf %s "$cart" >"$dir/body"
+expect_status 403 till pos.example.org
+printf %s "${cart/000001/000004}" >"$dir/body"
 psql -X -v ON_ERROR_STOP=1 -c 'UPDATE station_devices SET revoked=true'
 expect_status 403 till pos.example.org
 

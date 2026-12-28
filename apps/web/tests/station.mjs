@@ -15,7 +15,7 @@ try {
     if(/^\/(station\.html|tauke-receipt-logo\.svg|assets\/[\w.-]+)$/.test(url.pathname)){
       return route.fulfill({path:new URL('../dist'+url.pathname,import.meta.url).pathname})
     }
-    if(!['/api/v1/catalog','/api/v1/catalog/quote'].includes(url.pathname))return route.abort()
+    if(!['/api/v1/catalog','/api/v1/catalog/quote','/api/v1/catalog/recover'].includes(url.pathname))return route.abort()
     // The test adapter supplies the disposable TLS credentials and loopback routing.
     const result=await new Promise((resolve,reject)=>{
       request({host:'127.0.0.1',port:14351,servername:url.hostname,path:url.pathname,
@@ -28,7 +28,7 @@ try {
       }).on('error',reject).end(r.postData())
     })
     assert.equal(result.status,200)
-    if(r.method()==='POST'){
+    if(url.pathname.endsWith('/quote')){
       attempts.push(r.postData())
       if(attempts.length===1)return route.abort()
     }
@@ -49,16 +49,37 @@ try {
   await page.getByText('Quoted total · RM13.00').waitFor()
   assert.equal(attempts.length,2)
   assert.equal(attempts[0],attempts[1])
+  assert.deepEqual(await page.evaluate(()=>Object.values(sessionStorage)),[JSON.parse(attempts[0]).requestId])
+  await page.reload()
+  await page.fill('#shift','morning')
+  await page.fill('#token',fixture('h').toString().trim().split(' ').at(-1))
+  await page.click('#connect')
+  await page.click('#recover')
+  await page.getByText('Quoted total · RM13.00').waitFor()
+  assert.equal(attempts.length,2)
+  await page.fill('#tender','5.004')
+  assert.equal(await page.textContent('#change'),'Enter a valid amount')
+  await page.getByText('RM10',{exact:true}).click()
+  assert.equal(await page.textContent('#change'),'Short by RM3.00')
+  await page.getByText('RM20',{exact:true}).click()
+  assert.equal(await page.textContent('#change'),'Change · RM7.00')
   for(const width of [1100,390]){
     await page.setViewportSize({width,height:844})
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     if(process.env.STATION_PREVIEW)await page.screenshot({path:process.env.STATION_PREVIEW+width+'.png',fullPage:true})
   }
+  await page.getByRole('button',{name:'Decrease Rice'}).click()
+  await page.getByText('1 × Rice + Egg').waitFor()
+  assert.equal(await page.textContent('#change'),'')
+  assert.equal(await page.inputValue('#tender'),'')
+  assert.equal(await page.textContent('#total'),'')
+  await page.getByRole('button',{name:'Increase Rice'}).click()
+  await page.getByText('2 × Rice + Egg').waitFor()
   await page.getByText('Remove').click()
   assert.equal(await page.textContent('#total'),'')
   await page.click('#lock')
   assert.equal(await page.inputValue('#token'),'')
   assert.equal(await page.textContent('#products'),'')
   assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0)
-  console.log('Station Chrome passed search, modifier, retry, price, edit, mobile width and lock')
+  console.log('Station Chrome passed search, modifier, retry, reload recovery, tender, quantity, price, edit, mobile width and lock')
 } finally {await browser.close()}
