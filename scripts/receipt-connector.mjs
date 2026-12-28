@@ -61,11 +61,14 @@ export async function loopback(port) {
   return transport('127.0.0.1',port)
 }
 
+export function printerAddress(ip) {
+  return typeof ip==='string'&&/^192\.168\.[0-9]{1,3}\.[0-9]{1,3}$/.test(ip)&&
+    ip.split('.').every(part=>String(Number(part))===part&&Number(part)<255)&&!ip.endsWith('.0')
+}
+
 export function testPrinter(ip) {
   // Dedicated isolated LAN fixture only. No DNS, arbitrary port or URL.
-  assert.match(ip,/^192\.168\.[0-9]{1,3}\.[0-9]{1,3}$/)
-  assert.ok(ip.split('.').every(part=>String(Number(part))===part&&Number(part)<255))
-  assert.ok(!ip.endsWith('.0'))
+  assert.ok(printerAddress(ip))
   return transport(ip,9100)
 }
 

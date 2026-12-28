@@ -2,15 +2,15 @@ BEGIN;
 -- The installation owner preauthorizes one certificate and a short-lived secret.
 -- A TLS connection proves possession of the associated private key.
 CREATE TABLE station_devices (
-  site_id text REFERENCES installations, outlet_id text REFERENCES outlets,
-  fingerprint text CHECK(fingerprint ~ '^([A-F0-9]{2}:){31}[A-F0-9]{2}$'),
+  site_id text NOT NULL REFERENCES installations, outlet_id text NOT NULL REFERENCES outlets,
+  fingerprint text NOT NULL CHECK(fingerprint ~ '^([A-F0-9]{2}:){31}[A-F0-9]{2}$'),
   challenge_hash bytea NOT NULL UNIQUE CHECK(octet_length(challenge_hash)=32),
   authorized_owner text NOT NULL REFERENCES staff,
   expires_at timestamptz NOT NULL, enrolled_at timestamptz, enrolled_by text REFERENCES staff,
   revoked boolean NOT NULL DEFAULT false, PRIMARY KEY(site_id,fingerprint)
 );
 CREATE TABLE station_quotes (
-  site_id text, fingerprint text, request_id uuid, actor_id text NOT NULL REFERENCES staff,
+  site_id text NOT NULL, fingerprint text NOT NULL, request_id uuid NOT NULL, actor_id text NOT NULL REFERENCES staff,
   shift_key text NOT NULL REFERENCES shifts, cart jsonb NOT NULL, snapshot jsonb NOT NULL,
   PRIMARY KEY(site_id,request_id),
   FOREIGN KEY(site_id,fingerprint) REFERENCES station_devices
@@ -117,7 +117,7 @@ BEGIN
     RAISE EXCEPTION 'INVALID_CART';
   END IF;
   IF FOUND THEN
-    IF prior.actor_id<>actor OR prior.fingerprint<>pin OR prior.cart<>args THEN
+    IF prior.actor_id IS DISTINCT FROM actor OR prior.fingerprint IS DISTINCT FROM pin OR prior.cart<>args THEN
       RAISE EXCEPTION 'IDEMPOTENCY_CONFLICT';
     END IF;
     RETURN prior.snapshot;

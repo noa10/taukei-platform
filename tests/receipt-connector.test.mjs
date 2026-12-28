@@ -209,7 +209,7 @@ test('LAN restart recovers a stop only on the original printer and never redials
     throw Error('lost stop')
   },'a',id,ip+':9100',async()=>({write(){},close(){}})),/lost stop/)
   db.close()
-  for(const bad of ['localhost','192.168.0.0','192.168.1.255','192.168.1.2;echo']){
+  for(const bad of ['localhost','192.168.0.0','192.168.1.255','192.168.255.9','192.168.01.9','192.168.1.2;echo']){
     assert.throws(()=>lanStation(file,'a',bad))
   }
   const wrong=lanStation(file,'a','192.168.0.98')
@@ -218,11 +218,12 @@ test('LAN restart recovers a stop only on the original printer and never redials
   const port=lanStation(file,'a',ip)
   const events=[]
   const call=async op=>{events.push(op);return {...job,stopped_at:new Date().toISOString()}}
-  assert.equal(await port.recover(call,id),'paper-unverified')
-  assert.equal(await port.recover(call,id),'paper-unverified')
+  const {recover,status,confirm}=port
+  assert.equal(await recover(call,id),'paper-unverified')
+  assert.equal(await recover(call,id),'paper-unverified')
   await assert.rejects(port.send(call,id),/UNIQUE/)
-  port.confirm(id,'operator')
-  assert.equal(port.status(id),'confirmed')
+  confirm(id,'operator')
+  assert.equal(status(id),'confirmed')
   assert.deepEqual(events,['stop'])
   port.close()
 })
@@ -257,6 +258,7 @@ test('disputed slip retains printer lock after late stop and restart',async t=>{
   let port=lanStation(file,'a',ip,{witness})
   assert.throws(()=>port.dispute(id,'operator','ok'))
   port.dispute(id,'operator','partial')
+  assert.throws(()=>port.dispute(id,'another','uncertain'),/Disputed paper/)
   port.close()
   port=lanStation(file,'a',ip,{witness})
   assert.equal(port.review(id).observed,'partial')
@@ -379,11 +381,11 @@ test('retained reservations survive reopen, changed attempts and competing handl
   const entry={kind:'receipt',requestId:randomUUID(),target:id,attempt:randomUUID()}
   a.reserve(entry)
   a.close()
-  assert.throws(()=>b.reserve({...entry,attempt:randomUUID(),target:randomUUID()}),/UNIQUE/)
-  assert.throws(()=>b.reserve({...entry,attempt:randomUUID(),requestId:randomUUID()}),/UNIQUE/)
+  assert.throws(()=>b.reserve({...entry,attempt:randomUUID(),target:randomUUID()}),/Hold print for review/)
+  assert.throws(()=>b.reserve({...entry,attempt:randomUUID(),requestId:randomUUID()}),/Hold print for review/)
   b.close()
   const c=retention(path,key)
-  assert.throws(()=>c.reserve(entry),/UNIQUE/)
+  assert.throws(()=>c.reserve(entry),/Hold print for review/)
   fs.renameSync(path,path+'.old')
   assert.throws(()=>retention(path,key))
   provisionRetention(path)
@@ -406,8 +408,8 @@ test('abrupt loss after retention commit holds the same slip with fresh IDs',t=>
   const store=retention(file,key)
   try{
     const fresh={...entry,target:randomUUID(),attempt:randomUUID()}
-    assert.throws(()=>store.reserve(fresh),/UNIQUE/)
+    assert.throws(()=>store.reserve(fresh),/Hold print for review/)
     store.reserve({...fresh,kind:'kitchen'})
-    assert.throws(()=>store.reserve({...fresh,kind:'kitchen'}),/UNIQUE/)
+    assert.throws(()=>store.reserve({...fresh,kind:'kitchen'}),/Hold print for review/)
   }finally{store.close()}
 })

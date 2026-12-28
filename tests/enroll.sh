@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 dir=$(mktemp -d /tmp/enroll.XXXXXXXX)
-trap 'pg_ctl -D "$dir/db" -m immediate stop >/dev/null && rm -rf "$dir"' EXIT
+cleanup(){ pg_ctl -D "$dir/db" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$dir"; }
+trap cleanup EXIT
 initdb -D "$dir/db" -A trust --no-locale -E UTF8 >/dev/null
 export PGHOST=$dir PGDATABASE=postgres
 pg_ctl -D "$dir/db" -l "$dir/log" -o "-k $dir -h ''" start
@@ -63,7 +64,16 @@ ROLLBACK;
 SQL
 
 # Optional integration check against this script's disposable cluster only.
-[[ ${CATALOG_TLS_TEST:-} == yes ]] || exit 0
+if [[ ${CATALOG_TLS_TEST:-} != yes ]]; then
+  for flag in PRICE_BROWSER_TEST CASH_BROWSER_TEST GUEST_BROWSER_TEST STATION_BROWSER_TEST STATION_FLUTTER_TEST; do
+    if [[ ${!flag:-} == yes ]]; then
+      echo "CATALOG_TLS_TEST=yes is required when $flag=yes" >&2
+      exit 2
+    fi
+  done
+  echo "SKIP catalog integration (set CATALOG_TLS_TEST=yes to enable)" >&2
+  exit 0
+fi
 export API_HOST=127.0.0.1
 psql -X -v ON_ERROR_STOP=1 <<'SQL'
 ALTER ROLE taukei_app LOGIN;
@@ -91,12 +101,14 @@ sed 's/taukei-local-auth/central-auth/' scripts/token.mjs >"$dir/token.mjs"
 node --input-type=module -e "import {token} from '$dir/token.mjs';console.log('Authorization: Bearer '+token(process.env.AUTH_JWT_SECRET,'central','owner-central',$ver))" >"$dir/h"
 node apps/api/dist/main.js >"$dir/api.log" 2>&1 &
 pid=$!
-trap 'kill "$pid" || true; wait "$pid" 2>/dev/null || true; pg_ctl -D "$dir/db" -m immediate stop >/dev/null && rm -rf "$dir"' EXIT
+cleanup(){ kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; pg_ctl -D "$dir/db" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$dir"; }
+trap cleanup EXIT
 for i in {1..50};do grep -q api_started "$dir/api.log" && break; sleep .1;done
 grep -q api_started "$dir/api.log"
 endpoint=""
 body=()
 req(){
+  local output=${3:-"$dir/resp"}
  curl -q -sS --noproxy '*' --max-time 4 --cacert "$dir/ca.crt" --cert "$dir/$1.crt" --key "$dir/$1.key" -H "Host: $2" -H "@$dir/h" ${body[@]+"${body[@]}"} "https://127.0.0.1:$PORT/api/v1/catalog$endpoint" -o "$dir/resp" -w '%{http_code}'
 }
 expect_status(){
@@ -122,8 +134,8 @@ body=(-H 'Content-Type: application/json' --data-binary "@$dir/body")
 printf '{"challenge":"%064d"}' 0 >"$dir/body"
 expect_status 403 till pos.example.org
 printf '{"challenge":"%s"}' "$challenge" >"$dir/body"
-req till pos.example.org >"$dir/one" & first=$!
-req till pos.example.org >"$dir/two" & second=$!
+req till pos.example.org "$dir/race-one.json" >"$dir/one" & first=$!
+req till pos.example.org "$dir/race-two.json" >"$dir/two" & second=$!
 wait "$first"; wait "$second"
 pair=$(cat "$dir/one" "$dir/two")
 [[ $pair == 200403 || $pair == 403200 ]]
@@ -155,6 +167,10 @@ printf %s "$cart" >"$dir/body"
 expect_status 200 till pos.example.org
 grep -q '"totalSen":1300' "$dir/resp"
 cp "$dir/resp" "$dir/original"
+# Pin the provisional quote used by the replay/recovery checks. The separate
+# negative expiry check below deliberately ages this copy.
+pinned=$(psql -XqAt -v ON_ERROR_STOP=1 -c "UPDATE station_quotes SET snapshot=jsonb_set(snapshot,'{expiresAt}',to_jsonb(now()+interval '1 day')) WHERE request_id='00000000-0000-4000-8000-000000000001' RETURNING snapshot->>'expiresAt'")
+node -e 'const fs=require("node:fs");const p=process.argv[1];const original=fs.readFileSync(p,"utf8");const v=JSON.parse(original);v.expiresAt=process.argv[2];fs.writeFileSync(p,JSON.stringify(v)+(original.endsWith("\n")?"\n":""))' "$dir/original" "$pinned"
 quotes=2
 if [[ ${STATION_BROWSER_TEST:-} == yes ]]; then
   node apps/web/tests/station.mjs "$dir"
@@ -186,7 +202,12 @@ if [[ ${PRICE_BROWSER_TEST:-} == yes ]]; then
   body=(-H 'Content-Type: application/json' --data-binary "@$dir/body")
 fi
 expect_status 200 till pos.example.org
-cmp "$dir/original" "$dir/resp"
+if ! cmp "$dir/original" "$dir/resp"; then
+  echo "pinned quote replay differs" >&2
+  echo "original: $(cat "$dir/original")" >&2
+  echo "replay:   $(cat "$dir/resp")" >&2
+  exit 1
+fi
 endpoint=/recover
 recover='{"requestId":"00000000-0000-4000-8000-000000000001","shiftId":"morning"}'
 printf %s "$recover" >"$dir/body"
@@ -205,6 +226,8 @@ printf %s "${cart/quantity\":2/quantity\":3}" >"$dir/body"
 expect_status 409 till pos.example.org
 printf %s "${cart/000001/000002}" >"$dir/body"
 expect_status 200 till pos.example.org
+# The request above still carries the original quantity 2. The price-editor
+# rehearsal leaves rice at RM6.00 and egg at RM1.50, for 2 * RM7.50.
 grep -q '"totalSen":1500' "$dir/resp"
 printf %s "${cart/000001/000003}" | sed 's/"egg"/"egg","egg"/' >"$dir/body"
 expect_status 400 till pos.example.org
@@ -254,7 +277,8 @@ printf 'X-Table-Session: %s\n' "$guestkey" >"$dir/guest"
 start_guest(){
 GUEST_DATABASE_URL="postgresql://taukei_guest@localhost/postgres?host=$dir" GUEST_HOST=guest.example.org GUEST_PORT=14352 node apps/api/dist/guest.js >"$dir/guest.log" 2>&1 &
 guestpid=$!
-trap 'kill "$guestpid" "$pid" 2>/dev/null || true; wait "$guestpid" "$pid" 2>/dev/null || true; pg_ctl -D "$dir/db" -m immediate stop >/dev/null && rm -rf "$dir"' EXIT
+cleanup(){ kill "$guestpid" "$pid" 2>/dev/null || true; wait "$guestpid" "$pid" 2>/dev/null || true; pg_ctl -D "$dir/db" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$dir"; }
+trap cleanup EXIT
 for i in {1..50}; do grep -q guest_started "$dir/guest.log" && break; sleep .1; done
 grep -q guest_started "$dir/guest.log"
 }
@@ -288,7 +312,9 @@ start_guest
 guest 404 guest.example.org /menu
 guestkey=$(openssl rand -hex 32)
 digest=$(printf %s "$GUEST_LINK_GENERATION$guestkey" | openssl dgst -sha256 -binary | od -An -tx1 | tr -d '[:space:]')
-psql -X -v ON_ERROR_STOP=1 -c "UPDATE guest_tables SET token_hash=decode('$digest','hex')"
+psql -X -v ON_ERROR_STOP=1 -v digest="$digest" <<'SQL'
+UPDATE guest_tables SET token_hash=decode(:'digest','hex');
+SQL
 printf 'X-Table-Session: %s\n' "$guestkey" >"$dir/guest"
 guest 200 guest.example.org /menu
 psql -X -v ON_ERROR_STOP=1 -c "UPDATE guest_tables SET issued_at=now(),token_hash=sha256(gen_random_uuid()::text::bytea)"
@@ -357,6 +383,22 @@ SQL
   }
   if grant_print clerk >"$dir/denied" 2>&1; then exit 1; fi
   grep -q 'Station not eligible' "$dir/denied"
+  psql -X -v ON_ERROR_STOP=1 -c "UPDATE staff SET role='cashier' WHERE id='owner-central'"
+  if grant_print owner-central >"$dir/denied" 2>&1; then exit 1; fi
+  grep -q 'Station not eligible' "$dir/denied"
+  psql -X -v ON_ERROR_STOP=1 -c "UPDATE staff SET role='owner' WHERE id='owner-central'"
+  psql -X -v ON_ERROR_STOP=1 -c "UPDATE merchants SET active=false WHERE id='merchant-central'"
+  if grant_print owner-central >"$dir/denied" 2>&1; then exit 1; fi
+  grep -q 'Station not eligible' "$dir/denied"
+  psql -X -v ON_ERROR_STOP=1 -c "UPDATE merchants SET active=true WHERE id='merchant-central'"
+  psql -X -v ON_ERROR_STOP=1 -c "UPDATE outlets SET active=false WHERE id='outlet-central'"
+  if grant_print owner-central >"$dir/denied" 2>&1; then exit 1; fi
+  grep -q 'Station not eligible' "$dir/denied"
+  psql -X -v ON_ERROR_STOP=1 -c "UPDATE outlets SET active=true WHERE id='outlet-central'"
+  # Negative role checks rotate the owner session. Continue as the cashier
+  # with a fresh bearer at the cashier's current session version.
+  clerkver=$(psql -XAtc "SELECT session_version FROM staff WHERE id='clerk'")
+  node --input-type=module -e "import {token} from '$dir/token.mjs';console.log('Authorization: Bearer '+token(process.env.AUTH_JWT_SECRET,'central','clerk',$clerkver))" >"$dir/h"
   grant_print owner-central
   expect_status 409 till pos.example.org
   paper_receipt=$(psql -XAtc 'SELECT receipt_id FROM station_print_pairs')
@@ -398,7 +440,7 @@ SQL
   expect_status 403 other pos.example.org
   for stage in queued preparing ready; do
     [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT worker_complete_event(id,'test') FROM worker_claim_events('central','test',1)") == t ]]
-    psql -XAt -v ON_ERROR_STOP=1 -c "SELECT api_kitchen_tickets('central','pos.example.org','clerk',1,NULL,now())" >"$dir/ticket"
+    psql -XAt -v ON_ERROR_STOP=1 -c "SELECT api_kitchen_tickets('central','pos.example.org','clerk',$clerkver,NULL,now())" >"$dir/ticket"
     if [[ $stage == queued ]]; then
       psql -XAt -v ON_ERROR_STOP=1 -f tests/practice-snapshot.sql >"$dir/before-print"
       endpoint=/receipt
@@ -483,7 +525,7 @@ else assert.throws(()=>kitchenProof(ticket))
 console.log('Kitchen verified',ticket.stage)
 JS
     if [[ $stage != ready ]]; then
-      psql -X -v ON_ERROR_STOP=1 -c "SELECT api_advance_kitchen('central','pos.example.org','clerk',1,NULL,now(),order_id,revision) FROM kitchen_tickets"
+      psql -X -v ON_ERROR_STOP=1 -c "SELECT api_advance_kitchen('central','pos.example.org','clerk',$clerkver,NULL,now(),order_id,revision) FROM kitchen_tickets"
     fi
   done
   # Requote after republication instead of reusing the withdrawn cart.
@@ -494,7 +536,7 @@ JS
   printf '%s' '{"requestId":"00000000-0000-4000-8000-000000000058","shiftId":"morning","tenderedSen":2000}' >"$dir/body"
   expect_status 200 till pos.example.org
   [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT worker_complete_event(id,'test') FROM worker_claim_events('central','test',1)") == t ]]
-  psql -XAt -v ON_ERROR_STOP=1 -c "SELECT t FROM api_kitchen_tickets('central','pos.example.org','clerk',1,NULL,now()) t WHERE t->>'stage'='queued'" >"$dir/ticket"
+  psql -XAt -v ON_ERROR_STOP=1 -c "SELECT t FROM api_kitchen_tickets('central','pos.example.org','clerk',$clerkver,NULL,now()) t WHERE t->>'stage'='queued'" >"$dir/ticket"
   psql -XAt -v ON_ERROR_STOP=1 -v rid=00000000-0000-4000-8000-000000000058 -v pin="$TAUKEI_MTLS_PINS" -f tests/practice-authority.sql >"$dir/second"
   node tests/practice-mixed.mjs "$dir" "$rid"
   for count in 2599 2600 2601; do

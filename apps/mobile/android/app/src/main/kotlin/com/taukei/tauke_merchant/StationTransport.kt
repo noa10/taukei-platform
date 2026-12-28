@@ -6,11 +6,15 @@ import java.net.Socket
 import java.security.KeyStore
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.*
 
 /** Only an already provisioned key may authorize catalog operations. */
 internal object StationTransport {
-    @Synchronized
+    // Serialize only KeyStore access for one site. Network calls and other
+    // stations may proceed independently.
+    private val chainLocks = ConcurrentHashMap<String, Any>()
+
     fun post(root: File, site: String, host: String, op: String, bearer: String, body: ByteArray): String {
         require(op in setOf("enroll", "quote", "receipt", "dispatch"))
         require(bearer.matches(Regex("[A-Za-z0-9._-]{1,8192}")) && body.size <= 65536)
@@ -31,9 +35,11 @@ internal object StationTransport {
             setCertificateEntry("ca",ca)
         }
         val tm = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(trust) }
-        val keys = KeyStore.getInstance("AndroidKeyStore").apply {
-            load(null)
-            setKeyEntry(StationIdentity.alias(site), entry.privateKey, null, arrayOf(leaf,ca))
+        val keys = synchronized(chainLocks.computeIfAbsent(site) { Any() }) {
+            KeyStore.getInstance("AndroidKeyStore").apply {
+                load(null)
+                setKeyEntry(StationIdentity.alias(site), entry.privateKey, null, arrayOf(leaf,ca))
+            }
         }
         val km = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(keys,null) }
         val ctx = SSLContext.getInstance("TLS").apply { init(km.keyManagers,tm.trustManagers,null) }
@@ -42,6 +48,7 @@ internal object StationTransport {
             (ctx.socketFactory.createSocket(raw,host,443,true) as SSLSocket).use { socket ->
                 val deadline = System.nanoTime() + 8_000_000_000L
                 socket.soTimeout = 8000
+                check("TLSv1.3" in socket.supportedProtocols)
                 socket.enabledProtocols = arrayOf("TLSv1.3")
                 socket.sslParameters = socket.sslParameters.apply { endpointIdentificationAlgorithm="HTTPS" }
                 socket.startHandshake()

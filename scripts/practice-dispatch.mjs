@@ -53,7 +53,14 @@ export function admitPair(db,scope,sale,ticket,routes){
       scope.site,scope.requestId,receipt.id,kitchen.id,routes.receipt,routes.kitchen,
       render(receipt,scope.site),kitchenProof(kitchen.document))
     db.exec('COMMIT')
-  }catch(error){db.exec('ROLLBACK');throw error}
+  }catch(error){
+    try{db.exec('ROLLBACK')}
+    catch(rollback){
+      if(/^cannot rollback - no transaction is active$/.test(rollback?.message??''))throw error
+      throw new AggregateError([error,rollback],'Pair transaction and rollback failed')
+    }
+    throw error
+  }
 }
 
 export const practiceSchema=`CREATE TABLE pairs(

@@ -49,7 +49,36 @@ export function journal(path,{create=false,witness,anchor}={}) {
       checkCopies()
       db.exec('COMMIT')
       return result
-    }catch(e){db.exec('ROLLBACK');throw e}
+    }catch(e){
+      try{db.exec('ROLLBACK')}
+      catch(rollback){
+        if(/^cannot rollback - no transaction is active$/.test(rollback?.message??''))throw e
+        throw new AggregateError([e,rollback],'Journal transaction and rollback failed')
+      }
+      throw e
+    }
+  }
+  // Reads use a shared snapshot. They must verify both copies and the
+  // independent anchor without taking the writer's RESERVED lock.
+  function observe(fn){
+    if(!witness)return fn()
+    db.exec('BEGIN DEFERRED')
+    try{
+      checkCopies()
+      if(head)verifyHead()
+      const result=fn()
+      checkCopies()
+      if(head)verifyHead()
+      db.exec('COMMIT')
+      return result
+    }catch(e){
+      try{db.exec('ROLLBACK')}
+      catch(rollback){
+        if(/^cannot rollback - no transaction is active$/.test(rollback?.message??''))throw e
+        throw new AggregateError([e,rollback],'Journal read and rollback failed')
+      }
+      throw e
+    }
   }
   try {
     db=new DatabaseSync(path)
@@ -143,15 +172,16 @@ export function journal(path,{create=false,witness,anchor}={}) {
     write('UPDATE @attempts SET state=? WHERE site=? AND target=? AND state=?',to,site,id,from)
   }
   async function stop(call,site,id){
-    const row=change(()=>read(site,id))
+    const row=observe(()=>read(site,id))
     if(row?.state!=='closed')throw Error('Review required')
     const proof=await call('stop',{target:id,requestId:row.attempt})
     verifyStop(proof,site,id,row.attempt,row.claimant)
     change(()=>advance(site,id,'closed','paper-unverified'))
     return proof
   }
+  const validOperator=operator=>typeof operator==='string'&&/^[a-z0-9-]{1,48}$/.test(operator)
   function confirmPaper(site,id,operator){
-    if(typeof operator!=='string'||!/^[a-z0-9-]{1,48}$/.test(operator))throw Error('Operator required')
+    if(!validOperator(operator))throw Error('Operator required')
     change(()=>{
       if(witness && db.prepare('SELECT 1 FROM reviews WHERE site=? AND target=?').get(site,id))
         throw Error('Disputed paper')
@@ -162,18 +192,20 @@ export function journal(path,{create=false,witness,anchor}={}) {
   // An adverse observation is terminal for automatic dispatch. Preserve
   // the original state and route lock even if a late stop arrives.
   function dispute(site,id,operator,observed){
-    if(!witness || typeof operator!=='string'||!/^[a-z0-9-]{1,48}$/.test(operator) ||
+    if(!witness || !validOperator(operator) ||
        !['missing','partial','duplicate','uncertain'].includes(observed))throw Error('Invalid review')
     change(()=>{
       if(!['closed','paper-unverified','writing','claiming'].includes(read(site,id)?.state))
         throw Error('Review required')
+      if(db.prepare('SELECT 1 FROM reviews WHERE site=? AND target=?').get(site,id))
+        throw Error('Disputed paper')
       write('INSERT INTO @reviews VALUES(?,?,?,?,?)',site,id,operator,observed,Date.now())
     })
   }
   function review(site,id){
-    if(witness)return change(()=>db.prepare('SELECT * FROM reviews WHERE site=? AND target=?').get(site,id))
+    return observe(()=>witness?db.prepare('SELECT * FROM reviews WHERE site=? AND target=?').get(site,id):undefined)
   }
-  return {read:head?(site,id)=>change(()=>read(site,id)):read,dispute,review,stop,confirmPaper,
+  return {read:(site,id)=>observe(()=>read(site,id)),dispute,review,stop,confirmPaper,
     close(){head?.close();db.close()},async send(call,site,id,route,connect,kind="receipt"){
     if(!["receipt","kitchen"].includes(kind)||typeof route!=="string"||!route.trim())
       throw Error("Invalid station")

@@ -23,8 +23,8 @@ export interface AppConfig {
   testClockIso: string | undefined;
 }
 
-function required(name: string): string {
-  const value = process.env[name]?.trim();
+function required(name: string, env: NodeJS.ProcessEnv = process.env): string {
+  const value = env[name]?.trim();
   if (!value) {
     throw new Error(`Missing required environment variable ${name}`);
   }
@@ -41,11 +41,28 @@ function parseInteger(name: string, fallback: number): number {
   return value;
 }
 
-function parseAllowedHosts(): string[] {
-  const hosts = required("API_ALLOWED_HOSTS")
+export type NodeEnv = "development" | "test" | "production";
+
+export function normalizedNodeEnv(env: NodeJS.ProcessEnv): NodeEnv {
+  const value = env.NODE_ENV ?? "development";
+  if (value !== "development" && value !== "test" && value !== "production") {
+    throw new Error("Invalid NODE_ENV");
+  }
+  return value;
+}
+
+export function parseAllowedHosts(env: NodeJS.ProcessEnv = process.env): string[] {
+  const hosts = required("API_ALLOWED_HOSTS", env)
     .split(",")
     .map((host) => host.trim().toLowerCase());
-  if (hosts.length === 0 || hosts.some((host) => !/^[a-z0-9][a-z0-9.-]*(:[0-9]{1,5})?$/.test(host))) {
+  const valid = hosts.length > 0 && hosts.every((host) => {
+    const match = /^[a-z0-9][a-z0-9.-]*(?::([0-9]{1,5}))?$/.exec(host);
+    if (!match) return false;
+    if (match[1] === undefined) return true;
+    const port = Number(match[1]);
+    return port >= 1 && port <= 65535;
+  });
+  if (!valid) {
     throw new Error("API_ALLOWED_HOSTS must list explicit host[:port] values separated by commas");
   }
   return [...new Set(hosts)];
@@ -65,7 +82,7 @@ export function loadConfig(worker = false): AppConfig {
   if (!worker && Buffer.byteLength(authJwtSecret, "utf8") < 32) {
     throw new Error("AUTH_JWT_SECRET must contain at least 32 bytes");
   }
-  const nodeEnv = process.env.NODE_ENV ?? "development";
+  const nodeEnv = normalizedNodeEnv(process.env);
   const installationId = required("INSTALLATION_ID");
   if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(installationId)) {
     throw new Error("INSTALLATION_ID must match ^[a-z0-9][a-z0-9-]{0,31}$");
@@ -96,20 +113,23 @@ export const APP_CONFIG = Symbol("APP_CONFIG");
 
 export function validStationAddress(site: string, host: string): boolean {
   return /^[a-z][a-z0-9-]{2,31}$/.test(site) && !site.includes("synthetic") &&
+      !host.includes("synthetic") &&
       host.length <= 253 && /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host);
 }
 
 // Enforce at bootstrap, including production workers that have no HTTP listener.
 export function checkProduction(env: NodeJS.ProcessEnv, worker = false): void {
-  if (env.NODE_ENV !== undefined && !["development","test","production"].includes(env.NODE_ENV))
-    throw Error("Invalid NODE_ENV");
-  if (env.TAUKEI_CASH_LAB && env.NODE_ENV !== "test")
+  const nodeEnv = normalizedNodeEnv(env);
+  if (env.TAUKEI_CASH_LAB && nodeEnv !== "test")
     throw Error("Practice cash requires test mode");
-  if (env.NODE_ENV !== "production") return;
+  if (nodeEnv !== "production") return;
   if (env.TAUKEI_STAFF_CATALOG !== undefined && env.TAUKEI_STAFF_CATALOG !== "enabled")
     throw Error("Invalid production catalog selection");
   const site = env.INSTALLATION_ID ?? "";
-  const host = env.API_ALLOWED_HOSTS ?? "";
+  const allowedHosts = parseAllowedHosts(env);
+  const host = allowedHosts.length === 1
+    ? allowedHosts[0].replace(/:[0-9]+$/, "")
+    : "";
   if (!validStationAddress(site,host) ||
       !env.BRAND_NAME?.trim() || /synthetic/i.test(env.BRAND_NAME) ||
       env.TAUKEI_TABLE_LAB || env.TAUKEI_DRAWER || env.TAUKEI_TEST_CLOCK_ISO)
@@ -121,4 +141,21 @@ export function checkProduction(env: NodeJS.ProcessEnv, worker = false): void {
       !env.AUTH_AUDIENCE?.trim() ||
       (env.AUTH_COOKIE_SECURE?.trim().toLowerCase() || "true") !== "true")
     throw Error("Production requires local binding, device TLS, issuer, audience and secure cookies");
+}
+
+// The public menu is a separate process with a guest hostname. It still may
+// not silently inherit production mode or rehearsal switches.
+export function checkGuestProduction(env: NodeJS.ProcessEnv, site: string, host: string): void {
+  const nodeEnv = normalizedNodeEnv(env);
+  if (env.TAUKEI_CASH_LAB && nodeEnv !== "test")
+    throw Error("Practice cash requires test mode");
+  if (nodeEnv !== "production") return;
+  if (env.TAUKEI_STAFF_CATALOG !== undefined && env.TAUKEI_STAFF_CATALOG !== "enabled")
+    throw Error("Invalid production catalog selection");
+  const port = Number(env.GUEST_PORT?.trim());
+  if (!validStationAddress(site,host) ||
+      !env.BRAND_NAME?.trim() || /synthetic/i.test(env.BRAND_NAME) ||
+      env.TAUKEI_TABLE_LAB || env.TAUKEI_DRAWER || env.TAUKEI_TEST_CLOCK_ISO ||
+      !Number.isInteger(port) || port < 1 || port > 65535)
+    throw Error("Expected one enrolled production guest origin without rehearsal flags");
 }

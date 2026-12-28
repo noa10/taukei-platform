@@ -17,7 +17,8 @@ const sale=read('resp'), ticket=read('ticket')
 const scope={authority:read("authority"),site:'central',shiftId:'morning',requestId}
 const dispatch=read('claimed')
 const attempts=pairedAttempts(dispatch)
-assert.throws(()=>pairedAttempts({attempts:{...attempts,kitchen:attempts.receipt}}))
+const assertion={name:'AssertionError'}
+assert.throws(()=>pairedAttempts({attempts:{...attempts,kitchen:attempts.receipt}}),/Hold pair for review/)
 const {attempts:_,...payload}=dispatch
 assert.deepEqual(payload,{installationId:scope.site,sale,ticket})
 console.log('Claimed pair matched independent kitchen and receipt reads')
@@ -31,13 +32,13 @@ for(const mutate of [
 ]){
   const pair=structuredClone([sale,ticket])
   mutate(...pair)
-  assert.throws(()=>practiceJobs(scope,...pair))
+  assert.throws(()=>practiceJobs(scope,...pair),assertion)
 }
 const jobs=practiceJobs(scope,sale,ticket)
 const producer=new DatabaseSync(dir+'/producer.db')
 producer.exec(practiceSchema)
 copyFileSync(dir+"/producer.db",dir+"/empty.db")
-const race=()=>promisify(execFile)(process.execPath,['tests/practice-racer.mjs',dir,requestId])
+const race=()=>promisify(execFile)(process.execPath,['tests/practice-racer.mjs',dir,requestId,scope.site,scope.shiftId])
 const results=await Promise.all([race(),race()])
 assert.deepEqual(results.map(r=>r.stdout.trim()).sort(),['admitted','held'])
 const [pair]=producer.prepare('SELECT * FROM pairs').all()
@@ -118,7 +119,7 @@ for(const job of jobs){
   await db.stop(async()=>({...claimed,stopped_at:new Date().toISOString()}),scope.site,job.id)
   assert.equal(db.read(scope.site,job.id).state,'paper-unverified')
   const report=inspectionRecord(db,dispatch,route)
-  assert.throws(()=>inspectionRecord(db,{...dispatch,attempts:{receipt:attempts.kitchen,kitchen:attempts.receipt}},route))
+  assert.throws(()=>inspectionRecord(db,{...dispatch,attempts:{receipt:attempts.kitchen,kitchen:attempts.receipt}},route),/Hold for manual investigation/)
   writeFileSync(dir+'/'+route+'.json',JSON.stringify(report))
   assert.equal(connections,1)
   await assert.rejects(fencedPort(sink,consume,record).write([]),/Fence 409/)
@@ -148,7 +149,7 @@ for(const kind of ['receipt','kitchen']){
   await assert.rejects(sendPractice(db,scope,restored,kind,kind,
     async()=>({write(){writes++},close(){}}),
     async({attempt,target,kind})=>{approvals++;return {attempt,target,kind}},
-    ()=>assert.fail(),retained),/UNIQUE/)
+    ()=>assert.fail(),retained),/Hold print for review/)
 }
 assert.equal(approvals,0)
 assert.equal(writes,0)

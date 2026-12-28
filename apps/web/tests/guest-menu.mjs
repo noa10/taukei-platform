@@ -3,7 +3,11 @@ import {readFileSync} from 'node:fs'
 import {chromium} from 'playwright-core'
 import {request} from 'node:http'
 
-const token=readFileSync(process.argv[2],'utf8').trim().split(': ')[1]
+const sessionLine=/^X-Table-Session: ([0-9a-f]{64})$/.exec(
+  readFileSync(process.argv[2],'utf8').trim(),
+)
+assert.ok(sessionLine,'Expected one X-Table-Session fixture line with a 64-character lowercase hex token')
+const token=sessionLine[1]
 const browser=await chromium.launch({channel:'chrome',headless:true})
 try {
   const page=await browser.newPage({viewport:{width:390,height:844}})
@@ -14,6 +18,10 @@ try {
     const url=new URL(r.url())
     if(url.origin!=='https://guest.example.org'||url.href.includes(token))return route.abort()
     const headers={host:url.host}
+    for(const name of ['content-length','transfer-encoding']){
+      const value=r.headers()[name]
+      if(value!==undefined)headers[name]=value
+    }
     if(url.pathname==='/menu'){
       assert.equal(r.headers()['x-table-session'],token)
       assert.equal(r.headers().cookie,undefined)
@@ -25,8 +33,9 @@ try {
         const chunks=[]
         res.on('data',chunk=>chunks.push(chunk))
         res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body:Buffer.concat(chunks)}))
-      }).on('error',reject).end()
+      }).on('error',reject).end(r.postDataBuffer()??undefined)
     })
+    if(url.pathname==='/menu')assert.equal(result.status,200)
     await route.fulfill(result)
   })
   await page.goto('https://guest.example.org/#'+token)

@@ -2,31 +2,53 @@ package com.taukei.tauke_merchant
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.util.Log
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.security.KeyStore
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
 class MainActivity : FlutterActivity() {
+    private val stationWorkers = ThreadPoolExecutor(
+        4, 4, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(16)
+    )
+
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
         MethodChannel(engine.dartExecutor.binaryMessenger, "taukei/station").setMethodCallHandler { call, result ->
             if (call.method != "post") {
                 result.notImplemented()
-            } else {
-                Thread {
+                return@setMethodCallHandler
+            }
+            val site = call.argument<String>("site")
+            val host = call.argument<String>("host")
+            val op = call.argument<String>("op")
+            val bearer = call.argument<String>("bearer")
+            val body = call.argument<ByteArray>("body")
+            if (site == null || host == null || op == null || bearer == null || body == null) {
+                result.error("INVALID","Malformed station request",null)
+                return@setMethodCallHandler
+            }
+            try {
+                stationWorkers.execute {
                     try {
-                        val response = StationTransport.post(noBackupFilesDir, call.argument<String>("site")!!,
-                            call.argument<String>("host")!!, call.argument<String>("op")!!,
-                            call.argument<String>("bearer")!!, call.argument<ByteArray>("body")!!)
+                        val response = StationTransport.post(noBackupFilesDir, site, host, op, bearer, body)
                         runOnUiThread { result.success(response) }
-                    } catch (_: Exception) {
+                    } catch (failure: Exception) {
+                        // Record only the exception type. Never log bearers or request bodies.
+                        Log.w("TaukeiStation", "Station request failed: ${failure.javaClass.simpleName}")
                         runOnUiThread { result.error("LOCKED","Station unavailable",null) }
                     }
-                }.start()
+                }
+            } catch (_: RejectedExecutionException) {
+                result.error("BUSY","Station unavailable",null)
             }
         }
         MethodChannel(engine.dartExecutor.binaryMessenger, "taukei/device").setMethodCallHandler { call, result ->
@@ -41,6 +63,11 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        stationWorkers.shutdownNow()
+        super.onDestroy()
     }
 
     // Import a disposable enrollment once. Never regenerate a missing key

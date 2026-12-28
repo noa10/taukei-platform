@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,6 +8,13 @@ import 'release_profile.dart';
 
 /// Qualification only. No settlement or automatic retries.
 class StationClient {
+  static final RegExp _uuid = RegExp(
+    r'^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$',
+  );
+  static final RegExp _shift = RegExp(r'^[a-zA-Z0-9_-]{1,100}$');
+  static final RegExp _orderNumber = RegExp(r'^[1-9][0-9]{0,18}$');
+  static const int _maxMoney = 2147483647;
+
   final ReleaseProfile profile;
   final HttpClient? _http;
   StationClient.hardware(this.profile) : _http = null;
@@ -25,17 +33,23 @@ class StationClient {
     final client = _http;
     final String text;
     if (client == null) {
-      final response = await const MethodChannel('taukei/station')
-          .invokeMethod<String>('post', {
-            'site': profile.installation,
-            'host': profile.origin.host,
-            'op': path,
-            'bearer': bearer,
-            'body': utf8.encode(jsonEncode(data)),
-          })
-          .timeout(const Duration(seconds: 16));
-      if (response == null) throw const HttpException('Station unavailable');
-      text = response;
+      try {
+        final response = await const MethodChannel('taukei/station')
+            .invokeMethod<String>('post', {
+              'site': profile.installation,
+              'host': profile.origin.host,
+              'op': path,
+              'bearer': bearer,
+              'body': utf8.encode(jsonEncode(data)),
+            })
+            .timeout(const Duration(seconds: 16));
+        if (response == null) throw const HttpException('Station unavailable');
+        text = response;
+      } on PlatformException {
+        throw const HttpException('Station unavailable');
+      } on TimeoutException {
+        throw const HttpException('Station unavailable');
+      }
     } else {
       final request = await client.postUrl(
         profile.origin.resolve('/api/v1/catalog/$path'),
@@ -95,30 +109,76 @@ class StationClient {
       'shiftId': shiftId,
     });
     final ids = pair['attempts'];
-    final uuid = RegExp(r'^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$');
     if (ids is! Map<String, dynamic> ||
         ids['receipt'] is! String ||
-        !uuid.hasMatch(ids['receipt']) ||
+        !_uuid.hasMatch(ids['receipt'] as String) ||
         ids['kitchen'] is! String ||
-        !uuid.hasMatch(ids['kitchen']) ||
+        !_uuid.hasMatch(ids['kitchen'] as String) ||
         ids['receipt'] == ids['kitchen']) {
       throw const FormatException('Hold unverified print attempts');
     }
     final sale = pair['sale'];
     final ticket = pair['ticket'];
-    if (sale is! Map<String, dynamic> ||
-        ticket is! Map<String, dynamic> ||
-        sale['installationId'] != profile.installation ||
-        _verifyReceipt(sale, requestId, shiftId).receiptId != expectedReceipt ||
-        sale['orderId'] is! String ||
-        sale['orderId'] != ticket['orderId'] ||
-        sale['orderNumber'] is! String ||
-        sale['orderNumber'] != ticket['orderNumber'] ||
-        ticket['stage'] != 'queued' ||
-        ticket['revision'] != 1 ||
-        ticket['eventId'] is! String ||
-        ticket['items'] is! List ||
-        (ticket['items'] as List).isEmpty) {
+    if (sale is! Map<String, dynamic> || ticket is! Map<String, dynamic>) {
+      throw const FormatException('Hold print pair for review');
+    }
+    final receipt = _verifyReceipt(sale, requestId, shiftId);
+    final orderId = sale['orderId'];
+    final saleId = sale['saleId'];
+    final eventId = ticket['eventId'];
+    final orderNumber = sale['orderNumber'];
+    if (sale['installationId'] != profile.installation ||
+        receipt.receiptId != expectedReceipt ||
+        orderId is! String ||
+        saleId is! String ||
+        eventId is! String ||
+        orderNumber is! String ||
+        ![
+          orderId,
+          receipt.receiptId,
+          saleId,
+          eventId,
+          requestId,
+        ].every(_isUuid) ||
+        {orderId, receipt.receiptId, saleId, eventId, requestId}.length != 5 ||
+        ticket['orderId'] != orderId ||
+        ticket['orderNumber'] != orderNumber) {
+      throw const FormatException('Hold print pair for review');
+    }
+    final expectedItems = _kitchenProof(ticket);
+    final lines = sale['lines'];
+    if (lines is! List || lines.length != expectedItems.length) {
+      throw const FormatException('Hold print pair for review');
+    }
+    var sum = 0;
+    for (var index = 0; index < lines.length; index++) {
+      final line = lines[index];
+      final expected = expectedItems[index];
+      if (line is! Map<String, dynamic> || line['lineNumber'] != index + 1) {
+        throw const FormatException('Hold print pair for review');
+      }
+      final quantity = line['quantity'];
+      final unit = line['unitPriceSen'];
+      final lineTotal = line['lineTotalSen'];
+      final name = line['name'];
+      final lineModifiers = _modifierObjects(line['modifiers']);
+      if (quantity is! int ||
+          unit is! int ||
+          lineTotal is! int ||
+          !_money(unit) ||
+          !_money(lineTotal) ||
+          name != expected['name'] ||
+          quantity != expected['quantity'] ||
+          !_sameStrings(lineModifiers, expected['modifiers'] as List<String>) ||
+          unit * quantity != lineTotal) {
+        throw const FormatException('Hold print pair for review');
+      }
+      sum += lineTotal;
+      if (sum > _maxMoney) {
+        throw const FormatException('Hold print pair for review');
+      }
+    }
+    if (sum != receipt.totalSen) {
       throw const FormatException('Hold print pair for review');
     }
     return pair;
@@ -133,23 +193,121 @@ class StationClient {
     final tender = result['tenderedSen'];
     final change = result['changeSen'];
     final total = result['totalSen'];
-    if (result['practice'] != true ||
+    if (!_isUuid(requestId) ||
+        !_shift.hasMatch(shiftId) ||
+        result['practice'] != true ||
         result['status'] != 'paid' ||
         result['requestId'] != requestId ||
         result['shiftId'] != shiftId ||
         result['outletId'] != 'outlet-${profile.installation}' ||
         receipt is! String ||
-        !RegExp(r'^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$')
-            .hasMatch(receipt) ||
+        !_isUuid(receipt) ||
         tender is! int ||
         total is! int ||
         total <= 0 ||
+        !_money(total) ||
+        !_money(tender) ||
         change is! int ||
         change < 0 ||
+        !_money(change) ||
         tender - total != change) {
       throw const FormatException('Unverified practice receipt');
     }
     return (receiptId: receipt, totalSen: total, changeSen: change);
+  }
+
+  static bool _isUuid(String value) => _uuid.hasMatch(value);
+  static bool _money(int value) => value >= 0 && value <= _maxMoney;
+  static bool _printable(Object? value) =>
+      value is String &&
+      value.isNotEmpty &&
+      value.length <= 96 &&
+      value.trim().isNotEmpty &&
+      value.codeUnits.every((unit) => unit >= 0x20 && unit <= 0x7e);
+
+  static List<String> _modifierNames(Object? value) {
+    if (value is! List || value.length > 10) {
+      throw const FormatException('Hold print pair for review');
+    }
+    final names = <String>[];
+    for (final modifier in value) {
+      if (modifier is! String || !_printable(modifier)) {
+        throw const FormatException('Hold print pair for review');
+      }
+      names.add(modifier);
+    }
+    return names;
+  }
+
+  static List<String> _modifierObjects(Object? value) {
+    if (value is! List || value.length > 10) {
+      throw const FormatException('Hold print pair for review');
+    }
+    final names = <String>[];
+    for (final modifier in value) {
+      if (modifier is! Map<String, dynamic> || !_printable(modifier['name'])) {
+        throw const FormatException('Hold print pair for review');
+      }
+      names.add(modifier['name'] as String);
+    }
+    return names;
+  }
+
+  static bool _sameStrings(List<String> left, List<String> right) {
+    if (left.length != right.length) return false;
+    for (var index = 0; index < left.length; index++) {
+      if (left[index] != right[index]) return false;
+    }
+    return true;
+  }
+
+  static List<Map<String, Object>> _kitchenProof(Map<String, dynamic> ticket) {
+    final orderNumber = ticket['orderNumber'];
+    final items = ticket['items'];
+    if (ticket['schemaVersion'] != 1 ||
+        ticket['type'] != 'order.updated' ||
+        ticket['stage'] != 'queued' ||
+        ticket['revision'] != 1 ||
+        orderNumber is! String ||
+        !_orderNumber.hasMatch(orderNumber) ||
+        items is! List ||
+        items.isEmpty ||
+        items.length > 50) {
+      throw const FormatException('Hold print pair for review');
+    }
+    final projected = <Map<String, Object>>[];
+    var printLines = 2;
+    for (final item in items) {
+      if (item is! Map<String, dynamic> || item.length != 3) {
+        throw const FormatException('Hold print pair for review');
+      }
+      final quantity = item['quantity'];
+      final name = item['name'];
+      final modifiers = _modifierNames(item['modifiers']);
+      if (quantity is! int ||
+          quantity < 1 ||
+          quantity > 999 ||
+          name is! String ||
+          !_printable(name)) {
+        throw const FormatException('Hold print pair for review');
+      }
+      final width = 32 - '$quantity x '.length;
+      printLines += (name.length + width - 1) ~/ width;
+      for (final modifier in modifiers) {
+        printLines += (modifier.length + 27) ~/ 28;
+      }
+      projected.add({
+        'quantity': quantity,
+        'name': name,
+        'modifiers': modifiers,
+      });
+    }
+    // Two heading lines are followed by every wrapped item/modifier and one
+    // closing line. Refuse an unexpected print expansion before admitting it.
+    if (++printLines > 120) {
+      throw const FormatException('Hold print pair for review');
+    }
+    return projected;
   }
 
   Future<int> quote(

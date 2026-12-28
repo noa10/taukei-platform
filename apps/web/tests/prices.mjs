@@ -28,7 +28,12 @@ try {
         res.on('end',()=>resolve({status:res.statusCode,body,contentType:'application/json'}))
       }).on('error',reject).end(r.postData())
     })
-    assert.equal(result.status,stale?409:200)
+    const expected=stale?409:200
+    if(result.status!==expected){
+      const message=`Expected HTTP ${expected}, received ${result.status}`
+      await route.fulfill({status:500,contentType:'application/json',body:JSON.stringify({message})})
+      throw Error(message)
+    }
     if(url.pathname.endsWith('/inspection')&&drop){
       drop=false
       return route.abort()
