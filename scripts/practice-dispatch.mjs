@@ -1,0 +1,62 @@
+// Trusted practice receipt and kitchen projection only. No guest input or printer addresses.
+import assert from 'node:assert/strict'
+import {kitchenProof,render} from './receipt-connector.mjs'
+
+export function practiceJobs(scope,sale,ticket){
+  const uuid=/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
+  const site=scope.site
+  assert.match(site,/^[a-z][a-z0-9-]{2,31}$/)
+  assert.equal(sale.installationId,site)
+  assert.equal(sale.outletId,'outlet-'+site)
+  assert.match(scope.requestId,uuid)
+  assert.equal(sale.requestId,scope.requestId)
+  assert.match(scope.shiftId,/^[a-zA-Z0-9_-]{1,100}$/)
+  assert.equal(sale.shiftId,scope.shiftId)
+  assert.equal(sale.practice,true)
+  assert.equal(sale.status,'paid')
+  const ids=[sale.orderId,sale.receiptId,sale.saleId,ticket.eventId,sale.requestId]
+  for(const id of ids)assert.match(id,uuid)
+  assert.equal(new Set(ids).size,ids.length)
+  assert.equal(ticket.orderId,sale.orderId)
+  assert.equal(ticket.orderNumber,sale.orderNumber)
+  kitchenProof(ticket)
+  const money=n=>Number.isSafeInteger(n)&&n>=0&&n<=2147483647
+  assert.ok([sale.totalSen,sale.tenderedSen,sale.changeSen].every(money))
+  assert.equal(sale.tenderedSen-sale.changeSen,sale.totalSen)
+  let total=0
+  assert.deepEqual(sale.lines.map((line,index)=>{
+    assert.equal(line.lineNumber,index+1)
+    assert.ok(money(line.unitPriceSen)&&money(line.lineTotalSen))
+    assert.equal(line.unitPriceSen*line.quantity,line.lineTotalSen)
+    total+=line.lineTotalSen
+    return {quantity:line.quantity,name:line.name,modifiers:line.modifiers.map(m=>m.name)}
+  }),ticket.items)
+  assert.equal(total,sale.totalSen)
+  assert.deepEqual(sale,scope.authority.sale)
+  assert.equal(ticket.eventId,scope.authority.eventId)
+  assert.equal(ticket.createdAt,scope.authority.createdAt)
+  const receipt={site,id:sale.receiptId,document:{channel:'counter',amountSen:total,receipt:sale.receiptId}}
+  render(receipt,site)
+  return [receipt,{site,id:sale.orderId,kind:'kitchen',document:structuredClone(ticket)}]
+}
+
+// Each row freezes both outputs. The mock sink owns a separate, non-restored
+// journal. A restored producer must never restore or recreate the sink.
+export function admitPair(db,scope,sale,ticket,routes){
+  const [receipt,kitchen]=practiceJobs(scope,sale,ticket)
+  assert.match(routes.receipt,/^[a-z0-9-]{1,48}$/)
+  assert.match(routes.kitchen,/^[a-z0-9-]{1,48}$/)
+  assert.notEqual(routes.receipt,routes.kitchen)
+  db.exec('PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; BEGIN IMMEDIATE')
+  try{
+    db.prepare('INSERT INTO pairs VALUES (?,?,?,?,?,?,?,?)').run(
+      scope.site,scope.requestId,receipt.id,kitchen.id,routes.receipt,routes.kitchen,
+      render(receipt,scope.site),kitchenProof(kitchen.document))
+    db.exec('COMMIT')
+  }catch(error){db.exec('ROLLBACK');throw error}
+}
+
+export const practiceSchema=`CREATE TABLE pairs(
+ site TEXT NOT NULL, request TEXT NOT NULL, receipt TEXT UNIQUE NOT NULL, kitchen TEXT UNIQUE NOT NULL,
+ counterRoute TEXT NOT NULL, kitchenRoute TEXT NOT NULL, counterBytes BLOB NOT NULL, kitchenBytes BLOB NOT NULL,
+ PRIMARY KEY(site,request)) STRICT`

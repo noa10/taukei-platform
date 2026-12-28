@@ -328,6 +328,19 @@ if [[ ${CASH_BROWSER_TEST:-} == yes ]]; then
   for stage in queued preparing ready; do
     [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT worker_complete_event(id,'test') FROM worker_claim_events('central','test',1)") == t ]]
     psql -XAt -v ON_ERROR_STOP=1 -c "SELECT api_kitchen_tickets('central','pos.example.org','clerk',1,NULL,now())" >"$dir/ticket"
+    if [[ $stage == queued ]]; then
+      psql -XAt -v ON_ERROR_STOP=1 -f tests/practice-snapshot.sql >"$dir/before-print"
+      endpoint=/receipt
+      printf '{"requestId":"%s","shiftId":"morning"}' "$rid" >"$dir/body"
+      expect_status 200 till pos.example.org
+      psql -XAt -v ON_ERROR_STOP=1 -v rid="$rid" -v pin="$TAUKEI_MTLS_PINS" -f tests/practice-authority.sql >"$dir/authority"
+      cp "$dir/resp" "$dir/first-sale"
+      cp "$dir/ticket" "$dir/first-ticket"
+      node tests/practice-dispatch.mjs "$dir" "$rid"
+      psql -XAt -v ON_ERROR_STOP=1 -f tests/practice-snapshot.sql >"$dir/after-print"
+      cmp "$dir/before-print" "$dir/after-print"
+      echo "Financial, kitchen, outbox and sequence snapshots unchanged"
+    fi
     node --input-type=module - "$dir/ticket" "$stage" <<'JS'
 import {kitchenProof} from './scripts/receipt-connector.mjs'
 import {readFileSync} from 'node:fs'
@@ -350,6 +363,10 @@ JS
   endpoint=/practice
   printf '%s' '{"requestId":"00000000-0000-4000-8000-000000000058","shiftId":"morning","tenderedSen":2000}' >"$dir/body"
   expect_status 200 till pos.example.org
+  [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT worker_complete_event(id,'test') FROM worker_claim_events('central','test',1)") == t ]]
+  psql -XAt -v ON_ERROR_STOP=1 -c "SELECT t FROM api_kitchen_tickets('central','pos.example.org','clerk',1,NULL,now()) t WHERE t->>'stage'='queued'" >"$dir/ticket"
+  psql -XAt -v ON_ERROR_STOP=1 -v rid=00000000-0000-4000-8000-000000000058 -v pin="$TAUKEI_MTLS_PINS" -f tests/practice-authority.sql >"$dir/second"
+  node tests/practice-mixed.mjs "$dir" "$rid"
   for count in 2599 2600 2601; do
     verdict=$(psql -XAtq -v ON_ERROR_STOP=1 -v counted="$count" -f tests/practice-count.sql)
     echo "Practice drawer $count sen $verdict"
