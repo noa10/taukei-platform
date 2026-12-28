@@ -26,7 +26,8 @@ internal object StationIdentity {
         val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, provider)
         generator.initialize(KeyGenParameterSpec.Builder(name, KeyProperties.PURPOSE_SIGN)
             .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-            .setDigests(KeyProperties.DIGEST_SHA256)
+            // Conscrypt supplies the precomputed TLS handshake digest to ECDSA.
+            .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_NONE)
             .build())
         generator.generateKeyPair()
         return open(site).certificate.publicKey.encoded
