@@ -390,3 +390,24 @@ test('retained reservations survive reopen, changed attempts and competing handl
   assert.throws(()=>c.reserve(entry),/Wrong retention/)
   c.close()
 })
+
+test('abrupt loss after retention commit holds the same slip with fresh IDs',t=>{
+  const dir=mkdtempSync(tmpdir()+'/reservation-')
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const file=dir+'/spent',key=provisionRetention(file)
+  const entry={kind:'receipt',requestId:randomUUID(),target:id,attempt:randomUUID()}
+  const result=spawnSync(process.execPath,['--input-type=module','-e',`
+    import {retention} from '${new URL('../scripts/practice-retention.mjs',import.meta.url)}'
+    const store=retention('spent','${key}')
+    store.reserve(${JSON.stringify(entry)})
+    process.kill(process.pid,'SIGKILL')
+  `],{cwd:dir,timeout:5000})
+  assert.equal(result.signal,'SIGKILL',result.stderr.toString())
+  const store=retention(file,key)
+  try{
+    const fresh={...entry,target:randomUUID(),attempt:randomUUID()}
+    assert.throws(()=>store.reserve(fresh),/UNIQUE/)
+    store.reserve({...fresh,kind:'kitchen'})
+    assert.throws(()=>store.reserve({...fresh,kind:'kitchen'}),/UNIQUE/)
+  }finally{store.close()}
+})
