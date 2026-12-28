@@ -51,8 +51,11 @@ for(const job of jobs){
   const claimed={...job,route,claimed_by:'test',attempt:randomUUID()}
   const chunks=[]
   let connections=0
+  let ended
+  const received=new Promise(resolve=>{ended=resolve})
   const server=createServer(socket=>{
     connections++
+    socket.once('end',ended)
     socket.setTimeout(5000,()=>socket.destroy())
     socket.on('data',chunk=>chunks.push(chunk))
   })
@@ -64,6 +67,10 @@ for(const job of jobs){
   },scope.site,job.id,route,()=>loopback(server.address().port),job.kind)
   try{
     await assert.rejects(send(),/lost stop/)
+    // Local socket close may precede the server accepting the connection.
+    await Promise.race([received,new Promise((_,reject)=>{
+      setTimeout(()=>reject(Error('Missing printer EOF')),6000).unref()
+    })])
   }finally{
     await new Promise(resolve=>server.close(resolve))
   }
