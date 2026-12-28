@@ -7,7 +7,7 @@ import {randomUUID} from 'node:crypto'
 import {DatabaseSync} from 'node:sqlite'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
-import {practiceSchema,practiceJobs,pairedAttempts,inspectionRecord} from '../scripts/practice-dispatch.mjs'
+import {sendPractice,fencedPort,practiceSchema,practiceJobs,pairedAttempts,inspectionRecord} from '../scripts/practice-dispatch.mjs'
 import {journal} from '../scripts/receipt-journal.mjs'
 
 const [dir,requestId]=process.argv.slice(2)
@@ -55,7 +55,22 @@ for(const job of jobs){
   const bytesAtAdmission=Buffer.from(job.kind?pair.kitchenBytes:pair.counterBytes)
   assert.equal(job.id,pair[route])
   assert.equal(route,job.kind?pair.kitchenRoute:pair.counterRoute)
-  const claimed={...job,route,claimed_by:'test',attempt:attempts[route]}
+  const claimed={...job,route,claimed_by:'clerk',attempt:attempts[route]}
+  const record={requestId,shiftId:'morning',kind:route,target:job.id,attempt:attempts[route],orderNumber:sale.orderNumber}
+  const consume=async body=>{
+    const {stdout}=await promisify(execFile)('curl',['-q','-sS','--noproxy','*','--max-time','4',
+      '--cacert',dir+'/ca.crt','--cert',dir+'/till.crt','--key',dir+'/till.key','-H','Host: pos.example.org',
+      '-H','@'+dir+'/cashier','-H','Content-Type: application/json','--data-binary',JSON.stringify(body),
+      '-w','%{http_code}','https://127.0.0.1:14351/api/v1/catalog/consume'])
+    if(!stdout.endsWith('200'))throw Error('Fence '+stdout.slice(-3))
+    return JSON.parse(stdout.slice(0,-3))
+  }
+  const sink={write:()=>assert.fail('unexpected bytes')}
+  const revoke=value=>promisify(execFile)('psql',['-X','-v','ON_ERROR_STOP=1','-c','UPDATE station_devices SET revoked='+value+' WHERE print_enabled'])
+  await revoke(true)
+  await assert.rejects(fencedPort(sink,consume,record).write([]),/Fence 403/)
+  await revoke(false)
+  await assert.rejects(consume({...record,target:randomUUID()}),/Fence 409/)
   const chunks=[]
   let connections=0
   let ended
@@ -68,10 +83,8 @@ for(const job of jobs){
   })
   server.listen(0,'127.0.0.1')
   await once(server,'listening')
-  const send=()=>db.send(async op=>{
-    if(op==='claim')return claimed
-    throw Error('lost stop')
-  },scope.site,job.id,route,()=>loopback(server.address().port),job.kind)
+  const send=()=>sendPractice(db,scope,dispatch,route,route,()=>loopback(server.address().port),
+    consume,()=>{throw Error('lost stop')})
   try{
     await assert.rejects(send(),/lost stop/)
     // Local socket close may precede the server accepting the connection.
@@ -88,10 +101,11 @@ for(const job of jobs){
   await assert.rejects(send(),/UNIQUE/)
   await db.stop(async()=>({...claimed,stopped_at:new Date().toISOString()}),scope.site,job.id)
   assert.equal(db.read(scope.site,job.id).state,'paper-unverified')
-  const record=inspectionRecord(db,dispatch,route)
+  const report=inspectionRecord(db,dispatch,route)
   assert.throws(()=>inspectionRecord(db,{...dispatch,attempts:{receipt:attempts.kitchen,kitchen:attempts.receipt}},route))
-  writeFileSync(dir+'/'+route+'.json',JSON.stringify(record))
+  writeFileSync(dir+'/'+route+'.json',JSON.stringify(report))
   assert.equal(connections,1)
+  await assert.rejects(fencedPort(sink,consume,record).write([]),/Fence 409/)
 }
 db.close()
 // Roll back the producer only. The output boundary retains independent history.

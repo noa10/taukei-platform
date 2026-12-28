@@ -9,10 +9,17 @@ REVOKE ALL ON practice_receipts FROM PUBLIC,taukei_app;
 CREATE TABLE practice_attempts (
   site_id text, request_id uuid, kind text CHECK(kind IN ('receipt','kitchen')),
   attempt uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  consumed_at timestamptz,
   PRIMARY KEY(site_id,request_id,kind),
   FOREIGN KEY(site_id,request_id) REFERENCES station_print_pairs
 );
 REVOKE ALL ON practice_attempts FROM PUBLIC,taukei_app;
+-- Administrator assigns a distinct, inspection-only enrollment.
+CREATE TABLE practice_witnesses (
+  site_id text, fingerprint text, PRIMARY KEY(site_id,fingerprint),
+  FOREIGN KEY(site_id,fingerprint) REFERENCES station_devices
+);
+REVOKE ALL ON practice_witnesses FROM PUBLIC,taukei_app;
 CREATE TABLE practice_inspections (
   attempt uuid NOT NULL UNIQUE REFERENCES practice_attempts(attempt),
   site_id text, request_id uuid, kind text CHECK(kind IN ('receipt','kitchen')),
@@ -34,12 +41,30 @@ DECLARE
   ticket jsonb; basket jsonb; sale jsonb; expected jsonb; fp text;
 BEGIN
   IF site IS DISTINCT FROM 'central' OR hostname IS DISTINCT FROM 'pos.example.org'
-     OR op IS NULL OR op NOT IN ('practice','receipt','dispatch','inspection')
+     OR op IS NULL OR op NOT IN ('practice','receipt','dispatch','inspection','consume')
      OR (op<>'inspection' AND actor IS DISTINCT FROM 'clerk') THEN
     RAISE EXCEPTION 'STAFF_FORBIDDEN';
   END IF;
   PERFORM station_command(site,hostname,actor,ver,pin,'catalog','{}');
   PERFORM pg_advisory_xact_lock(hashtextextended(site||rid::text,0));
+  IF op='consume' THEN
+    -- Single-use external fence. A lost response permanently holds this attempt.
+    PERFORM FROM station_quotes sq JOIN station_devices d USING(site_id,fingerprint)
+      JOIN shifts sh ON sh.id=sq.shift_key AND sh.staff_id=sq.actor_id AND sh.outlet_id=d.outlet_id
+      WHERE sq.site_id=site AND sq.request_id=rid AND sq.actor_id=actor
+        AND sq.shift_key=args->>'shiftId' AND sh.closed_at IS NULL AND d.fingerprint=pin
+        AND d.print_enabled AND d.enrolled_by=d.authorized_owner AND NOT d.revoked FOR SHARE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
+    UPDATE practice_attempts a SET consumed_at=clock_timestamp()
+      FROM station_print_pairs j,practice_receipts r
+      WHERE j.site_id=site AND j.request_id=rid AND j.claimed_at IS NOT NULL
+        AND r.site_id=site AND r.request_id=rid AND r.result->>'orderNumber'=args->>'orderNumber'
+        AND a.site_id=site AND a.request_id=rid AND a.kind=args->>'kind'
+        AND a.attempt::text=args->>'attempt' AND a.consumed_at IS NULL
+        AND args->>'target'=CASE a.kind WHEN 'receipt' THEN j.receipt_id::text ELSE j.order_id::text END;
+    IF NOT FOUND THEN RAISE EXCEPTION 'REQUEST_INCOMPLETE'; END IF;
+    RETURN jsonb_build_object('attempt',args->>'attempt','target',args->>'target','kind',args->>'kind');
+  END IF;
   IF op='inspection' THEN
     -- An observation never unlocks the printer or changes a financial record.
     IF taukei_auth_context(site,hostname,actor,ver,NULL,clock_timestamp())->>'role'
@@ -49,15 +74,19 @@ BEGIN
       JOIN shifts sh ON sh.id=sq.shift_key AND sh.staff_id=sq.actor_id AND sh.outlet_id=d.outlet_id
       WHERE sq.site_id=site AND sq.request_id=rid AND sq.actor_id<>actor
         AND sq.shift_key=args->>'shiftId' AND sh.closed_at IS NULL
-        AND d.fingerprint=pin AND d.authorized_owner=actor AND d.enrolled_by=actor
+        AND d.fingerprint<>pin AND d.authorized_owner=actor AND d.enrolled_by=actor
         AND d.print_enabled AND NOT d.revoked FOR SHARE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
+    PERFORM FROM practice_witnesses w JOIN station_devices d USING(site_id,fingerprint)
+      WHERE w.site_id=site AND w.fingerprint=pin AND d.enrolled_by=actor AND d.authorized_owner=actor
+        AND NOT d.print_enabled AND NOT d.price_editor AND NOT d.revoked FOR SHARE;
     IF NOT FOUND THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
     PERFORM FROM station_print_pairs j WHERE j.site_id=site AND j.request_id=rid
       AND j.claimed_at IS NOT NULL
       AND EXISTS (SELECT FROM practice_receipts r WHERE r.site_id=site AND r.request_id=rid
         AND r.result->>'orderNumber'=args->>'orderNumber')
       AND EXISTS (SELECT FROM practice_attempts a WHERE a.site_id=site AND a.request_id=rid
-        AND a.kind=args->>'kind' AND a.attempt::text=args->>'attempt')
+        AND a.consumed_at IS NOT NULL AND a.kind=args->>'kind' AND a.attempt::text=args->>'attempt')
       AND args->>'target'=CASE args->>'kind'
         WHEN 'receipt' THEN j.receipt_id::text WHEN 'kitchen' THEN j.order_id::text END
       FOR SHARE;

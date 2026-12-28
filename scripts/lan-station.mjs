@@ -1,6 +1,7 @@
 // One journal per physical printer. Never choose a host or a command from job data.
 import {spawn} from 'node:child_process'
 import {isIPv4} from 'node:net'
+import {sendPractice} from './practice-dispatch.mjs'
 import {journal} from './receipt-journal.mjs'
 import {testPrinter} from './receipt-connector.mjs'
 
@@ -30,9 +31,16 @@ export function lanStation(file,site,ip,{create=false,witness,anchor,transport='
   if(transport!=='tcp'&&!(transport==='mac-nc'&&process.platform==='darwin'))throw Error('Invalid transport')
   const db=journal(file,{create,witness,anchor})
   const route=ip+':9100'
+  const connect=()=>transport==='tcp'?testPrinter(ip):macPort(ip)
   return {
-    send:(call,id,kind='receipt')=>db.send(call,site,id,route,
-      ()=>transport==='tcp'?testPrinter(ip):macPort(ip),kind),
+    async send(call,id,kind='receipt'){
+      if(site==='central')throw Error('Practice dispatch requires a fresh decision')
+      return db.send(call,site,id,route,connect,kind)
+    },
+    async practice(scope,pair,kind,consume,stop){
+      if(!anchor||!witness||site!==scope.site)throw Error('Protected station required')
+      return sendPractice(db,scope,pair,kind,route,connect,consume,stop)
+    },
     status(id){
       const row=db.read(site,id)
       if(row&&row.route!==route)throw Error('Printer mismatch')

@@ -352,3 +352,16 @@ test('removing the open anchor prevents a claim',async t=>{
   await assert.rejects(db.send(()=>assert.fail(),'a',id,'printer',()=>assert.fail()),{code:'ENOENT'})
   db.close()
 })
+
+import {fencedPort} from '../scripts/practice-dispatch.mjs'
+test('lost or mismatched consume replies hold the transport without retry',async()=>{
+  const record={attempt:randomUUID(),target:id,kind:'receipt'}
+  for(const decide of [()=>{throw Error('lost')},()=>({...record,target:randomUUID()})]){
+    let calls=0,writes=0
+    const port=fencedPort({write(){writes++}},()=>{calls++;return decide()},record)
+    await assert.rejects(port.write(Buffer.from('test')))
+    await assert.rejects(port.write(Buffer.from('test')))
+    assert.equal(calls,1)
+    assert.equal(writes,0)
+  }
+})

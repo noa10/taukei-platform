@@ -84,3 +84,34 @@ export function inspectionRecord(db,pair,kind){
     throw Error('Order mismatch')
   return {site,orderNumber,requestId:sale.requestId,shiftId:sale.shiftId,kind,target,attempt:row.attempt}
 }
+
+// Request a fresh single-use decision after connection and immediately before
+// handing bytes to the transport. Never cache a decision or retry a lost reply.
+export function fencedPort(port,consume,record){
+  let used=false
+  const expected={attempt:record.attempt,target:record.target,kind:record.kind}
+  return {
+    close:()=>port.close(),
+    async write(bytes){
+      assert.equal(used,false)
+      used=true
+      assert.deepEqual(await consume({...record}),expected)
+      await port.write(bytes)
+    }
+  }
+}
+
+// Bind the decision to the same verified projection written to the journal.
+export function sendPractice(db,scope,pair,kind,route,connect,consume,stop){
+  assert.equal(scope.site,'central')
+  assert.equal(pair.installationId,scope.site)
+  assert.ok(kind==='receipt'||kind==='kitchen')
+  assert.equal(typeof consume,'function')
+  const attempt=pairedAttempts(pair)[kind]
+  const job=practiceJobs(scope,pair.sale,pair.ticket)[kind==='receipt'?0:1]
+  const record={requestId:scope.requestId,shiftId:scope.shiftId,kind,target:job.id,
+    attempt,orderNumber:pair.sale.orderNumber}
+  const claimed={...job,route,attempt,claimed_by:'clerk'}
+  const call=(op,data)=>op==='claim'?claimed:stop(data)
+  return db.send(call,scope.site,job.id,route,async()=>fencedPort(await connect(),consume,record),kind)
+}

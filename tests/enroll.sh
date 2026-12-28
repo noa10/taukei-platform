@@ -300,7 +300,8 @@ if [[ ${CASH_BROWSER_TEST:-} == yes ]]; then
   wait "$pid" 2>/dev/null || true
   psql -X -v ON_ERROR_STOP=1 -f tests/practice-cash.sql
   psql -X -v ON_ERROR_STOP=1 -c 'UPDATE station_devices SET revoked=false; UPDATE menu_items SET price_sen=500'
-  TAUKEI_CASH_LAB=synthetic node apps/api/dist/main.js >"$dir/cash.log" 2>&1 &
+  witness=$(openssl x509 -in "$dir/other.crt" -noout -fingerprint -sha256|cut -d= -f2)
+  TAUKEI_MTLS_PINS="$TAUKEI_MTLS_PINS,$witness" TAUKEI_CASH_LAB=synthetic node apps/api/dist/main.js >"$dir/cash.log" 2>&1 &
   pid=$!
   for i in {1..50};do grep -q api_started "$dir/cash.log" && break; sleep .1;done
   grep -q api_started "$dir/cash.log"
@@ -361,7 +362,7 @@ SQL
     printf '{"requestId":"%s","shiftId":"morning","kind":"%s","target":"%s","observed":"%s","attempt":"%s","orderNumber":"%s"}' \
       "$rid" "$1" "$2" "$3" "${5:-$attempt}" "${6:-$paper_number}" >"$dir/body"
     endpoint=/inspection
-    expect_status "$4" till pos.example.org
+    expect_status "$4" "${inspector:-other}" pos.example.org
   }
   cp "$dir/h" "$dir/cashier"
   reviewer_token(){
@@ -370,6 +371,14 @@ SQL
   }
   reviewer_token
   cp "$dir/reviewer" "$dir/h"
+  psql -X -v ON_ERROR_STOP=1 -v pin="$witness" <<'SQL'
+INSERT INTO station_devices(site_id,outlet_id,fingerprint,challenge_hash,authorized_owner,expires_at,enrolled_at,enrolled_by)
+VALUES ('central','outlet-central',:'pin',sha256(gen_random_uuid()::text::bytea),'owner-central',now()+interval '1 minute',now(),'owner-central');
+SQL
+  inspection receipt "$paper_receipt" complete 403
+  psql -X -v ON_ERROR_STOP=1 -v pin="$witness" <<'SQL'
+INSERT INTO practice_witnesses VALUES ('central',:'pin');
+SQL
   inspection receipt "$paper_receipt" complete 409
   cp "$dir/cashier" "$dir/h"
   for stage in queued preparing ready; do
@@ -401,6 +410,7 @@ SQL
       kitchen_attempt=$(psql -XAtc "SELECT attempt FROM practice_attempts WHERE kind='kitchen'")
       inspection receipt "$paper_receipt" complete 403
       cp "$dir/reviewer" "$dir/h"
+      inspector=till inspection receipt "$paper_receipt" complete 403
       inspection receipt "$paper_receipt" complete 409 "$kitchen_attempt"
       inspection kitchen "$paper_order" complete 409 "$kitchen_attempt" "9$paper_number"
       inspection receipt "$paper_order" complete 409

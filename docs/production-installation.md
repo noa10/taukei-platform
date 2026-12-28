@@ -105,14 +105,30 @@ With the browser cash fixture enabled, tests/enroll.sh recovers the first receip
 
 The integration test simulates two printer routes. Each local write finishes before the stop acknowledgement is lost. Reopening the journal can finish the stop without writing again. Paper remains unverified. The simulation does not establish atomic delivery across printers, physical delivery, a production print queue or authority to settle cash. Never expose the fixture queries to the app role.
 
+### Last check before a practice print
+
+Use the Central LAN adapter's `practice(scope,pair,kind,consume,stop)` with
+both journal copies and the generation anchor. The caller supplies a trusted
+projection, an authenticated consume callback and a stop acknowledgement.
+For each document the till independently posts the six inspection fields
+except observed to /api/v1/catalog/consume over mutual TLS. A successful
+decision spends that attempt before the transport writes. A missing, denied
+or mismatched reply requires investigation. Never retry or cache permission.
+
+This protects against restoring local copies while the database retains its
+history. Restoring both the server and the station can lose this protection.
+Revocation after the decision cannot recall bytes. A second certificate does
+not establish physical separation or prove that someone checked the paper.
+
 ### Practice paper inspection
 
 The disposable cash lab accepts POST /api/v1/catalog/inspection with
 `requestId`, `shiftId`, `kind` (receipt or kitchen), `target` (receipt UUID
 or order UUID respectively), `orderNumber`, `attempt` (the per-document UUID from dispatch) and `observed` (complete, missing, partial,
 duplicate or uncertain). The enrolling owner must authenticate separately
-from the cashier on the same enrolled, print-enabled station. Only claimed
-pairs in an open shift are eligible. The first observation for each document
+from the cashier using another enrolled certificate listed in practice_witnesses.
+That device must lack print and price grants. The original till must retain its
+print grant. Only consumed attempts in an open shift are eligible. The first observation for each document
 is retained. Identical submissions return the original record. A conflict
 requires manual review. The endpoint never sends bytes, clears a disputed
 journal, reopens a claim, or changes the financial ledger. A reported

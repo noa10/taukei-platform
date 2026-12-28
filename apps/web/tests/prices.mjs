@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs'
 import {request} from 'node:https'
 import assert from 'node:assert/strict'
 
+const device=process.argv[3]==='inspect'?'other':'till'
 const fixture=name=>readFileSync(process.argv[2]+'/'+name)
 const browser=await chromium.launch({channel:'chrome',headless:true})
 try {
@@ -19,7 +20,7 @@ try {
     // The test adapter supplies the disposable TLS credentials and loopback routing.
     const result=await new Promise((resolve,reject)=>{
       request({host:'127.0.0.1',port:14351,servername:url.hostname,path:url.pathname,
-        method:r.method(),ca:fixture('ca.crt'),cert:fixture('till.crt'),key:fixture('till.key'),
+        method:r.method(),ca:fixture('ca.crt'),cert:fixture(device+'.crt'),key:fixture(device+'.key'),
         headers:{host:url.hostname,authorization:r.headers().authorization,'content-type':'application/json'}
       },res=>{
         let body=''
