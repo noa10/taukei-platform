@@ -22,12 +22,13 @@ export async function start() {
     if (req.headers.host !== new URL(origin).host) return send(403, 'origin')
     const pair = req.headers.cookie?.split('; ').find(v => v.startsWith(cookie + '='))
     let guest = pair?.slice(cookie.length + 1)
-    if (req.method === 'GET' && req.url === '/') {
+    if (req.method === 'GET' && (req.url === '/' || req.url === '/session')) {
       if (!guests.has(guest)) {
         guest = randomUUID()
         guests.set(guest, randomUUID())
         res.setHeader('Set-Cookie', cookie+'='+guest+'; HttpOnly; SameSite=Strict; Path=/')
       }
+      if (req.url === '/session') return send(200, guests.get(guest))
       res.writeHead(200, {'Content-Type':'text/html; charset=utf-8'})
       return res.end(page.toString().replace('SESSION_SCOPE', guests.get(guest)))
     }

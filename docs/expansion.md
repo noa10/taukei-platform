@@ -59,3 +59,9 @@ The fixture uses READ COMMITTED and a shared booking and cancellation cutoff for
 After a frozen pnpm install, run `bash tests/pickup-lab.sh --web` with Chrome and PostgreSQL 18 tools installed. This starts a loopback HTTP fixture and two isolated Chrome sessions against a fresh PostgreSQL cluster. No merchant API, real outlet or external booking is involved.
 
 The browser displays available synthetic slots and the current guest's history. The server derives the guest from an opaque session cookie. Requests also carry a per-session scope so a retry cannot silently change owners. A lost reply keeps the original request key in tab storage across reload. Losing the cookie blocks replay and requires manual follow-up. These are temporary test identities. Account recovery, actual slot times and operator policy remain open.
+
+## Flutter guest rehearsal
+
+In tests/pickup/flutter run `flutter pub get`, `flutter analyze` and `flutter test`. The screen accepts the guest client's run method as its request callback. From the repository root run `bash tests/pickup-lab.sh --mobile` with Dart, Chrome, frozen workspace dependencies and PostgreSQL 18 utilities.
+
+The widget test uses a simulated transport. The integration test launches fresh Dart processes with the same private scratch journal, deliberately discards committed replies and transfers a synthetic session to Chrome for comparison. The journal contains temporary test credentials. Keep it inside the disposable lab. This does not verify device storage, real account recovery or a signed customer build.

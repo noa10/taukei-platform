@@ -26,6 +26,10 @@ expect(){
   [[ $actual == "$2" ]] || { echo "$1 returned $actual, expected $2" >&2; exit 1; }
 }
 sql -f tests/pickup-lab.sql
+if [[ ${1:-} == --mobile ]]; then
+  node tests/pickup/mobile.mjs
+  exit 0
+fi
 if [[ ${1:-} == --web ]]; then
   node tests/pickup/browser.mjs
   exit 0
