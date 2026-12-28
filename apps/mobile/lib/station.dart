@@ -6,6 +6,9 @@ import 'package:flutter/services.dart';
 
 import 'release_profile.dart';
 
+/// Original checkout values retained by the caller before submission.
+typedef PracticeAmounts = ({int totalSen, int tenderedSen});
+
 /// Qualification only. No settlement or automatic retries.
 class StationClient {
   static final RegExp _uuid = RegExp(
@@ -90,12 +93,13 @@ class StationClient {
     String bearer,
     String requestId,
     String shiftId,
+    PracticeAmounts expected,
   ) async {
     final result = await _send(bearer, 'receipt', {
       'requestId': requestId,
       'shiftId': shiftId,
     });
-    return _verifyReceipt(result, requestId, shiftId);
+    return _verifyReceipt(result, requestId, shiftId, expected);
   }
 
   /// Destructive read. Hold on any error, including an ambiguous timeout.
@@ -104,7 +108,17 @@ class StationClient {
     String requestId,
     String shiftId,
     String expectedReceipt,
+    PracticeAmounts expected,
   ) async {
+    if (!_isUuid(requestId) ||
+        !_isUuid(expectedReceipt) ||
+        requestId == expectedReceipt ||
+        !_shift.hasMatch(shiftId) ||
+        expected.totalSen <= 0 ||
+        expected.tenderedSen < expected.totalSen ||
+        !_money(expected.tenderedSen)) {
+      throw const FormatException('Invalid practice claim');
+    }
     final pair = await _send(bearer, 'dispatch', {
       'receiptId': expectedReceipt,
       'requestId': requestId,
@@ -124,7 +138,7 @@ class StationClient {
     if (sale is! Map<String, dynamic> || ticket is! Map<String, dynamic>) {
       throw const FormatException('Hold print pair for review');
     }
-    final receipt = _verifyReceipt(sale, requestId, shiftId);
+    final receipt = _verifyReceipt(sale, requestId, shiftId, expected);
     final orderId = sale['orderId'];
     final saleId = sale['saleId'];
     final eventId = ticket['eventId'];
@@ -142,7 +156,16 @@ class StationClient {
           eventId,
           requestId,
         ].every(_isUuid) ||
-        {orderId, receipt.receiptId, saleId, eventId, requestId}.length != 5 ||
+        {
+              orderId,
+              receipt.receiptId,
+              saleId,
+              eventId,
+              requestId,
+              ids['receipt'],
+              ids['kitchen'],
+            }.length !=
+            7 ||
         ticket['orderId'] != orderId ||
         ticket['orderNumber'] != orderNumber) {
       throw const FormatException('Hold print pair for review');
@@ -190,6 +213,7 @@ class StationClient {
     Map<String, dynamic> result,
     String requestId,
     String shiftId,
+    PracticeAmounts expected,
   ) {
     final receipt = result['receiptId'];
     final tender = result['tenderedSen'];
@@ -204,6 +228,8 @@ class StationClient {
         result['outletId'] != 'outlet-${profile.installation}' ||
         receipt is! String ||
         !_isUuid(receipt) ||
+        total != expected.totalSen ||
+        tender != expected.tenderedSen ||
         tender is! int ||
         total is! int ||
         total <= 0 ||
@@ -332,6 +358,7 @@ class StationClient {
         result['currency'] != 'MYR' ||
         total is! int ||
         total <= 0 ||
+        !_money(total) ||
         expiry == null ||
         !expiry.isAfter(DateTime.now())) {
       throw const FormatException('Quote unavailable');

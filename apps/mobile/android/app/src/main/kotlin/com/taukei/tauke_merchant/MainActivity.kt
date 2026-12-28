@@ -27,11 +27,12 @@ class MainActivity : FlutterActivity() {
                 result.notImplemented()
                 return@setMethodCallHandler
             }
-            val site = call.argument<String>("site")
-            val host = call.argument<String>("host")
-            val op = call.argument<String>("op")
-            val bearer = call.argument<String>("bearer")
-            val body = call.argument<ByteArray>("body")
+            val args = call.arguments as? Map<*, *>
+            val site = args?.get("site") as? String
+            val host = args?.get("host") as? String
+            val op = args?.get("op") as? String
+            val bearer = args?.get("bearer") as? String
+            val body = args?.get("body") as? ByteArray
             if (site == null || host == null || op == null || bearer == null || body == null) {
                 result.error("INVALID","Malformed station request",null)
                 return@setMethodCallHandler

@@ -21,6 +21,7 @@ class _TestRoute extends HttpOverrides {
 }
 
 void main() {
+  const expected = (totalSen: 1300, tenderedSen: 2000);
   TestWidgetsFlutterBinding.ensureInitialized();
   test('hardware channel rejects mixed or missing print attempts', () async {
     const channel = MethodChannel('taukei/station');
@@ -75,6 +76,7 @@ void main() {
     );
     for (final bad in [
       {...quote, 'totalSen': -1},
+      {...quote, 'totalSen': 2147483648},
       {...quote, 'outletId': 'other'},
       {...quote, 'expiresAt': 123},
       {...quote, 'expiresAt': '2020-01-01T00:00:00.000Z'},
@@ -99,7 +101,7 @@ void main() {
     ]) {
       attempts = bad;
       await expectLater(
-        client.claimPracticePair('clerk', rid, 'morning', id),
+        client.claimPracticePair('clerk', rid, 'morning', id, expected),
         throwsA(
           isA<FormatException>().having(
             (e) => e.message,
@@ -162,12 +164,17 @@ void main() {
     dispatched = validPair();
     receiptResponse = validPair()['sale'];
     expect(
-      (await client.practiceReceipt('clerk', rid, 'morning')).receiptId,
+      (await client.practiceReceipt(
+        'clerk',
+        rid,
+        'morning',
+        expected,
+      )).receiptId,
       id,
     );
     receiptResponse = {...validPair()['sale'], 'changeSen': 701};
     await expectLater(
-      client.practiceReceipt('clerk', rid, 'morning'),
+      client.practiceReceipt('clerk', rid, 'morning', expected),
       throwsA(
         isA<FormatException>().having(
           (e) => e.message,
@@ -177,10 +184,12 @@ void main() {
       ),
     );
     expect(
-      await client.claimPracticePair('clerk', rid, 'morning', id),
+      await client.claimPracticePair('clerk', rid, 'morning', id, expected),
       validPair(),
     );
     final mutations = <void Function(Map<String, dynamic>)>[
+      (p) => p['attempts']['receipt'] = id,
+      (p) => p['sale'].addAll({'tenderedSen': 3000, 'changeSen': 1700}),
       (p) => p['sale']['saleId'] = p['sale']['orderId'],
       (p) => p['ticket']['schemaVersion'] = 2,
       (p) => p['ticket']['items'][0]['quantity'] = 1,
@@ -194,7 +203,7 @@ void main() {
       mutate(pair);
       dispatched = pair;
       await expectLater(
-        client.claimPracticePair('clerk', rid, 'morning', id),
+        client.claimPracticePair('clerk', rid, 'morning', id, expected),
         throwsA(isA<FormatException>()),
       );
     }
@@ -241,12 +250,17 @@ void main() {
       try {
         final rid = Platform.environment['PRACTICE_REQUEST'];
         if (rid != null) {
-          final receipt = await client.practiceReceipt(bearer, rid, 'morning');
+          final receipt = await client.practiceReceipt(
+            bearer,
+            rid,
+            'morning',
+            expected,
+          );
           expect(receipt.receiptId, Platform.environment['PRACTICE_RECEIPT']);
           expect(receipt.totalSen, 1300);
           expect(receipt.changeSen, 700);
           await expectLater(
-            client.practiceReceipt(bearer, rid, 'other'),
+            client.practiceReceipt(bearer, rid, 'other', expected),
             throwsA(isA<HttpException>()),
           );
           if (Platform.environment['CLAIM_PAIR'] == 'yes') {
@@ -257,6 +271,7 @@ void main() {
                   rid,
                   'morning',
                   receipt.receiptId,
+                  expected,
                 );
               } on HttpException catch (e) {
                 expect(e.message, contains('(409)'));
