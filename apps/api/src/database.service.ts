@@ -261,7 +261,7 @@ export class DatabaseService implements OnModuleDestroy {
               AND p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, public, pg_temp']
               AND p.provolatile='v' AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
               AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')
-                ='b4ff2b0fe59fa691553eee8a241d008ce62420193c22a2f01a6743554b968e0c'
+                ='387064d0e54df6cc37b1cf3932e5c47084cafdc64098bd5eaeacbf0e31e9cf38'
           )` : ""}
           ${catalog ? `
           AND EXISTS (

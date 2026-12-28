@@ -35,8 +35,6 @@ SELECT jsonb_build_object(
   'pairs',(SELECT count(*) FROM station_print_pairs WHERE request_id=ANY($1::uuid[])),
   'practiceReceipts',(SELECT count(*) FROM practice_receipts WHERE request_id=ANY($1::uuid[])),
   'abandonments',(SELECT count(*) FROM practice_abandonments WHERE request_id=ANY($1::uuid[])),
-  'paidDecisions',(SELECT count(*) FROM practice_decisions WHERE outcome='paid' AND request_id=ANY($1::uuid[])),
-  'abandonedDecisions',(SELECT count(*) FROM practice_decisions WHERE outcome='abandoned' AND request_id=ANY($1::uuid[])),
   'attempts',(SELECT count(*) FROM practice_attempts WHERE request_id=ANY($1::uuid[]))
 ) AS counts`
 const counts=async(ids=contested)=>{
@@ -44,11 +42,10 @@ const counts=async(ids=contested)=>{
   return Object.fromEntries(Object.entries(result).map(([key,value])=>[key,Number(value)]))
 }
 const ZERO=Object.freeze({checkouts:0,checkoutRequests:0,orders:0,orderItems:0,payments:0,
-  allocations:0,receipts:0,outbox:0,kitchen:0,pairs:0,practiceReceipts:0,abandonments:0,
-  paidDecisions:0,abandonedDecisions:0,attempts:0})
+  allocations:0,receipts:0,outbox:0,kitchen:0,pairs:0,practiceReceipts:0,abandonments:0,attempts:0})
 const PAID={...ZERO,checkouts:1,checkoutRequests:1,orders:1,orderItems:1,payments:1,
-  allocations:1,receipts:1,outbox:1,kitchen:1,pairs:1,practiceReceipts:1,paidDecisions:1}
-const ABANDONED={...ZERO,abandonments:1,abandonedDecisions:1}
+  allocations:1,receipts:1,outbox:1,kitchen:1,pairs:1,practiceReceipts:1}
+const ABANDONED={...ZERO,abandonments:1}
 
 const declared=(key,table,extra='')=>`'${key}',(SELECT jsonb_agg(to_jsonb(row) ORDER BY to_jsonb(row)::text) FROM (SELECT * FROM ${table} ${extra}) row)`
 const controlSql=`SELECT jsonb_build_object(
