@@ -47,7 +47,7 @@ class Pickup(unittest.TestCase):
             slot, prior = row
             if prior is not None:
                 return 'recovered' if prior == key else 'repeat'
-            if now >= 8:
+            if now >= 10:
                 return 'late'
             db.execute('UPDATE bookings SET cancellation=? WHERE id=?', (key, booking))
             db.execute('UPDATE slots SET free=free+1 WHERE id=?', (slot,))
@@ -80,7 +80,7 @@ class Pickup(unittest.TestCase):
     def test_owner_and_cutoff(self):
         booking = self.book('x', 'first')
         self.assertEqual(self.cancel('y', booking, 'foreign'), 'denied')
-        for tick in (8, 9):
+        for tick in (10, 11):
             self.assertEqual(self.cancel('x', booking, 'late', tick), 'late')
         self.assertEqual(self.book('y', 'next'), 'unavailable')
 

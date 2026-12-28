@@ -56,8 +56,11 @@ export async function start() {
         ? 'SELECT reserve_place($1,$2,$3) AS outcome'
         : 'SELECT cancel_place($1,$3,$2) AS outcome', [guest,key,target])
       const value = result.rows[0].outcome
-      send(/^([0-9]+|released|recovered)$/.test(value) ? 200 : value === 'denied' ? 404 : 409, value)
-    } catch {
+      if (/^([0-9]+|released|recovered)$/.test(value)) return send(200,value)
+      if (value === 'denied') return send(404,value)
+      send(value === 'invalid' ? 400 : 409,value)
+    } catch (error) {
+      console.error('Pickup fixture failed', error.code ?? error.name)
       send(503, 'unknown')
     }
   })

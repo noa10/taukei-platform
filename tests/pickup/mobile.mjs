@@ -16,6 +16,7 @@ let browser
 try {
   assert.deepEqual((await run()).history,[])
   await assert.rejects(run('/book/B','drop'),/Lost reply/)
+  await assert.rejects(run('/book/A'),/Pending request requires recovery/)
   const recovered=await run()
   assert.equal(recovered.history.length,1)
   const booking=recovered.history[0]

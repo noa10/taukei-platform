@@ -5,6 +5,8 @@ import 'package:uuid/uuid.dart';
 
 typedef Data = Map<String, dynamic>;
 
+class SessionLost implements Exception {}
+
 class Guest {
   final Uri origin;
   final File file;
@@ -29,8 +31,7 @@ class Guest {
       Data state;
       if (file.existsSync()) {
         state = jsonDecode(file.readAsStringSync());
-        if (state['origin'] != origin.origin)
-          throw StateError('Different rehearsal');
+        if (state['origin'] != origin.origin) throw SessionLost();
       } else {
         final request = await http.getUrl(origin.resolve('/session'));
         request.followRedirects = false;
@@ -56,13 +57,16 @@ class Guest {
         final res = await req.close();
         if (method == 'POST' && interrupt) throw StateError('Lost reply');
         final body = jsonDecode(await utf8.decoder.bind(res).join());
+        if ([401, 403].contains(res.statusCode)) throw SessionLost();
         if (res.statusCode == 409 && method == 'POST') return body;
         if (res.statusCode != 200)
           throw StateError('Session or result unavailable');
         return body;
       }
 
-      if (action != null && !state.containsKey('pending')) {
+      if (action != null) {
+        if (state.containsKey('pending'))
+          throw StateError('Pending request requires recovery');
         state['pending'] = action;
         state['key'] = const Uuid().v4();
         save(state);

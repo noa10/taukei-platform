@@ -12,6 +12,7 @@ class Pickup extends StatefulWidget {
 class _PickupState extends State<Pickup> {
   Data? data;
   bool busy = false;
+  bool lost = false;
   @override
   void initState() {
     super.initState();
@@ -26,6 +27,8 @@ class _PickupState extends State<Pickup> {
     });
     try {
       data = await widget.request(path);
+    } on SessionLost {
+      lost = true;
     } catch (_) {
       data = null;
     } finally {
@@ -41,7 +44,13 @@ class _PickupState extends State<Pickup> {
     final result = data;
     return Scaffold(
       appBar: AppBar(title: const Text('Pickup · Test outlet')),
-      body: busy
+      body: lost
+          ? const Center(
+              child: Text(
+                'Session changed. Contact the outlet before booking again.',
+              ),
+            )
+          : busy
           ? const Center(child: CircularProgressIndicator())
           : result == null
           ? Center(
