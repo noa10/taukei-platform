@@ -108,15 +108,27 @@ The integration test simulates two printer routes. Each local write finishes bef
 ### Last check before a practice print
 
 Use the Central LAN adapter's `practice(scope,pair,kind,consume,stop)` with
-both journal copies and the generation anchor. The caller supplies a trusted
+both journal copies, the generation anchor and a separate reservation store.
+Before first use, call `provisionRetention(path)` from
+`scripts/practice-retention.mjs` once on storage excluded from both the
+station and API restore sets. Keep the returned ID in separate operator
+configuration. On every start open `const retained = retention(path, id)`
+and pass `{witness, anchor, retained}` to `lanStation`. Close the station
+and then call `retained.close()` at shutdown. Keep all senders for this
+installation on the same reservation history.
+
+The caller supplies a trusted
 projection, an authenticated consume callback and a stop acknowledgement.
 For each document the till independently posts the six inspection fields
 except observed to /api/v1/catalog/consume over mutual TLS. A successful
 decision spends that attempt before the transport writes. A missing, denied
 or mismatched reply requires investigation. Never retry or cache permission.
 
-This protects against restoring local copies while the database retains its
-history. Restoring both the server and the station can lose this protection.
+The reservation commits before the API call. A crash or denial can leave a
+document reserved even if no paper emerged. Hold it for manual review. Never
+provision a replacement store to clear a hold. If a restore also rolls back
+the reservation store, the pinned ID cannot detect a stale copy of the same
+database. Stop printing and reconcile the output before resuming.
 Revocation after the decision cannot recall bytes. A second certificate does
 not establish physical separation or prove that someone checked the paper.
 
