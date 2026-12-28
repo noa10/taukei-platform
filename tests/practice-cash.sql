@@ -157,6 +157,9 @@ BEGIN
   IF op='reconcile' THEN
     INSERT INTO practice_abandonments(site_id,request_id) VALUES(site,rid)
       ON CONFLICT DO NOTHING;
+  END IF;
+  IF op IN ('receipt','reconcile') AND EXISTS(SELECT FROM practice_abandonments a
+    WHERE a.site_id=site AND a.request_id=rid) THEN
     RETURN jsonb_build_object('installationId',site,'outletId',q.snapshot->>'outletId',
       'requestId',rid,'shiftId',q.shift_key,'practice',true,'status','abandoned');
   END IF;

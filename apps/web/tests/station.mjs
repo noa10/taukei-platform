@@ -50,7 +50,7 @@ try {
       sales.push(JSON.parse(result.body))
       return route.abort()
     }
-    if(url.pathname.endsWith('/receipt')){
+    if(url.pathname.endsWith('/receipt')&&JSON.parse(result.body).status!=='abandoned'){
       assert.deepEqual(JSON.parse(result.body),sales[0])
       if(++lookups===1)result.body=JSON.stringify({...sales[0],totalSen:1400,changeSen:600})
     }
@@ -160,7 +160,10 @@ try {
     await page.getByText('Practice sale unconfirmed').waitFor()
     assert(await page.isHidden('#next'))
     assert.equal(await page.evaluate(()=>sessionStorage.getItem('taukei.quote.central.pending')),pendingId)
-    await page.getByRole('button',{name:'Close if unpaid'}).click()
+    await page.reload()
+    await page.fill('#shift','morning')
+    await page.fill('#token',ownerToken)
+    await page.click('#connect')
     await page.getByText('Unpaid practice ticket closed').waitFor()
     await page.click('#next')
     assert.equal(await page.evaluate(()=>sessionStorage.length),0)

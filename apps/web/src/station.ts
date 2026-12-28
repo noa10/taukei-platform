@@ -202,7 +202,7 @@ async function confirmSale(tenderedSen?:number,reconcile=false){
   try{
     const r=await call({requestId,shiftId:shift,tenderedSen},reconcile?"/reconcile":tenderedSen===undefined?"/receipt":"/practice")
     if(current!==epoch)return
-    if(reconcile&&r.practice===true&&r.requestId===requestId&&r.shiftId===shift&&r.status==="abandoned"){
+    if(tenderedSen===undefined&&r.practice===true&&r.requestId===requestId&&r.shiftId===shift&&r.status==="abandoned"){
       el("result").textContent="Unpaid practice ticket closed"
       el("summary").textContent="The server blocked any later sale for this ticket."
       el("next").hidden=false
