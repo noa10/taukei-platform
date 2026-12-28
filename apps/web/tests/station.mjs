@@ -57,10 +57,15 @@ try {
     }
     if(url.pathname.endsWith('/reconcile')&&dropReconciliation){
       dropReconciliation=false
-      assert.equal(JSON.parse(result.body).status,'abandoned')
-      await page.getByText('Checking practice receipt…').waitFor()
-      await route.abort()
-      reconciliationDropped.resolve()
+      try {
+        assert.equal(JSON.parse(result.body).status,'abandoned')
+        await page.getByText('Checking practice receipt…').waitFor()
+        await route.abort()
+        reconciliationDropped.resolve()
+      }catch(error){
+        reconciliationDropped.reject(error)
+        throw error
+      }
       return
     }
     await route.fulfill(result)
@@ -160,8 +165,13 @@ try {
     await page.getByText('Practice sale unconfirmed').waitFor()
     const pendingId=await page.evaluate(()=>sessionStorage.getItem('taukei.quote.central.pending'))
     assert(pendingId)
-    await page.getByRole('button',{name:'Close if unpaid'}).click()
-    await reconciliationDropped.promise
+    const replyDeadline=setTimeout(
+      ()=>reconciliationDropped.reject(new Error('Timed out waiting to drop the reconciliation reply')),
+      5000)
+    await Promise.all([
+      page.getByRole('button',{name:'Close if unpaid'}).click(),
+      reconciliationDropped.promise
+    ]).finally(()=>clearTimeout(replyDeadline))
     await page.getByText('Practice sale unconfirmed').waitFor()
     assert(await page.isHidden('#next'))
     assert.equal(await page.evaluate(()=>sessionStorage.getItem('taukei.quote.central.pending')),pendingId)
