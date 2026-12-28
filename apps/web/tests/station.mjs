@@ -12,6 +12,7 @@ try {
   const attempts=[]
   const sales=[]
   let lookups=0
+  const delayed=Promise.withResolvers()
   await context.route('**/*',async route=>{
     const r=route.request(), url=new URL(r.url())
     assert.equal(url.origin,'https://pos.example.org')
@@ -19,6 +20,9 @@ try {
       return route.fulfill({path:new URL('../dist'+url.pathname,import.meta.url).pathname})
     }
     if(!['/api/v1/catalog','/api/v1/catalog/quote','/api/v1/catalog/recover','/api/v1/catalog/practice','/api/v1/catalog/receipt'].includes(url.pathname))return route.abort()
+    if(url.pathname.endsWith('/practice')&&r.postDataJSON().tenderedSen===2000){
+      await delayed.promise
+    }
     // The test adapter supplies the disposable TLS credentials and loopback routing.
     const result=await new Promise((resolve,reject)=>{
       request({host:'127.0.0.1',port:14351,servername:url.hostname,path:url.pathname,
@@ -32,6 +36,10 @@ try {
     })
     if(url.pathname.endsWith('/practice')&&r.postDataJSON().tenderedSen===3000)
       return route.fulfill(result)
+    if(url.pathname.endsWith('/receipt')&&!sales.length){
+      assert.equal(result.status,409)
+      return route.fulfill(result)
+    }
     assert.equal(result.status,200)
     if(url.pathname.endsWith('/quote')){
       attempts.push(r.postData())
@@ -93,8 +101,26 @@ try {
     await clone.click('#connect')
     await clone.click('#recover')
     await clone.fill('#tender','30')
+    const started=page.waitForRequest('**/catalog/practice')
     await page.click('#practice')
+    await started
+    // A reload can query before the original POST reaches the database.
+    const early=await context.newPage()
+    early.setDefaultTimeout(5000)
+    await early.goto(page.url())
+    await early.evaluate(entries=>Object.assign(sessionStorage,entries),
+      await page.evaluate(()=>({...sessionStorage})))
+    await early.fill('#shift','morning')
+    await early.fill('#token',ownerToken)
+    await early.click('#connect')
+    await early.getByText(/Hold for review/).waitFor()
+    assert(await early.isHidden('#next'))
+    const pending=await early.evaluate(()=>sessionStorage.getItem('taukei.quote.central.pending'))
+    await early.close()
+    console.log('Receipt lookup returned 409 before delayed sale reached server, pending reference held')
+    delayed.resolve()
     await page.getByText('Practice sale unconfirmed').waitFor()
+    assert.equal(sales[0].requestId,pending)
     const conflict=clone.waitForResponse(r=>r.url().endsWith('/practice'))
     await clone.click('#practice')
     assert.equal((await conflict).status(),409)
