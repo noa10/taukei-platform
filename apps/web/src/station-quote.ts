@@ -8,12 +8,12 @@ export function verifiedLines(items:unknown,products:Product[],total:number):Lin
   let sum=0
   const lines=items.map(i=>{
     const p=products.find(p=>p.id===i?.id)
-    if(!p||p.name!==i.name||p.priceSen!==i.priceSen||!Number.isSafeInteger(i.quantity)||
+    if(!p||!Number.isSafeInteger(p.priceSen)||p.priceSen<0||p.name!==i.name||p.priceSen!==i.priceSen||!Number.isSafeInteger(i.quantity)||
       i.quantity<1||i.quantity>99||!Array.isArray(i.modifiers)||i.modifiers.length>10)throw Error("invalid")
     let unit=p.priceSen
     const modifiers=i.modifiers.map((m:Choice)=>{
       const choice=p.modifiers.find(c=>c.id===m?.id)
-      if(!choice||choice.name!==m.name||choice.priceSen!==m.priceSen)throw Error("invalid")
+      if(!choice||!Number.isSafeInteger(choice.priceSen)||choice.priceSen<0||choice.name!==m.name||choice.priceSen!==m.priceSen)throw Error("invalid")
       unit+=choice.priceSen
       return choice.id
     })

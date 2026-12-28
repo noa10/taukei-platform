@@ -10,7 +10,7 @@
 <form id="login" autocomplete="off">
 <small>CASHIER STATION</small>
 <h1>Open menu</h1>
-<label>Shift ID<input id="shift" class="pos-field" required pattern="[a-zA-Z0-9_\-]{1,100}"></label>
+<label>Shift ID<input id="shift" autocapitalize="none" spellcheck="false" class="pos-field" required pattern="[a-zA-Z0-9_\-]{1,100}"></label>
 <label>Staff access token<input id="token" type="password" class="pos-field" required autocomplete="off"></label>
 <button class="pos-button pos-primary" disabled id="connect">Connect to outlet</button>
 </form>
@@ -22,7 +22,7 @@
 </section>
 <section hidden id="confirmation">
 <small>PRACTICE ONLY · NO CASH</small>
-<h2 id="result"></h2>
+<h2 id="result" aria-live="polite"></h2>
 <p id="summary"></p>
 <button id="lookup" class="pos-button">Check receipt</button>
 <button id="next" class="pos-button">New practice ticket</button>
@@ -36,7 +36,7 @@
 <div hidden id="calculator">
 <label>Practice tender (RM)<input id="tender" class="pos-field" inputmode="decimal" autocomplete="off" placeholder="0.00"></label>
 <div id="notes"></div>
-<output id="change" aria-live="polite"></output>
+<output id="change" for="tender" aria-live="polite"></output>
 <button hidden disabled id="practice" class="pos-button pos-primary">Record practice sale</button>
 </div>
 <p>Practice only. Do not collect cash. <span id="mode">No sale is recorded.</span></p></aside>

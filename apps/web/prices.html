@@ -19,7 +19,7 @@
 <h2>Check the paper</h2>
 <label>Owner inspection token<input class="pos-field" required type="password" id="reviewer" autocomplete="off"></label>
 <label>Station attempt file<input class="pos-field" type="file" accept=".json" id="record" required></label>
-<p id="match"></p>
+<p role="status" id="match"></p>
 <label>What printed?
 <select class="pos-field" id="observed" required>
 <option value="">Choose an outcome</option>
@@ -31,8 +31,8 @@
 </select></label>
 <p>Compare the paper with the station log. Reports are permanent. This action never prints.</p>
 <button class="pos-button pos-primary" disabled>Record inspection</button>
-<p role="status" id="result"></p>
-</form></details>
+</form>
+<p role="status" id="result"></p></details>
 <section id="editor" hidden>
 <small>MENU MANAGEMENT</small><h1>Menu prices</h1>
 <p>Changes apply to new quotes. Enter prices in RM.</p>

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tauke_merchant/release_profile.dart';
 import 'package:tauke_merchant/station.dart';
@@ -20,6 +21,47 @@ class _TestRoute extends HttpOverrides {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test('hardware channel rejects mixed or missing print attempts', () async {
+    const channel = MethodChannel('taukei/station');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final client = StationClient.hardware(
+      ReleaseProfile.parse('central', 'pos.example.org', 'mtls')!,
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    const id = '00000000-0000-4000-8000-000000000001';
+    const rid = '00000000-0000-4000-8000-000000000002';
+    Object? attempts;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final args = call.arguments as Map;
+      if (args['op'] == 'enroll') {
+        return jsonEncode({'installationId': 'central', 'enrolled': true});
+      }
+      expect(args['op'], 'dispatch');
+      expect(jsonDecode(utf8.decode(args['body']))['receiptId'], id);
+      return jsonEncode({'installationId': 'central', 'attempts': attempts});
+    });
+    await client.enroll('owner', 'challenge');
+    for (final bad in [
+      null,
+      {'receipt': id},
+      {'receipt': id, 'kitchen': id},
+      {'receipt': rid, 'kitchen': 'invalid'},
+    ]) {
+      attempts = bad;
+      await expectLater(
+        client.claimPracticePair('clerk', rid, 'morning', id),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'reason',
+            'Hold unverified print attempts',
+          ),
+        ),
+      );
+    }
+  });
   final dir = Platform.environment['STATION_FIXTURE'];
   test('staff client replays persisted quote over mutual TLS', () async {
     final context = SecurityContext(withTrustedRoots: false)

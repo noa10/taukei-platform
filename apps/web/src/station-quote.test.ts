@@ -14,3 +14,13 @@ it("refuses missing, repriced, duplicated or inconsistent items",()=>{
   }
   expect(()=>verifiedLines([line],[rice],1400)).toThrow()
 })
+it("rejects invalid unit prices even if catalog and quote totals agree",()=>{
+  for(const priceSen of [-1,0.5,Number.MAX_SAFE_INTEGER+1]){
+    const product={...rice,priceSen}
+    const amount=2*(priceSen+egg.priceSen)
+    expect(()=>verifiedLines([{...product,quantity:2,lineSen:amount}],[product],amount)).toThrow()
+    const modified={...rice,modifiers:[{...egg,priceSen}]}
+    const withEgg=2*(rice.priceSen+priceSen)
+    expect(()=>verifiedLines([{...modified,quantity:2,lineSen:withEgg}],[modified],withEgg)).toThrow()
+  }
+})

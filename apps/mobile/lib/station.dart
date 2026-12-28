@@ -94,6 +94,16 @@ class StationClient {
       'requestId': requestId,
       'shiftId': shiftId,
     });
+    final ids = pair['attempts'];
+    final uuid = RegExp(r'^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$');
+    if (ids is! Map<String, dynamic> ||
+        ids['receipt'] is! String ||
+        !uuid.hasMatch(ids['receipt']) ||
+        ids['kitchen'] is! String ||
+        !uuid.hasMatch(ids['kitchen']) ||
+        ids['receipt'] == ids['kitchen']) {
+      throw const FormatException('Hold unverified print attempts');
+    }
     final sale = pair['sale'];
     final ticket = pair['ticket'];
     if (sale is! Map<String, dynamic> ||
