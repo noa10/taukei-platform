@@ -20,6 +20,13 @@
 <button id="recover" class="pos-button pos-primary">Recover ticket</button>
 <button id="discard" class="pos-button">Start new ticket</button>
 </section>
+<section hidden id="confirmation">
+<small>PRACTICE ONLY · NO CASH</small>
+<h2 id="result"></h2>
+<p id="summary"></p>
+<button id="lookup" class="pos-button">Check receipt</button>
+<button id="next" class="pos-button">New practice ticket</button>
+</section>
 <div id="workspace" hidden>
 <section><small>OUTLET MENU</small><h1>Build a ticket</h1>
 <input id="search" class="pos-field" type="search" placeholder="Search menu" aria-label="Search menu">
@@ -30,8 +37,9 @@
 <label>Practice tender (RM)<input id="tender" class="pos-field" inputmode="decimal" autocomplete="off" placeholder="0.00"></label>
 <div id="notes"></div>
 <output id="change" aria-live="polite"></output>
+<button hidden disabled id="practice" class="pos-button pos-primary">Record practice sale</button>
 </div>
-<p>Practice only. Do not collect cash. No sale is recorded.</p></aside>
+<p>Practice only. Do not collect cash. <span id="mode">No sale is recorded.</span></p></aside>
 </div>
 <p id="notice" role="status"></p>
 </main>

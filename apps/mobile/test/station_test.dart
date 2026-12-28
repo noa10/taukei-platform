@@ -9,8 +9,9 @@ class _TestRoute extends HttpOverrides {
   HttpClient createHttpClient(SecurityContext? context) {
     final client = super.createHttpClient(context);
     client.connectionFactory = (uri, proxyHost, proxyPort) {
-      if (uri.host != 'pos.example.org' || uri.scheme != 'https')
+      if (uri.host != 'pos.example.org' || uri.scheme != 'https') {
         throw StateError('Wrong route');
+      }
       return SecureSocket.startConnect("127.0.0.1", 14351, context: context);
     };
     return client;
@@ -31,6 +32,18 @@ void main() {
         context,
       );
       try {
+        final rid = Platform.environment['PRACTICE_REQUEST'];
+        if (rid != null) {
+          final receipt = await client.practiceReceipt(bearer, rid, 'morning');
+          expect(receipt.receiptId, Platform.environment['PRACTICE_RECEIPT']);
+          expect(receipt.totalSen, 1300);
+          expect(receipt.changeSen, 700);
+          await expectLater(
+            client.practiceReceipt(bearer, rid, 'other'),
+            throwsA(isA<HttpException>()),
+          );
+          return;
+        }
         final total = await client.quote(
           bearer,
           '00000000-0000-4000-8000-000000000001',

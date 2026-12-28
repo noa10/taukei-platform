@@ -14,7 +14,15 @@ let expiry:number|undefined
 let total=0, deadline=0
 const recoveryKey="taukei.quote."+site
 const recover=el("recover") as HTMLButtonElement
+const lab=import.meta.env.VITE_TAUKEI_CASH_LAB==="synthetic"
+const practice=el("practice") as HTMLButtonElement
+const pendingKey=recoveryKey+".pending"
+if(lab){
+  practice.hidden=false
+  el("mode").textContent="Practice sales use a test database."
+}
 function clearPrice(){
+  practice.disabled=true
   clearTimeout(expiry)
   total=deadline=0
   input("tender").value=""
@@ -26,6 +34,7 @@ function change(){
   if(!total||Date.now()>=deadline){ticket();return}
   const value=input("tender").value.trim()
   const amount=parseCashToSen(value)
+  practice.disabled=amount===null||amount<total||amount>2147483647
   el("change").textContent=!value?"":amount===null?"Enter a valid amount":
     amount<total?"Short by "+formatSen(total-amount):"Change · "+formatSen(amount-total)
 }
@@ -44,6 +53,8 @@ function reset(){
   epoch++
   clearPrice()
   el("resume").hidden=true
+  el("confirmation").hidden=true
+  el("result").textContent=el("summary").textContent=""
   bearer=shift=requestId=""
   products=[]
   cart=[]
@@ -168,6 +179,47 @@ async function price(restoring:boolean){
     }
   }
 }
+async function confirmSale(tenderedSen?:number){
+  if(!lab||!requestId)return
+  const current=++epoch
+  clearPrice()
+  el("workspace").hidden=el("resume").hidden=true
+  el("confirmation").hidden=false
+  el("result").textContent="Checking practice receipt…"
+  el("summary").textContent=""
+  el("lookup").hidden=el("next").hidden=true
+  try{
+    const r=await call({requestId,shiftId:shift,tenderedSen},tenderedSen===undefined?"/receipt":"/practice")
+    if(current!==epoch)return
+    if(r.practice!==true||r.requestId!==requestId||r.shiftId!==shift||r.status!=="paid"||
+      typeof r.receiptId!=="string"||! /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(r.receiptId)||
+      ![r.totalSen,r.tenderedSen,r.changeSen].every(Number.isSafeInteger)||r.totalSen<=0||
+      r.changeSen<0||r.tenderedSen-r.totalSen!==r.changeSen||
+      (tenderedSen!==undefined&&tenderedSen!==r.tenderedSen))throw Error("invalid")
+    el("result").textContent="Practice receipt · "+r.receiptId.slice(-12)
+    el("summary").textContent="Total "+formatSen(r.totalSen)+" · Tender "+formatSen(r.tenderedSen)+" · Change "+formatSen(r.changeSen)
+    el("next").hidden=false
+  }catch(error){
+    if(current!==epoch)return
+    el("result").textContent="Practice sale unconfirmed"
+    el("lookup").hidden=false
+    el("next").hidden=!(tenderedSen!==undefined&&error instanceof Error&&["409","422"].includes(error.message))
+  }
+}
+practice.onclick=()=>{
+  const amount=parseCashToSen(input("tender").value.trim())
+  if(!lab||practice.disabled||amount===null||amount<total||Date.now()>=deadline)return
+  sessionStorage.setItem(pendingKey,requestId)
+  void confirmSale(amount)
+}
+el("lookup").onclick=()=>confirmSale()
+el("next").onclick=()=>{
+  sessionStorage.removeItem(pendingKey)
+  cart=[]
+  ticket()
+  el("confirmation").hidden=true
+  el("workspace").hidden=false
+}
 el("login").onsubmit=async e=>{
   e.preventDefault()
   if(connect.disabled)return
@@ -189,6 +241,10 @@ el("login").onsubmit=async e=>{
     el("login").hidden=true
     el("workspace").hidden=!!requestId
     el("lock").hidden=false
+    if(lab&&sessionStorage.getItem(pendingKey)){
+      requestId=sessionStorage.getItem(pendingKey)!
+      await confirmSale()
+    }
   }catch{
     if(current!==epoch)return
     reset()

@@ -161,7 +161,7 @@ node apps/api/dist/main.js >"$dir/restart.log" 2>&1 &
 pid=$!
 for i in {1..50};do grep -q api_started "$dir/restart.log" && break; sleep .1;done
 grep -q api_started "$dir/restart.log"
-psql -X -v ON_ERROR_STOP=1 -c 'UPDATE menu_items SET price_sen=600'
+psql -X -v ON_ERROR_STOP=1 -f tests/menu-price.sql
 expect_status 200 till pos.example.org
 cmp "$dir/original" "$dir/resp"
 endpoint=/recover
@@ -272,3 +272,56 @@ psql -X -v ON_ERROR_STOP=1 -c "UPDATE guest_tables SET issued_at=now(),token_has
 guest 404 guest.example.org /menu
 [[ $(psql -XAtc 'SELECT (SELECT count(*) FROM orders),(SELECT count(*) FROM payments),(SELECT count(*) FROM receipts),(SELECT count(*) FROM outbox_events)') == '0|0|0|0' ]]
 echo "No orders, payments, receipts or outbox events"
+
+if [[ ${CASH_BROWSER_TEST:-} == yes ]]; then
+  endpoint=/receipt
+  printf %s "$recover" >"$dir/body"
+  expect_status 404 till pos.example.org
+  kill "$pid"
+  wait "$pid" 2>/dev/null || true
+  psql -X -v ON_ERROR_STOP=1 -f tests/practice-cash.sql
+  psql -X -v ON_ERROR_STOP=1 -c 'UPDATE station_devices SET revoked=false; UPDATE menu_items SET price_sen=500'
+  TAUKEI_CASH_LAB=synthetic node apps/api/dist/main.js >"$dir/cash.log" 2>&1 &
+  pid=$!
+  for i in {1..50};do grep -q api_started "$dir/cash.log" && break; sleep .1;done
+  grep -q api_started "$dir/cash.log"
+  endpoint=/quote
+  printf %s "${cart/000001/000005}" >"$dir/body"
+  expect_status 200 till pos.example.org
+  endpoint=/practice
+  printf '%s' '{"requestId":"00000000-0000-4000-8000-000000000005","shiftId":"morning","tenderedSen":2000}' >"$dir/body"
+  psql -X -v ON_ERROR_STOP=1 -c "DELETE FROM outlet_products WHERE product_id='rice'"
+  expect_status 403 till pos.example.org
+  psql -X -v ON_ERROR_STOP=1 -c "INSERT INTO outlet_products VALUES ('outlet-central','rice')"
+  PRACTICE_SALE=yes node apps/web/tests/station.mjs "$dir"
+  rid=$(psql -XAtc 'SELECT request_id FROM practice_receipts')
+  if [[ ${STATION_FLUTTER_TEST:-} == yes ]]; then
+    receipt=$(psql -XAtc "SELECT result->>'receiptId' FROM practice_receipts")
+    (cd apps/mobile && STATION_FIXTURE="$dir" PRACTICE_REQUEST="$rid" PRACTICE_RECEIPT="$receipt" flutter test --no-pub -r expanded test/station_test.dart)
+  fi
+  endpoint=/practice
+  printf '{"requestId":"%s","shiftId":"morning","tenderedSen":3000}' "$rid" >"$dir/body"
+  expect_status 409 till pos.example.org
+  printf '{"requestId":"%s","shiftId":"morning","tenderedSen":2000}' "$rid" >"$dir/body"
+  expect_status 200 till pos.example.org
+  [[ $(psql -XAtc 'SELECT (SELECT count(*) FROM orders),(SELECT count(*) FROM payments),(SELECT count(*) FROM receipts),(SELECT count(*) FROM outbox_events),(SELECT count(*) FROM kitchen_tickets)') == '1|1|1|1|1' ]]
+  psql -X -v ON_ERROR_STOP=1 -c "INSERT INTO kitchen_access VALUES ('central','merchant-central','outlet-central','clerk')"
+  for stage in queued preparing ready; do
+    [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT worker_complete_event(id,'test') FROM worker_claim_events('central','test',1)") == t ]]
+    psql -XAt -v ON_ERROR_STOP=1 -c "SELECT api_kitchen_tickets('central','pos.example.org','clerk',1,NULL,now())" >"$dir/ticket"
+    node --input-type=module - "$dir/ticket" "$stage" <<'JS'
+import {kitchenProof} from './scripts/receipt-connector.mjs'
+import {readFileSync} from 'node:fs'
+import assert from 'node:assert/strict'
+const ticket=JSON.parse(readFileSync(process.argv[2]))
+assert.equal(ticket.stage,process.argv[3])
+assert.deepEqual(ticket.items,[{quantity:2,name:'Rice',modifiers:['Egg']}])
+if(ticket.stage==='queued')assert.ok(kitchenProof(ticket).includes('2 x Rice\n  + Egg'))
+else assert.throws(()=>kitchenProof(ticket))
+console.log('Kitchen verified',ticket.stage)
+JS
+    if [[ $stage != ready ]]; then
+      psql -X -v ON_ERROR_STOP=1 -c "SELECT api_advance_kitchen('central','pos.example.org','clerk',1,NULL,now(),order_id,revision) FROM kitchen_tickets"
+    fi
+  done
+fi

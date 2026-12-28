@@ -62,13 +62,38 @@ export class CatalogController {
     return this.command(req,"recover",body);
   }
 
+  @Post("practice")
+  @HttpCode(200)
+  @Header("Cache-Control","no-store")
+  practice(@Req() req: AuthenticatedRequest,@Body() body: unknown) {
+    if (!exact(body,["requestId","shiftId","tenderedSen"]) || !requestId(body.requestId) ||
+        !id(body.shiftId) || typeof body.tenderedSen !== "number" || !Number.isInteger(body.tenderedSen) ||
+        body.tenderedSen < 1 || body.tenderedSen > 2147483647)
+      throw new ApiProblem("INVALID_REQUEST","Invalid practice tender",400);
+    return this.command(req,"practice",body);
+  }
+
+  @Post("receipt")
+  @HttpCode(200)
+  @Header("Cache-Control","no-store")
+  receipt(@Req() req: AuthenticatedRequest,@Body() body: unknown) {
+    if (!exact(body,["requestId","shiftId"]) || !requestId(body.requestId) || !id(body.shiftId))
+      throw new ApiProblem("INVALID_REQUEST","Invalid receipt request",400);
+    return this.command(req,"receipt",body);
+  }
+
   private async command(req: AuthenticatedRequest, op: string, data: unknown) {
     if (process.env.TAUKEI_STAFF_CATALOG !== "enabled" || !(req.socket instanceof TLSSocket) || !req.socket.authorized)
       throw new ApiProblem("DISABLED","Catalog unavailable",404);
+    const practice = op==="practice" || op==="receipt";
+    if (practice && process.env.TAUKEI_CASH_LAB !== "synthetic")
+      throw new ApiProblem("DISABLED","Practice unavailable",404);
     const staff=req.staff!;
     const pin=req.socket.getPeerCertificate().fingerprint256;
     try {
-      const [row]=await this.db.guardedQuery("SELECT public.station_command($1,$2,$3,$4,$5,$6,$7) AS result",
+      const [row]=await this.db.guardedQuery(practice ?
+        "SELECT public.practice_cash($1,$2,$3,$4,$5,$6,$7) AS result" :
+        "SELECT public.station_command($1,$2,$3,$4,$5,$6,$7) AS result",
         [this.config.installationId,staff.host,staff.id,staff.sessionVersion,pin,op,data]);
       return row.result;
     } catch(error) {

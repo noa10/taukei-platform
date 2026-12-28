@@ -72,3 +72,11 @@ StationIdentity is an Android native key primitive only. It requires hardware ke
 The current station supersedes the in-memory-only retry described above. The tab stores the quote request UUID in session storage before dispatch. Lock or reload, sign in again with the original shift and select **Recover ticket**. Recovery requires the same enrolled certificate, outlet, active cashier and open shift. The server refuses expired quotes, including ordinary retries. The client rejects changes to the selected items, names or prices. Editing clears the reference and tender. Starting a new ticket forgets the tab reference only. Neither action cancels a sale. Unquoted edits and tender amounts stay in memory.
 
 The change calculator is for practice only. It uses the confirmed total, handles sen without floating-point arithmetic and never submits cash. No money should change hands. The optional browser integration checks a lost response, retry, reload, reauthentication and recovery against a disposable API.
+
+### Committed practice sale in a disposable cluster
+
+The normal station build keeps settlement disabled. For a separate local test build, add `VITE_TAUKEI_CASH_LAB=synthetic` to the Central staff web build above. Add `CASH_BROWSER_TEST=yes STATION_FLUTTER_TEST=yes` to the enrollment test flags. Only the disposable test installs `tests/practice-cash.sql` and restarts the loopback API with `TAUKEI_CASH_LAB=synthetic`. Never install this fixture in an outlet database. It writes synthetic paid sales and exercises the kitchen projection without a physical printer or drawer.
+
+After a dropped submission response, sign back in to the same tab and shift. The pending UUID triggers a receipt lookup. The Flutter test uses the same disposable certificate and verifies the receipt against the database. A closed tab can lose the UUID. An unresolved lookup requires operator reconciliation before starting another ticket.
+
+The provisioning-only `owner_price` function checks current owner membership, an enrolled fingerprint, outlet publication and the expected previous price in sen. It refuses shared products and shared modifiers and records successful edits in `menu_price_history`. Only trusted provisioning staff may supply the identity arguments. The application role has no execution grant. There is no owner editing screen yet.

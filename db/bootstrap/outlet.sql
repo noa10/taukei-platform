@@ -45,3 +45,4 @@ COMMIT;
 \ir catalog.sql
 \ir station.sql
 \ir guest.sql
+\ir menu-price.sql

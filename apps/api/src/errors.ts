@@ -25,6 +25,7 @@ export class ApiProblem extends HttpException {
 
 const DATABASE_ERROR_STATUS: Record<string, HttpStatus> = {
   INVALID_CART: HttpStatus.BAD_REQUEST,
+  QUOTE_CHANGED: HttpStatus.CONFLICT,
   DRAWER_HOLD: HttpStatus.CONFLICT,
   IDEMPOTENCY_CONFLICT: HttpStatus.CONFLICT,
   IDEMPOTENCY_KEY_RETIRED: HttpStatus.CONFLICT,

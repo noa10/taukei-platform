@@ -31,8 +31,9 @@ class StationClient {
         .bind(response)
         .join()
         .timeout(const Duration(seconds: 8));
-    if (response.statusCode != 200)
+    if (response.statusCode != 200) {
       throw HttpException('Station refused request (${response.statusCode})');
+    }
     final result = jsonDecode(text);
     if (result is! Map<String, dynamic> ||
         result['installationId'] != profile.installation) {
@@ -43,8 +44,41 @@ class StationClient {
 
   Future<void> enroll(String ownerBearer, String challenge) async {
     final result = await _send(ownerBearer, 'enroll', {'challenge': challenge});
-    if (result['enrolled'] != true)
+    if (result['enrolled'] != true) {
       throw const FormatException('Enrollment unconfirmed');
+    }
+  }
+
+  Future<({String receiptId, int totalSen, int changeSen})> practiceReceipt(
+    String bearer,
+    String requestId,
+    String shiftId,
+  ) async {
+    final result = await _send(bearer, 'receipt', {
+      'requestId': requestId,
+      'shiftId': shiftId,
+    });
+    final receipt = result['receiptId'];
+    final tender = result['tenderedSen'];
+    final change = result['changeSen'];
+    final total = result['totalSen'];
+    if (result['practice'] != true ||
+        result['status'] != 'paid' ||
+        result['requestId'] != requestId ||
+        result['shiftId'] != shiftId ||
+        result['outletId'] != 'outlet-${profile.installation}' ||
+        receipt is! String ||
+        !RegExp(r'^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$')
+            .hasMatch(receipt) ||
+        tender is! int ||
+        total is! int ||
+        total <= 0 ||
+        change is! int ||
+        change < 0 ||
+        tender - total != change) {
+      throw const FormatException('Unverified practice receipt');
+    }
+    return (receiptId: receipt, totalSen: total, changeSen: change);
   }
 
   Future<int> quote(

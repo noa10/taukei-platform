@@ -9,13 +9,14 @@ try {
   const page=await browser.newPage({viewport:{width:1100,height:760}})
   page.setDefaultTimeout(5000)
   const attempts=[]
+  const sales=[]
   await page.route('**/*',async route=>{
     const r=route.request(), url=new URL(r.url())
     assert.equal(url.origin,'https://pos.example.org')
     if(/^\/(station\.html|tauke-receipt-logo\.svg|assets\/[\w.-]+)$/.test(url.pathname)){
       return route.fulfill({path:new URL('../dist'+url.pathname,import.meta.url).pathname})
     }
-    if(!['/api/v1/catalog','/api/v1/catalog/quote','/api/v1/catalog/recover'].includes(url.pathname))return route.abort()
+    if(!['/api/v1/catalog','/api/v1/catalog/quote','/api/v1/catalog/recover','/api/v1/catalog/practice','/api/v1/catalog/receipt'].includes(url.pathname))return route.abort()
     // The test adapter supplies the disposable TLS credentials and loopback routing.
     const result=await new Promise((resolve,reject)=>{
       request({host:'127.0.0.1',port:14351,servername:url.hostname,path:url.pathname,
@@ -32,6 +33,11 @@ try {
       attempts.push(r.postData())
       if(attempts.length===1)return route.abort()
     }
+    if(url.pathname.endsWith('/practice')){
+      sales.push(JSON.parse(result.body))
+      return route.abort()
+    }
+    if(url.pathname.endsWith('/receipt'))assert.deepEqual(JSON.parse(result.body),sales[0])
     await route.fulfill(result)
   })
   await page.goto('https://pos.example.org/station.html')
@@ -68,15 +74,30 @@ try {
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     if(process.env.STATION_PREVIEW)await page.screenshot({path:process.env.STATION_PREVIEW+width+'.png',fullPage:true})
   }
-  await page.getByRole('button',{name:'Decrease Rice'}).click()
-  await page.getByText('1 × Rice + Egg').waitFor()
-  assert.equal(await page.textContent('#change'),'')
-  assert.equal(await page.inputValue('#tender'),'')
-  assert.equal(await page.textContent('#total'),'')
-  await page.getByRole('button',{name:'Increase Rice'}).click()
-  await page.getByText('2 × Rice + Egg').waitFor()
-  await page.getByText('Remove').click()
-  assert.equal(await page.textContent('#total'),'')
+  if(process.env.PRACTICE_SALE==='yes'){
+    await page.click('#practice')
+    await page.getByText('Practice sale unconfirmed').waitFor()
+    await page.reload()
+    await page.fill('#shift','morning')
+    await page.fill('#token',fixture('h').toString().trim().split(' ').at(-1))
+    await page.click('#connect')
+    await page.getByText('Total RM13.00 · Tender RM20.00 · Change RM7.00').waitFor()
+    assert.equal(sales.length,1)
+    assert.equal(await page.textContent('#result'),'Practice receipt · '+sales[0].receiptId.slice(-12))
+    await page.click('#next')
+    assert.equal(await page.evaluate(()=>sessionStorage.length),0)
+    console.log('Recovered committed practice receipt after lost response')
+  }else{
+    await page.getByRole('button',{name:'Decrease Rice'}).click()
+    await page.getByText('1 × Rice + Egg').waitFor()
+    assert.equal(await page.textContent('#change'),'')
+    assert.equal(await page.inputValue('#tender'),'')
+    assert.equal(await page.textContent('#total'),'')
+    await page.getByRole('button',{name:'Increase Rice'}).click()
+    await page.getByText('2 × Rice + Egg').waitFor()
+    await page.getByText('Remove').click()
+    assert.equal(await page.textContent('#total'),'')
+  }
   await page.click('#lock')
   assert.equal(await page.inputValue('#token'),'')
   assert.equal(await page.textContent('#products'),'')
