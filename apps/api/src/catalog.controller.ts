@@ -115,12 +115,21 @@ export class CatalogController {
     return this.command(req,"receipt",body);
   }
 
+  @Post("dispatch")
+  @HttpCode(200)
+  @Header("Cache-Control","no-store")
+  dispatch(@Req() req: AuthenticatedRequest,@Body() body: unknown) {
+    if (!exact(body,["requestId","shiftId"]) || !requestId(body.requestId) || !id(body.shiftId))
+      throw new ApiProblem("INVALID_REQUEST","Invalid dispatch request",400);
+    return this.command(req,"dispatch",body);
+  }
+
   private async command(req: AuthenticatedRequest, op: string, data: unknown) {
     if (process.env.TAUKEI_STAFF_CATALOG !== "enabled" || !(req.socket instanceof TLSSocket) || !req.socket.authorized)
       throw new ApiProblem("DISABLED","Catalog unavailable",404);
     if (["prices","price","create","publish"].includes(op) && process.env.TAUKEI_OWNER_PRICES!=="enabled")
       throw new ApiProblem("DISABLED","Price editor unavailable",404);
-    const practice = op==="practice" || op==="receipt";
+    const practice = op==="practice" || op==="receipt" || op==="dispatch";
     if (practice && process.env.TAUKEI_CASH_LAB !== "synthetic")
       throw new ApiProblem("DISABLED","Practice unavailable",404);
     const staff=req.staff!;

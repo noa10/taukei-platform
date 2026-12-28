@@ -14,6 +14,8 @@ const [dir,requestId]=process.argv.slice(2)
 const read=name=>JSON.parse(readFileSync(dir+'/'+name))
 const sale=read('resp'), ticket=read('ticket')
 const scope={authority:read("authority"),site:'central',shiftId:'morning',requestId}
+assert.deepEqual(read('claimed'),{installationId:scope.site,sale,ticket})
+console.log('Claimed pair matched independent kitchen and receipt reads')
 const other=randomUUID()
 for(const mutate of [
   s=>s.receiptId=other,(s,t)=>t.eventId=other,s=>s.saleId=other,(s,t)=>t.createdAt="stale",

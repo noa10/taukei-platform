@@ -10,8 +10,9 @@ class ReleaseProfile {
         site.contains('synthetic') ||
         host.length > 253 ||
         !RegExp(r'^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$')
-            .hasMatch(host))
+            .hasMatch(host)) {
       return null;
+    }
     return ReleaseProfile._(site, Uri.https(host, ''));
   }
 }

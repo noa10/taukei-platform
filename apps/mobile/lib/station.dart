@@ -79,6 +79,45 @@ class StationClient {
       'requestId': requestId,
       'shiftId': shiftId,
     });
+    return _verifyReceipt(result, requestId, shiftId);
+  }
+
+  /// Destructive read. Hold on any error, including an ambiguous timeout.
+  Future<Map<String, dynamic>> claimPracticePair(
+    String bearer,
+    String requestId,
+    String shiftId,
+    String expectedReceipt,
+  ) async {
+    final pair = await _send(bearer, 'dispatch', {
+      'requestId': requestId,
+      'shiftId': shiftId,
+    });
+    final sale = pair['sale'];
+    final ticket = pair['ticket'];
+    if (sale is! Map<String, dynamic> ||
+        ticket is! Map<String, dynamic> ||
+        sale['installationId'] != profile.installation ||
+        _verifyReceipt(sale, requestId, shiftId).receiptId != expectedReceipt ||
+        sale['orderId'] is! String ||
+        sale['orderId'] != ticket['orderId'] ||
+        sale['orderNumber'] is! String ||
+        sale['orderNumber'] != ticket['orderNumber'] ||
+        ticket['stage'] != 'queued' ||
+        ticket['revision'] != 1 ||
+        ticket['eventId'] is! String ||
+        ticket['items'] is! List ||
+        (ticket['items'] as List).isEmpty) {
+      throw const FormatException('Hold print pair for review');
+    }
+    return pair;
+  }
+
+  ({String receiptId, int totalSen, int changeSen}) _verifyReceipt(
+    Map<String, dynamic> result,
+    String requestId,
+    String shiftId,
+  ) {
     final receipt = result['receiptId'];
     final tender = result['tenderedSen'];
     final change = result['changeSen'];

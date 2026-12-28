@@ -46,3 +46,4 @@ COMMIT;
 \ir station.sql
 \ir guest.sql
 \ir menu-price.sql
+\ir print-pairs.sql

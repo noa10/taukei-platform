@@ -7,15 +7,15 @@ CREATE TABLE practice_receipts (
 );
 REVOKE ALL ON practice_receipts FROM PUBLIC,taukei_app;
 CREATE FUNCTION practice_cash(site text, hostname text, actor text, ver integer, pin text, op text, args jsonb)
-RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
 DECLARE
   rid uuid:=(args->>'requestId')::uuid;
   tender integer:=(args->>'tenderedSen')::integer;
   q station_quotes%ROWTYPE;
-  basket jsonb; sale jsonb; expected jsonb; fp text;
+  ticket jsonb; basket jsonb; sale jsonb; expected jsonb; fp text;
 BEGIN
   IF site IS DISTINCT FROM 'central' OR hostname IS DISTINCT FROM 'pos.example.org'
-     OR actor IS DISTINCT FROM 'clerk' OR op IS NULL OR op NOT IN ('practice','receipt') THEN
+     OR actor IS DISTINCT FROM 'clerk' OR op IS NULL OR op NOT IN ('practice','receipt','dispatch') THEN
     RAISE EXCEPTION 'STAFF_FORBIDDEN';
   END IF;
   PERFORM station_command(site,hostname,actor,ver,pin,'catalog','{}');
@@ -24,7 +24,31 @@ BEGIN
     AND actor_id=actor AND fingerprint=pin AND shift_key=args->>'shiftId' FOR SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
   SELECT result INTO sale FROM practice_receipts WHERE site_id=site AND request_id=rid;
-  IF FOUND THEN
+  IF op='dispatch' THEN
+    IF NOT EXISTS (SELECT FROM station_devices WHERE site_id=site AND fingerprint=pin
+        AND print_enabled AND enrolled_by=authorized_owner AND NOT revoked FOR SHARE) THEN
+      RAISE EXCEPTION 'STAFF_FORBIDDEN';
+    END IF;
+    PERFORM FROM shifts WHERE id=q.shift_key AND staff_id=actor
+      AND outlet_id=sale->>'outletId' AND closed_at IS NULL FOR SHARE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
+    PERFORM FROM kitchen_tickets k JOIN outbox_events e ON e.id=k.event_id
+      JOIN station_print_pairs j ON j.event_id=e.id AND j.order_id=k.order_id
+      WHERE j.site_id=site AND j.request_id=rid AND j.claimed_at IS NULL
+        AND j.receipt_id::text=sale->>'receiptId' AND k.order_id::text=sale->>'orderId'
+        AND k.installation_id=site AND k.outlet_id=sale->>'outletId'
+        AND k.stage='queued' AND k.revision=1 AND e.status='published'
+        AND e.order_id=k.order_id AND e.sale_id::text=sale->>'saleId'
+      FOR SHARE OF k,e;
+    IF NOT FOUND THEN RAISE EXCEPTION 'REQUEST_INCOMPLETE'; END IF;
+    SELECT t INTO ticket FROM api_kitchen_tickets(site,hostname,actor,ver,NULL,clock_timestamp()) t
+      WHERE t->>'orderId'=sale->>'orderId';
+    IF NOT FOUND THEN RAISE EXCEPTION 'REQUEST_INCOMPLETE'; END IF;
+    UPDATE station_print_pairs SET claimed_at=clock_timestamp()
+      WHERE site_id=site AND request_id=rid AND claimed_at IS NULL;
+    IF NOT FOUND THEN RAISE EXCEPTION 'REQUEST_INCOMPLETE'; END IF;
+    RETURN jsonb_build_object('installationId',site,'sale',sale,'ticket',ticket);
+  ELSIF FOUND THEN
     IF op='practice' AND tender IS DISTINCT FROM (sale->>'tenderedSen')::integer THEN
       RAISE EXCEPTION 'IDEMPOTENCY_CONFLICT';
     END IF;
@@ -52,6 +76,13 @@ BEGIN
   sale:=sale||jsonb_build_object('installationId',site,'outletId',q.snapshot->'outletId',
     'requestId',rid,'shiftId',q.shift_key,'practice',true);
   INSERT INTO practice_receipts VALUES(site,rid,sale);
+  INSERT INTO station_print_pairs(site_id,request_id,receipt_id,order_id,event_id)
+    SELECT site,rid,r.id,o.id,e.id FROM orders o
+    JOIN receipts r ON r.order_id=o.id AND r.id::text=sale->>'receiptId'
+    JOIN outbox_events e ON e.order_id=o.id AND e.sale_id=o.sale_id AND e.revision=1
+    WHERE o.id::text=sale->>'orderId' AND o.checkout_id=rid::text
+      AND o.sale_id::text=sale->>'saleId' AND o.shift_id=q.shift_key AND o.staff_id=actor;
+  IF NOT FOUND THEN RAISE EXCEPTION 'REQUEST_INCOMPLETE'; END IF;
   RETURN sale;
 END $$;
 REVOKE ALL ON FUNCTION practice_cash(text,text,text,integer,text,text,jsonb) FROM PUBLIC;

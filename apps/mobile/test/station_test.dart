@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -42,6 +43,25 @@ void main() {
             client.practiceReceipt(bearer, rid, 'other'),
             throwsA(isA<HttpException>()),
           );
+          if (Platform.environment['CLAIM_PAIR'] == 'yes') {
+            Future<Map<String, dynamic>?> claim() async {
+              try {
+                return await client.claimPracticePair(
+                  bearer,
+                  rid,
+                  'morning',
+                  receipt.receiptId,
+                );
+              } on HttpException catch (e) {
+                expect(e.message, contains('(409)'));
+                return null;
+              }
+            }
+
+            final results = await Future.wait([claim(), claim()]);
+            final pair = results.whereType<Map<String, dynamic>>().single;
+            await File('$dir/claimed').writeAsString(jsonEncode(pair));
+          }
           return;
         }
         final total = await client.quote(

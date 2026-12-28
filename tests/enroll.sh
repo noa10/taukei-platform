@@ -312,6 +312,20 @@ if [[ ${CASH_BROWSER_TEST:-} == yes ]]; then
   psql -X -v ON_ERROR_STOP=1 -c "DELETE FROM outlet_products WHERE product_id='rice'"
   expect_status 403 till pos.example.org
   psql -X -v ON_ERROR_STOP=1 -c "INSERT INTO outlet_products VALUES ('outlet-central','rice')"
+  # A late write failure must roll back even the already constructed sale.
+  psql -X -v ON_ERROR_STOP=1 -c 'ALTER TABLE station_print_pairs ADD CONSTRAINT fail_pair CHECK(false)'
+  expect_status 503 till pos.example.org
+  psql -X -v ON_ERROR_STOP=1 <<'SQL'
+ALTER TABLE station_print_pairs DROP CONSTRAINT fail_pair;
+DO $$ BEGIN
+  IF EXISTS(SELECT FROM orders) OR EXISTS(SELECT FROM payments) OR EXISTS(SELECT FROM receipts)
+    OR EXISTS(SELECT FROM practice_receipts) OR EXISTS(SELECT FROM kitchen_tickets)
+    OR EXISTS(SELECT FROM outbox_events) OR EXISTS(SELECT FROM station_print_pairs) THEN
+    RAISE EXCEPTION 'partial sale after queue failure';
+  END IF;
+END $$;
+SQL
+  echo "Pair failure rolled back sale and publications"
   PRACTICE_SALE=yes node apps/web/tests/station.mjs "$dir"
   rid=$(psql -XAtc 'SELECT request_id FROM practice_receipts')
   if [[ ${STATION_FLUTTER_TEST:-} == yes ]]; then
@@ -325,6 +339,17 @@ if [[ ${CASH_BROWSER_TEST:-} == yes ]]; then
   expect_status 200 till pos.example.org
   [[ $(psql -XAtc 'SELECT (SELECT count(*) FROM orders),(SELECT count(*) FROM payments),(SELECT count(*) FROM receipts),(SELECT count(*) FROM outbox_events),(SELECT count(*) FROM kitchen_tickets)') == '1|1|1|1|1' ]]
   psql -X -v ON_ERROR_STOP=1 -c "INSERT INTO kitchen_access VALUES ('central','merchant-central','outlet-central','clerk')"
+  endpoint=/dispatch
+  printf '{"requestId":"%s","shiftId":"morning"}' "$rid" >"$dir/body"
+  expect_status 403 till pos.example.org
+  psql -X -v ON_ERROR_STOP=1 -c "UPDATE outlet_memberships SET active=true WHERE staff_id='owner-central'"
+  grant_print(){
+    psql -X -v site=central -v owner="$1" -v pin="$TAUKEI_MTLS_PINS" -f scripts/enable-station-print.sql
+  }
+  if grant_print clerk >"$dir/denied" 2>&1; then exit 1; fi
+  grep -q 'Station not eligible' "$dir/denied"
+  grant_print owner-central
+  expect_status 409 till pos.example.org
   for stage in queued preparing ready; do
     [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT worker_complete_event(id,'test') FROM worker_claim_events('central','test',1)") == t ]]
     psql -XAt -v ON_ERROR_STOP=1 -c "SELECT api_kitchen_tickets('central','pos.example.org','clerk',1,NULL,now())" >"$dir/ticket"
@@ -336,6 +361,19 @@ if [[ ${CASH_BROWSER_TEST:-} == yes ]]; then
       psql -XAt -v ON_ERROR_STOP=1 -v rid="$rid" -v pin="$TAUKEI_MTLS_PINS" -f tests/practice-authority.sql >"$dir/authority"
       cp "$dir/resp" "$dir/first-sale"
       cp "$dir/ticket" "$dir/first-ticket"
+      endpoint=/dispatch
+      psql -X -v ON_ERROR_STOP=1 -c 'UPDATE station_devices SET revoked=true'
+      expect_status 403 till pos.example.org
+      psql -X -v ON_ERROR_STOP=1 -c 'UPDATE station_devices SET revoked=false'
+      if [[ ${STATION_FLUTTER_TEST:-} == yes ]]; then
+        (cd apps/mobile && STATION_FIXTURE="$dir" PRACTICE_REQUEST="$rid" PRACTICE_RECEIPT="$receipt" CLAIM_PAIR=yes flutter test --no-pub -r expanded test/station_test.dart)
+      else
+        expect_status 200 till pos.example.org
+        cp "$dir/resp" "$dir/claimed"
+      fi
+      expect_status 409 till pos.example.org
+      [[ $(psql -XAtc 'SELECT count(*) FROM station_print_pairs WHERE claimed_at IS NOT NULL') == 1 ]]
+      cp "$dir/first-sale" "$dir/resp"
       node tests/practice-dispatch.mjs "$dir" "$rid"
       psql -XAt -v ON_ERROR_STOP=1 -f tests/practice-snapshot.sql >"$dir/after-print"
       cmp "$dir/before-print" "$dir/after-print"
@@ -382,5 +420,8 @@ JS
   endpoint=/receipt
   printf %s "${recover/000001/000058}" >"$dir/body"
   expect_status 200 till pos.example.org
+  endpoint=/dispatch
+  expect_status 403 till pos.example.org
+  [[ $(psql -XAtc 'SELECT count(*),count(claimed_at) FROM station_print_pairs') == '2|1' ]]
   echo "Practice shift closed once, new quotes refused, receipt retained"
 fi

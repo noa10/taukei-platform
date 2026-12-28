@@ -258,10 +258,10 @@ export class DatabaseService implements OnModuleDestroy {
           AND EXISTS (
             SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('public.practice_cash(text,text,text,integer,text,text,jsonb)')
               AND p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)
-              AND p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, public']
+              AND p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, public, pg_temp']
               AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
               AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')
-                ='cf3bbfc72d9f2f29bb271821547fc13fff3a936afdb5bb090f527c1dafc5ad6d'
+                ='6eabd59c9b6d43b3d4e621e433ef61591a1d02d0d9deec8f2e6ca4b0625cc5d7'
           )` : ""}
           ${catalog ? `
           AND EXISTS (

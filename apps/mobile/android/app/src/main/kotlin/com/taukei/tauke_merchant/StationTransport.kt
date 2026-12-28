@@ -12,7 +12,7 @@ import javax.net.ssl.*
 internal object StationTransport {
     @Synchronized
     fun post(root: File, site: String, host: String, op: String, bearer: String, body: ByteArray): String {
-        require(op in setOf("enroll", "quote", "receipt"))
+        require(op in setOf("enroll", "quote", "receipt", "dispatch"))
         require(bearer.matches(Regex("[A-Za-z0-9._-]{1,8192}")) && body.size <= 65536)
         val entry = StationIdentity.open(site)
         val dir = File(root, "station-$site")

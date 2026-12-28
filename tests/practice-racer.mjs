@@ -6,7 +6,7 @@ const read=name=>JSON.parse(readFileSync(dir+'/'+name))
 const db=new DatabaseSync(dir+'/producer.db',{enableForeignKeyConstraints:true})
 try{
   admitPair(db,{site:'central',shiftId:'morning',requestId,authority:read('authority')},
-    read('resp'),read('ticket'),{receipt:'receipt',kitchen:'kitchen'})
+    read('claimed').sale,read('claimed').ticket,{receipt:'receipt',kitchen:'kitchen'})
   console.log('admitted')
 }catch(e){
   if(!e.message.includes('UNIQUE constraint failed'))throw e
