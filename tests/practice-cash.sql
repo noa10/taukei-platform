@@ -12,6 +12,16 @@ CREATE TABLE practice_abandonments (
   FOREIGN KEY(site_id,request_id) REFERENCES station_quotes
 );
 REVOKE ALL ON practice_abandonments FROM PUBLIC,taukei_app;
+-- One committed outcome per practice ticket. The unique row also resolves a
+-- waiter's stale statement snapshot after the earlier transaction commits.
+CREATE TABLE practice_decisions (
+  site_id text NOT NULL, request_id uuid NOT NULL,
+  outcome text NOT NULL CHECK(outcome IN ('paid','abandoned')),
+  result jsonb,
+  PRIMARY KEY(site_id,request_id),
+  FOREIGN KEY(site_id,request_id) REFERENCES station_quotes
+);
+REVOKE ALL ON practice_decisions FROM PUBLIC,taukei_app;
 CREATE TABLE practice_attempts (
   site_id text, request_id uuid, kind text CHECK(kind IN ('receipt','kitchen')),
   attempt uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
@@ -47,6 +57,7 @@ DECLARE
   tender integer:=(args->>'tenderedSen')::integer;
   q station_quotes%ROWTYPE;
   ticket jsonb; basket jsonb; sale jsonb; expected jsonb; fp text;
+  decision_outcome text; decision_result jsonb;
 BEGIN
   IF site IS DISTINCT FROM 'central' OR hostname IS DISTINCT FROM 'pos.example.org'
      OR op IS NULL OR op NOT IN ('practice','receipt','reconcile','dispatch','inspection','consume')
@@ -116,6 +127,29 @@ BEGIN
   SELECT * INTO q FROM station_quotes WHERE site_id=site AND request_id=rid
     AND actor_id=actor AND fingerprint=pin AND shift_key=args->>'shiftId' FOR SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
+  IF op='practice' THEN
+    INSERT INTO practice_decisions(site_id,request_id,outcome) VALUES(site,rid,'paid')
+      ON CONFLICT(site_id,request_id) DO UPDATE SET outcome=practice_decisions.outcome
+      RETURNING outcome,result INTO decision_outcome,decision_result;
+    IF decision_outcome='abandoned' THEN RAISE EXCEPTION 'REQUEST_INCOMPLETE'; END IF;
+    IF decision_result IS NOT NULL THEN
+      IF tender IS DISTINCT FROM (decision_result->>'tenderedSen')::integer THEN
+        RAISE EXCEPTION 'IDEMPOTENCY_CONFLICT';
+      END IF;
+      RETURN decision_result;
+    END IF;
+  ELSIF op='reconcile' THEN
+    INSERT INTO practice_decisions(site_id,request_id,outcome,result)
+      VALUES(site,rid,'abandoned',jsonb_build_object('installationId',site,
+        'outletId',q.snapshot->>'outletId','requestId',rid,'shiftId',q.shift_key,
+        'practice',true,'status','abandoned'))
+      ON CONFLICT(site_id,request_id) DO UPDATE SET outcome=practice_decisions.outcome
+      RETURNING outcome,result INTO decision_outcome,decision_result;
+    IF decision_outcome='paid' THEN RETURN decision_result; END IF;
+    INSERT INTO practice_abandonments(site_id,request_id) VALUES(site,rid)
+      ON CONFLICT DO NOTHING;
+    RETURN decision_result;
+  END IF;
   SELECT result INTO sale FROM practice_receipts WHERE site_id=site AND request_id=rid;
   IF op='dispatch' THEN
     IF NOT EXISTS (SELECT FROM station_devices WHERE site_id=site AND fingerprint=pin
@@ -194,6 +228,8 @@ BEGIN
     JOIN outbox_events e ON e.order_id=o.id AND e.sale_id=o.sale_id AND e.revision=1
     WHERE o.id::text=sale->>'orderId' AND o.checkout_id=rid::text
       AND o.sale_id::text=sale->>'saleId' AND o.shift_id=q.shift_key AND o.staff_id=actor;
+  IF NOT FOUND THEN RAISE EXCEPTION 'REQUEST_INCOMPLETE'; END IF;
+  UPDATE practice_decisions SET result=sale WHERE site_id=site AND request_id=rid AND outcome='paid';
   IF NOT FOUND THEN RAISE EXCEPTION 'REQUEST_INCOMPLETE'; END IF;
   RETURN sale;
 END $$;

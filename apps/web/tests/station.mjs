@@ -5,70 +5,75 @@ import assert from 'node:assert/strict'
 
 const fixture=name=>readFileSync(process.argv[2]+'/'+name)
 const browser=await chromium.launch({channel:'chrome',headless:true})
+const delayed=Promise.withResolvers()
+const reconciliationDropped=Promise.withResolvers()
+reconciliationDropped.promise.catch(()=>{})
 try {
   const context=await browser.newContext({viewport:{width:1100,height:760}})
   const page=await context.newPage()
   page.setDefaultTimeout(5000)
   const attempts=[]
   const sales=[]
+  const receipts=[]
+  const reconciles=[]
   let lookups=0, dropPractice=false, dropReconciliation=true
-  const delayed=Promise.withResolvers()
-  const reconciliationDropped=Promise.withResolvers()
   await context.route('**/*',async route=>{
     const r=route.request(), url=new URL(r.url())
-    assert.equal(url.origin,'https://pos.example.org')
-    if(/^\/(station\.html|tauke-receipt-logo\.svg|assets\/[\w.-]+)$/.test(url.pathname)){
-      return route.fulfill({path:new URL('../dist'+url.pathname,import.meta.url).pathname})
-    }
-    if(!['/api/v1/catalog','/api/v1/catalog/quote','/api/v1/catalog/recover','/api/v1/catalog/practice','/api/v1/catalog/receipt','/api/v1/catalog/reconcile'].includes(url.pathname))return route.abort()
-    if(url.pathname.endsWith('/practice')&&dropPractice)return route.abort()
-    if(url.pathname.endsWith('/practice')&&r.postDataJSON().tenderedSen===2000){
-      await delayed.promise
-    }
-    // The test adapter supplies the disposable TLS credentials and loopback routing.
-    const result=await new Promise((resolve,reject)=>{
-      request({host:'127.0.0.1',port:14351,servername:url.hostname,path:url.pathname,
-        method:r.method(),ca:fixture('ca.crt'),cert:fixture('till.crt'),key:fixture('till.key'),
-        headers:{host:url.hostname,authorization:r.headers().authorization,'content-type':'application/json'}
-      },res=>{
-        let body=''
-        res.on('data',chunk=>body+=chunk)
-        res.on('end',()=>resolve({status:res.statusCode,body,contentType:'application/json'}))
-      }).on('error',reject).end(r.postData())
-    })
-    if(url.pathname.endsWith('/practice')&&r.postDataJSON().tenderedSen===3000)
-      return route.fulfill(result)
-    if(url.pathname.endsWith('/receipt')&&!sales.length){
-      assert.equal(result.status,409)
-      return route.fulfill(result)
-    }
-    assert.equal(result.status,200)
-    if(url.pathname.endsWith('/quote')){
-      attempts.push(r.postData())
-      if(attempts.length===1)return route.abort()
-    }
-    if(url.pathname.endsWith('/practice')){
-      sales.push(JSON.parse(result.body))
-      return route.abort()
-    }
-    if(url.pathname.endsWith('/receipt')&&JSON.parse(result.body).status!=='abandoned'){
-      assert.deepEqual(JSON.parse(result.body),sales[0])
-      if(++lookups===1)result.body=JSON.stringify({...sales[0],totalSen:1400,changeSen:600})
-    }
-    if(url.pathname.endsWith('/reconcile')&&dropReconciliation){
-      dropReconciliation=false
-      try {
+    try {
+      assert.equal(url.origin,'https://pos.example.org')
+      if(/^\/(station\.html|tauke-receipt-logo\.svg|assets\/[\w.-]+)$/.test(url.pathname)){
+        return await route.fulfill({path:new URL('../dist'+url.pathname,import.meta.url).pathname})
+      }
+      if(!['/api/v1/catalog','/api/v1/catalog/quote','/api/v1/catalog/recover','/api/v1/catalog/practice','/api/v1/catalog/receipt','/api/v1/catalog/reconcile'].includes(url.pathname))return await route.abort()
+      if(url.pathname.endsWith('/receipt'))receipts.push(r.postDataJSON())
+      if(url.pathname.endsWith('/reconcile'))reconciles.push(r.postDataJSON())
+      if(url.pathname.endsWith('/practice')&&dropPractice)return await route.abort()
+      if(url.pathname.endsWith('/practice')&&r.postDataJSON().tenderedSen===2000){
+        await delayed.promise
+      }
+      // The test adapter supplies the disposable TLS credentials and loopback routing.
+      const result=await new Promise((resolve,reject)=>{
+        request({host:'127.0.0.1',port:14351,servername:url.hostname,path:url.pathname,
+          method:r.method(),ca:fixture('ca.crt'),cert:fixture('till.crt'),key:fixture('till.key'),
+          headers:{host:url.hostname,authorization:r.headers().authorization,'content-type':'application/json'}
+        },res=>{
+          let body=''
+          res.on('data',chunk=>body+=chunk)
+          res.on('end',()=>resolve({status:res.statusCode,body,contentType:'application/json'}))
+        }).on('error',reject).end(r.postData())
+      })
+      if(url.pathname.endsWith('/practice')&&r.postDataJSON().tenderedSen===3000)
+        return await route.fulfill(result)
+      if(url.pathname.endsWith('/receipt')&&!sales.length){
+        assert.equal(result.status,409)
+        return await route.fulfill(result)
+      }
+      assert.equal(result.status,200)
+      if(url.pathname.endsWith('/quote')){
+        attempts.push(r.postData())
+        if(attempts.length===1)return await route.abort()
+      }
+      if(url.pathname.endsWith('/practice')){
+        sales.push(JSON.parse(result.body))
+        return await route.abort()
+      }
+      if(url.pathname.endsWith('/receipt')&&JSON.parse(result.body).status!=='abandoned'){
+        assert.deepEqual(JSON.parse(result.body),sales[0])
+        if(++lookups===1)result.body=JSON.stringify({...sales[0],totalSen:1400,changeSen:600})
+      }
+      if(url.pathname.endsWith('/reconcile')&&dropReconciliation){
+        dropReconciliation=false
         assert.equal(JSON.parse(result.body).status,'abandoned')
         await page.getByText('Checking practice receipt…').waitFor()
         await route.abort()
         reconciliationDropped.resolve()
-      }catch(error){
-        reconciliationDropped.reject(error)
-        throw error
+        return
       }
-      return
+      await route.fulfill(result)
+    }catch(error){
+      reconciliationDropped.reject(error)
+      throw error
     }
-    await route.fulfill(result)
   })
   await page.goto('https://pos.example.org/station.html')
   const ownerToken=fixture('h').toString().trim().split(' ').at(-1)
@@ -175,11 +180,19 @@ try {
     await page.getByText('Practice sale unconfirmed').waitFor()
     assert(await page.isHidden('#next'))
     assert.equal(await page.evaluate(()=>sessionStorage.getItem('taukei.quote.central.pending')),pendingId)
+    const beforeReload={receipts:receipts.length,reconciles:reconciles.length,sales:sales.length}
+    assert.equal(beforeReload.reconciles,1)
     await page.reload()
     await page.fill('#shift','morning')
     await page.fill('#token',ownerToken)
     await page.click('#connect')
     await page.getByText('Unpaid practice ticket closed').waitFor()
+    assert.equal(receipts.length,beforeReload.receipts+1)
+    assert.equal(receipts.at(-1).requestId,pendingId)
+    assert.equal(reconciles.length,beforeReload.reconciles)
+    assert.equal(sales.length,beforeReload.sales)
+    assert.equal(await page.evaluate(()=>sessionStorage.getItem('taukei.quote.central.pending')),pendingId)
+    assert(await page.isVisible('#next'))
     await page.click('#next')
     assert.equal(await page.evaluate(()=>sessionStorage.length),0)
     console.log('Closed an unpaid practice ticket and cleared its pending reference')
@@ -200,4 +213,8 @@ try {
   assert.ok(!(await page.content()).includes(ownerToken))
   assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0)
   console.log('Station Chrome passed search, modifier, retry, reload recovery, tender, quantity, price, edit, mobile width and lock')
-} finally {await browser.close()}
+} finally {
+  delayed.resolve()
+  reconciliationDropped.resolve()
+  await browser.close()
+}

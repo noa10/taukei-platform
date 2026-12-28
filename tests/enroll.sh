@@ -581,4 +581,28 @@ JS
   inspection receipt "$paper_receipt" complete 403
   cp "$dir/cashier" "$dir/h"
   echo "Practice shift closed once, new quotes refused, receipt retained"
+
+  # Keep a fresh shift open for two independent database sessions. The real
+  # transaction lock must serialize a sale against explicit closure.
+  psql -X -v ON_ERROR_STOP=1 -c "INSERT INTO shifts(id,staff_id,opened_at,opening_float_sen,outlet_id) VALUES('concurrency','clerk',clock_timestamp(),0,'outlet-central')"
+  endpoint=/quote
+  for number in 006 007 008 009 010; do
+    quoted=${cart/000001/000$number}
+    printf %s "${quoted/morning/concurrency}" >"$dir/body"
+    expect_status 200 till pos.example.org
+  done
+  endpoint=/reconcile
+  printf '%s' '{"requestId":"00000000-0000-4000-8000-000000000010","shiftId":"concurrency"}' >"$dir/body"
+  expect_status 403 other pos.example.org
+  jq -e '.code=="STAFF_FORBIDDEN"' "$dir/resp"
+  [[ $(psql -XAtc "SELECT (SELECT count(*) FROM practice_abandonments WHERE request_id='00000000-0000-4000-8000-000000000010')||'|'||(SELECT count(*) FROM practice_receipts WHERE request_id='00000000-0000-4000-8000-000000000010')") == '0|0' ]]
+  node tests/practice-concurrency.mjs "$dir" central pos.example.org clerk "$clerkver" "$TAUKEI_MTLS_PINS"
+  psql -XAt -v ON_ERROR_STOP=1 -f tests/practice-snapshot.sql >"$dir/before-late"
+  endpoint=/practice
+  printf '%s' '{"requestId":"00000000-0000-4000-8000-000000000007","shiftId":"concurrency","tenderedSen":10000}' >"$dir/body"
+  expect_status 409 till pos.example.org
+  jq -e '.code=="REQUEST_INCOMPLETE"' "$dir/resp"
+  psql -XAt -v ON_ERROR_STOP=1 -f tests/practice-snapshot.sql >"$dir/after-late"
+  cmp -s "$dir/before-late" "$dir/after-late"
+  echo "Practice concurrency and late-sale rejection verified without financial or sequence changes"
 fi
