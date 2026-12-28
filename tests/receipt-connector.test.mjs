@@ -365,3 +365,28 @@ test('lost or mismatched consume replies hold the transport without retry',async
     assert.equal(writes,0)
   }
 })
+
+import {provisionRetention,retention} from '../scripts/practice-retention.mjs'
+test('retained reservations survive reopen, changed attempts and competing handles',async t=>{
+  const fs=await import('node:fs')
+  const folder=fs.mkdtempSync((await import('node:os')).tmpdir()+'/retained-')
+  t.after(()=>fs.rmSync(folder,{recursive:true,force:true}))
+  const path=folder+'/spent'
+  const key=provisionRetention(path)
+  assert.throws(()=>provisionRetention(path))
+  assert.throws(()=>retention(path,randomUUID()))
+  const a=retention(path,key),b=retention(path,key)
+  const entry={kind:'receipt',requestId:randomUUID(),target:id,attempt:randomUUID()}
+  a.reserve(entry)
+  a.close()
+  assert.throws(()=>b.reserve({...entry,attempt:randomUUID(),target:randomUUID()}),/UNIQUE/)
+  assert.throws(()=>b.reserve({...entry,attempt:randomUUID(),requestId:randomUUID()}),/UNIQUE/)
+  b.close()
+  const c=retention(path,key)
+  assert.throws(()=>c.reserve(entry),/UNIQUE/)
+  fs.renameSync(path,path+'.old')
+  assert.throws(()=>retention(path,key))
+  provisionRetention(path)
+  assert.throws(()=>c.reserve(entry),/Wrong retention/)
+  c.close()
+})

@@ -26,7 +26,7 @@ function macPort(ip){
   }
 }
 
-export function lanStation(file,site,ip,{create=false,witness,anchor,transport='tcp'}={}){
+export function lanStation(file,site,ip,{create=false,witness,anchor,retained,transport='tcp'}={}){
   if(!isIPv4(ip)||!ip.startsWith('192.168.')||/\.(0|255)$/.test(ip))throw Error('Invalid printer')
   if(transport!=='tcp'&&!(transport==='mac-nc'&&process.platform==='darwin'))throw Error('Invalid transport')
   const db=journal(file,{create,witness,anchor})
@@ -39,7 +39,7 @@ export function lanStation(file,site,ip,{create=false,witness,anchor,transport='
     },
     async practice(scope,pair,kind,consume,stop){
       if(!anchor||!witness||site!==scope.site)throw Error('Protected station required')
-      return sendPractice(db,scope,pair,kind,route,connect,consume,stop)
+      return sendPractice(db,scope,pair,kind,route,connect,consume,stop,retained)
     },
     status(id){
       const row=db.read(site,id)

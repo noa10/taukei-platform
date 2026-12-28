@@ -1,3 +1,4 @@
+import {provisionRetention,retention} from '../scripts/practice-retention.mjs'
 import {createServer} from 'node:net'
 import {once} from 'node:events'
 import {loopback} from '../scripts/receipt-connector.mjs'
@@ -49,7 +50,13 @@ assert.deepEqual(Buffer.from(pair.counterBytes),golden(['TAUKEI TEST T53','ORIGI
 assert.deepEqual(Buffer.from(pair.kitchenBytes),golden(['KITCHEN TEST - DO NOT PREPARE','ORDER '+sale.orderNumber,'2 x Rice','  + Egg','END TEST '+sale.orderNumber]))
 const file=dir+'/paired.db'
 const recovery={witness:dir+'/paired-mirror.db',anchor:dir+'/paired-generation.db'}
+const retainedFile=dir+'/independent.db'
+const storeId=provisionRetention(retainedFile)
+let retained=retention(retainedFile,storeId)
 let db=journal(file,{...recovery,create:true})
+db.close()
+for(const path of [file,recovery.anchor,recovery.witness])copyFileSync(path,path+'.initial')
+db=journal(file,recovery)
 for(const job of jobs){
   const route=job.kind??'receipt'
   const bytesAtAdmission=Buffer.from(job.kind?pair.kitchenBytes:pair.counterBytes)
@@ -93,7 +100,7 @@ for(const job of jobs){
       assert.equal(denied[0].reason.message,'Fence 409')
       console.log(route+' simultaneous consume 200/409')
       return accepted[0].value
-    },()=>{throw Error('lost stop')})
+    },()=>{throw Error('lost stop')},retained)
   try{
     await assert.rejects(send(),/lost stop/)
     // Local socket close may precede the server accepting the connection.
@@ -128,3 +135,23 @@ for(const job of jobs){
 db.close()
 console.log('Golden bytes matched, restored producer blocked by retained sink')
 console.log('Paired practice sale verified, 16 mixed or invalid cases refused, two single writes across reopen')
+
+// Restore every local journal to before the first write. Simulate an API
+// that lost both consume records and would authorize new attempt IDs.
+retained.close()
+retained=retention(retainedFile,storeId)
+for(const path of [file,recovery.anchor,recovery.witness])copyFileSync(path+'.initial',path)
+db=journal(file,recovery)
+let approvals=0,writes=0
+for(const kind of ['receipt','kitchen']){
+  const restored={...dispatch,attempts:{receipt:randomUUID(),kitchen:randomUUID()}}
+  await assert.rejects(sendPractice(db,scope,restored,kind,kind,
+    async()=>({write(){writes++},close(){}}),
+    async({attempt,target,kind})=>{approvals++;return {attempt,target,kind}},
+    ()=>assert.fail(),retained),/UNIQUE/)
+}
+assert.equal(approvals,0)
+assert.equal(writes,0)
+db.close()
+retained.close()
+console.log('Full local rollback and simulated server reset held both slips before authorization')
