@@ -327,6 +327,8 @@ if [[ ${CASH_BROWSER_TEST:-} == yes ]]; then
   endpoint=/receipt
   printf %s "$recover" >"$dir/body"
   expect_status 404 till pos.example.org
+  endpoint=/reconcile
+  expect_status 404 till pos.example.org
   stop_child "$api"
   api=
   psql -X -v ON_ERROR_STOP=1 -f tests/practice-cash.sql
@@ -359,6 +361,19 @@ SQL
   echo "Pair failure rolled back sale and publications"
   PRACTICE_SALE=yes node apps/web/tests/station.mjs "$dir"
   rid=$(psql -XAtc 'SELECT request_id FROM practice_receipts')
+  abandoned=$(psql -XAtc 'SELECT request_id FROM practice_abandonments')
+  [[ -n $abandoned && $abandoned != "$rid" ]]
+  endpoint=/reconcile
+  printf '{"requestId":"%s","shiftId":"morning"}' "$abandoned" >"$dir/body"
+  expect_status 403 other pos.example.org
+  expect_status 200 till pos.example.org
+  jq -e --arg rid "$abandoned" '.status=="abandoned" and .requestId==$rid' "$dir/resp" >/dev/null
+  printf '{"requestId":"%s","shiftId":"morning"}' "$rid" >"$dir/body"
+  expect_status 200 till pos.example.org
+  jq -e --arg rid "$rid" '.status=="paid" and .requestId==$rid' "$dir/resp" >/dev/null
+  endpoint=/practice
+  printf '{"requestId":"%s","shiftId":"morning","tenderedSen":2000}' "$abandoned" >"$dir/body"
+  expect_status 409 till pos.example.org
   if [[ ${STATION_FLUTTER_TEST:-} == yes ]]; then
     receipt=$(psql -XAtc "SELECT result->>'receiptId' FROM practice_receipts")
     (cd apps/mobile && STATION_FIXTURE="$dir" PRACTICE_REQUEST="$rid" PRACTICE_RECEIPT="$receipt" flutter test --no-pub -r expanded test/station_test.dart)

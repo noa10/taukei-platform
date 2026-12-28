@@ -115,6 +115,15 @@ export class CatalogController {
     return this.command(req,"receipt",body);
   }
 
+  @Post("reconcile")
+  @HttpCode(200)
+  @Header("Cache-Control","no-store")
+  reconcile(@Req() req: AuthenticatedRequest,@Body() body: unknown) {
+    if (!exact(body,["requestId","shiftId"]) || !requestId(body.requestId) || !id(body.shiftId))
+      throw new ApiProblem("INVALID_REQUEST","Invalid reconciliation request",400);
+    return this.command(req,"reconcile",body);
+  }
+
   @Post("dispatch")
   @HttpCode(200)
   @Header("Cache-Control","no-store")
@@ -156,7 +165,7 @@ export class CatalogController {
       throw new ApiProblem("DISABLED","Catalog unavailable",404);
     if (["prices","price","create","publish"].includes(op) && process.env.TAUKEI_OWNER_PRICES!=="enabled")
       throw new ApiProblem("DISABLED","Price editor unavailable",404);
-    const practice = op==="practice" || op==="receipt" || op==="dispatch" || op==="inspection" || op==="consume";
+    const practice = op==="practice" || op==="receipt" || op==="reconcile" || op==="dispatch" || op==="inspection" || op==="consume";
     if (practice && !practiceCashEnabled)
       throw new ApiProblem("DISABLED","Practice unavailable",404);
     const staff=req.staff!;

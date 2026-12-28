@@ -6,6 +6,12 @@ CREATE TABLE practice_receipts (
   FOREIGN KEY(site_id,request_id) REFERENCES station_quotes
 );
 REVOKE ALL ON practice_receipts FROM PUBLIC,taukei_app;
+CREATE TABLE practice_abandonments (
+  site_id text, request_id uuid, abandoned_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY(site_id,request_id),
+  FOREIGN KEY(site_id,request_id) REFERENCES station_quotes
+);
+REVOKE ALL ON practice_abandonments FROM PUBLIC,taukei_app;
 CREATE TABLE practice_attempts (
   site_id text, request_id uuid, kind text CHECK(kind IN ('receipt','kitchen')),
   attempt uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
@@ -43,7 +49,7 @@ DECLARE
   ticket jsonb; basket jsonb; sale jsonb; expected jsonb; fp text;
 BEGIN
   IF site IS DISTINCT FROM 'central' OR hostname IS DISTINCT FROM 'pos.example.org'
-     OR op IS NULL OR op NOT IN ('practice','receipt','dispatch','inspection','consume')
+     OR op IS NULL OR op NOT IN ('practice','receipt','reconcile','dispatch','inspection','consume')
      OR (op<>'inspection' AND actor IS DISTINCT FROM 'clerk') THEN
     RAISE EXCEPTION 'STAFF_FORBIDDEN';
   END IF;
@@ -146,7 +152,18 @@ BEGIN
     END IF;
     RETURN sale;
   END IF;
-  IF op='receipt' THEN RAISE EXCEPTION 'REQUEST_INCOMPLETE'; END IF;
+  -- The same request lock serializes this decision against delayed sale writes.
+  -- A committed receipt wins. Otherwise persist an irreversible fence for this ticket.
+  IF op='reconcile' THEN
+    INSERT INTO practice_abandonments(site_id,request_id) VALUES(site,rid)
+      ON CONFLICT DO NOTHING;
+    RETURN jsonb_build_object('installationId',site,'outletId',q.snapshot->>'outletId',
+      'requestId',rid,'shiftId',q.shift_key,'practice',true,'status','abandoned');
+  END IF;
+  IF op='receipt' OR EXISTS(SELECT FROM practice_abandonments a
+    WHERE a.site_id=site AND a.request_id=rid) THEN
+    RAISE EXCEPTION 'REQUEST_INCOMPLETE';
+  END IF;
   PERFORM station_command(site,hostname,actor,ver,pin,'recover',args);
   IF EXISTS(SELECT FROM jsonb_array_elements(q.cart->'items') item
     WHERE NOT EXISTS(SELECT FROM outlet_products WHERE outlet_id=q.snapshot->>'outletId'

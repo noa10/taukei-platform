@@ -190,7 +190,7 @@ async function price(restoring:boolean){
     }
   }
 }
-async function confirmSale(tenderedSen?:number){
+async function confirmSale(tenderedSen?:number,reconcile=false){
   if(!lab||!requestId)return
   const current=++epoch
   clearPrice()
@@ -198,10 +198,16 @@ async function confirmSale(tenderedSen?:number){
   el("confirmation").hidden=false
   el("result").textContent="Checking practice receipt…"
   el("summary").textContent=""
-  el("lookup").hidden=el("next").hidden=true
+  el("lookup").hidden=el("reconcile").hidden=el("next").hidden=true
   try{
-    const r=await call({requestId,shiftId:shift,tenderedSen},tenderedSen===undefined?"/receipt":"/practice")
+    const r=await call({requestId,shiftId:shift,tenderedSen},reconcile?"/reconcile":tenderedSen===undefined?"/receipt":"/practice")
     if(current!==epoch)return
+    if(reconcile&&r.practice===true&&r.requestId===requestId&&r.shiftId===shift&&r.status==="abandoned"){
+      el("result").textContent="Unpaid practice ticket closed"
+      el("summary").textContent="The server blocked any later sale for this ticket."
+      el("next").hidden=false
+      return
+    }
     const expected=sessionStorage.getItem(amountsKey)
     if(expected!==JSON.stringify([requestId,r.totalSen,r.tenderedSen])||
       r.practice!==true||r.requestId!==requestId||r.shiftId!==shift||r.status!=="paid"||
@@ -220,7 +226,7 @@ async function confirmSale(tenderedSen?:number){
       return
     }
     el("result").textContent="Practice sale unconfirmed"
-    el("lookup").hidden=false
+    el("lookup").hidden=el("reconcile").hidden=false
     // A conflict may be a committed payment with a different tender.
     if(error instanceof Error&&["409","422"].includes(error.message))
       el("summary").textContent="Hold for review. Check the original receipt before continuing."
@@ -234,6 +240,7 @@ practice.onclick=()=>{
   void confirmSale(amount)
 }
 el("lookup").onclick=()=>confirmSale()
+el("reconcile").onclick=()=>confirmSale(undefined,true)
 el("next").onclick=()=>{
   if(el("next").hidden)return
   sessionStorage.removeItem(pendingKey)

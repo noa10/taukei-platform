@@ -11,7 +11,7 @@ try {
   page.setDefaultTimeout(5000)
   const attempts=[]
   const sales=[]
-  let lookups=0
+  let lookups=0, dropPractice=false, dropReconciliation=true
   const delayed=Promise.withResolvers()
   await context.route('**/*',async route=>{
     const r=route.request(), url=new URL(r.url())
@@ -19,7 +19,8 @@ try {
     if(/^\/(station\.html|tauke-receipt-logo\.svg|assets\/[\w.-]+)$/.test(url.pathname)){
       return route.fulfill({path:new URL('../dist'+url.pathname,import.meta.url).pathname})
     }
-    if(!['/api/v1/catalog','/api/v1/catalog/quote','/api/v1/catalog/recover','/api/v1/catalog/practice','/api/v1/catalog/receipt'].includes(url.pathname))return route.abort()
+    if(!['/api/v1/catalog','/api/v1/catalog/quote','/api/v1/catalog/recover','/api/v1/catalog/practice','/api/v1/catalog/receipt','/api/v1/catalog/reconcile'].includes(url.pathname))return route.abort()
+    if(url.pathname.endsWith('/practice')&&dropPractice)return route.abort()
     if(url.pathname.endsWith('/practice')&&r.postDataJSON().tenderedSen===2000){
       await delayed.promise
     }
@@ -52,6 +53,11 @@ try {
     if(url.pathname.endsWith('/receipt')){
       assert.deepEqual(JSON.parse(result.body),sales[0])
       if(++lookups===1)result.body=JSON.stringify({...sales[0],totalSen:1400,changeSen:600})
+    }
+    if(url.pathname.endsWith('/reconcile')&&dropReconciliation){
+      dropReconciliation=false
+      assert.equal(JSON.parse(result.body).status,'abandoned')
+      return route.abort()
     }
     await route.fulfill(result)
   })
@@ -141,6 +147,24 @@ try {
     await page.click('#next')
     assert.equal(await page.evaluate(()=>sessionStorage.length),0)
     console.log('Recovered committed practice receipt after lost response')
+    await page.getByRole('checkbox').check()
+    await page.getByText('Add to ticket').click()
+    await page.click('#quote')
+    await page.getByText('RM20',{exact:true}).click()
+    dropPractice=true
+    await page.click('#practice')
+    await page.getByText('Practice sale unconfirmed').waitFor()
+    const pendingId=await page.evaluate(()=>sessionStorage.getItem('taukei.quote.central.pending'))
+    assert(pendingId)
+    await page.getByRole('button',{name:'Close if unpaid'}).click()
+    await page.getByText('Practice sale unconfirmed').waitFor()
+    assert(await page.isHidden('#next'))
+    assert.equal(await page.evaluate(()=>sessionStorage.getItem('taukei.quote.central.pending')),pendingId)
+    await page.getByRole('button',{name:'Close if unpaid'}).click()
+    await page.getByText('Unpaid practice ticket closed').waitFor()
+    await page.click('#next')
+    assert.equal(await page.evaluate(()=>sessionStorage.length),0)
+    console.log('Closed an unpaid practice ticket and cleared its pending reference')
   }else{
     await page.getByRole('button',{name:'Decrease Rice'}).click()
     await page.getByText('1 × Rice + Egg').waitFor()
