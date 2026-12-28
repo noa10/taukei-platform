@@ -1,0 +1,99 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="scope" content="SESSION_SCOPE">
+<title>Pickup rehearsal · Taukei</title>
+<style>
+body{max-width:32rem;margin:5vh auto;padding:1rem;background:#faf8ef;color:#183e34;font:1rem system-ui}
+article{padding:1rem;background:white;border:1px solid #deded3;border-radius:12px;display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;gap:8px}
+button{background:#165740;color:white;border:none;border-radius:8px;padding:12px;font:inherit;cursor:pointer}
+button:disabled{background:#666}
+</style>
+<main>
+<strong>TAUKEI · TEST OUTLET</strong>
+<h1>Reserve a pickup slot</h1>
+<p>Practice only. Each booking reserves one place. Contact the outlet for bulk orders.</p>
+<p role="status"></p>
+<section id="slots"></section>
+<h2>Your bookings</h2>
+<section id="history"></section>
+</main>
+<script type="module">
+const scope = document.querySelector('[name=scope]').content
+const status = document.querySelector('[role=status]')
+const slots = document.querySelector('#slots')
+const history = document.querySelector('#history')
+function row(parent, label, action, path) {
+  const item = document.createElement('article')
+  item.textContent = label
+  if (path) {
+    const button = document.createElement('button')
+    button.textContent = action
+    button.onclick = () => submit(path)
+    item.append(button)
+  }
+  parent.append(item)
+}
+function readPending() {
+  const raw = sessionStorage.getItem('pending')
+  if (raw === null) return null
+  const item = JSON.parse(raw)
+  if (!item?.scope || !/^[a-f0-9-]{36}$/.test(item.key) ||
+      !/^[/]pickup[/](book[/][A-Z]|cancel[/][1-9][0-9]*)$/.test(item.path))
+    throw Error('Invalid journal')
+  return item
+}
+function hold() {
+  slots.replaceChildren()
+  history.replaceChildren()
+  status.textContent = 'Cannot verify pending booking. Contact the outlet before booking again.'
+}
+async function refresh() {
+  slots.replaceChildren()
+  history.replaceChildren()
+  let pending
+  try { pending = readPending() } catch { return hold() }
+  if (pending) {
+    if (pending.scope !== scope) {
+      status.textContent = 'Guest session changed. Contact the outlet before booking again.'
+      return
+    }
+    row(slots, 'Confirmation pending', 'Check again', pending.path)
+    return
+  }
+  const response = await fetch('/pickup',{headers:{'X-Scope':scope}})
+  if (!response.ok) throw Error()
+  const data = await response.json()
+  for (const s of data.slots)
+    row(slots, 'Slot '+s.id+' · '+s.remaining+' left', 'Reserve '+s.id, s.remaining && '/pickup/book/'+s.id)
+  for (const b of data.history)
+    row(history, 'Slot '+b.slot+' · #'+b.id+(b.cancelled?' · Cancelled':' · Reserved'),
+        'Cancel', !b.cancelled && '/pickup/cancel/'+b.id)
+  if (!data.history.length) history.textContent = 'No bookings yet.'
+}
+async function submit(path) {
+  document.querySelectorAll('button').forEach(b => b.disabled = true)
+  let pending
+  try {
+    sessionStorage.pending ??= JSON.stringify({scope,path,key:crypto.randomUUID()})
+    pending = readPending()
+    if (pending.scope !== scope || pending.path !== path) return hold()
+  } catch { return hold() }
+  try {
+    const response = await fetch(pending.path, {method:'POST',headers:{'X-Scope':pending.scope,'Idempotency-Key':pending.key}})
+    const result = await response.json()
+    if ([401,403].includes(response.status)) {
+      slots.replaceChildren()
+      history.replaceChildren()
+      status.textContent = 'Guest session changed. Contact the outlet before booking again.'
+      return
+    }
+    if (response.status >= 500) throw Error()
+    delete sessionStorage.pending
+    status.textContent = response.ok ? 'Booking history updated.' : 'Request declined · '+result
+  } catch {
+    status.textContent = 'Connection interrupted. Check the original request.'
+  }
+  await refresh().catch(() => status.textContent = 'Unable to load bookings. Reload to try again.')
+}
+refresh().catch(() => status.textContent = 'Unable to load bookings. Reload to try again.')
+</script>

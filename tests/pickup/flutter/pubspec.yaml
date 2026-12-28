@@ -1,0 +1,11 @@
+name: pickup_lab
+publish_to: none
+environment:
+  sdk: ^3.13.0
+dependencies:
+  flutter:
+    sdk: flutter
+  uuid: ^4.5.1
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
