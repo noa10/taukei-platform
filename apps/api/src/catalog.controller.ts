@@ -36,6 +36,23 @@ export class CatalogController {
     return this.command(req,"catalog",{});
   }
 
+  @Get("prices")
+  @Header("Cache-Control","no-store")
+  prices(@Req() req: AuthenticatedRequest) {
+    return this.command(req,"prices",{});
+  }
+
+  @Post("price")
+  @HttpCode(200)
+  @Header("Cache-Control","no-store")
+  price(@Req() req: AuthenticatedRequest,@Body() body: unknown) {
+    const sen=(n:unknown)=>typeof n==="number" && Number.isInteger(n) && n>=0 && n<=2147483647;
+    if (!exact(body,["productId","modifierId","expectedSen","priceSen"]) || !id(body.productId) ||
+        !(body.modifierId===null || id(body.modifierId)) || !sen(body.expectedSen) || !sen(body.priceSen))
+      throw new ApiProblem("INVALID_ITEM","Invalid price",400);
+    return this.command(req,"price",body);
+  }
+
   @Post("enroll")
   @HttpCode(200)
   @Header("Cache-Control","no-store")
@@ -85,6 +102,8 @@ export class CatalogController {
   private async command(req: AuthenticatedRequest, op: string, data: unknown) {
     if (process.env.TAUKEI_STAFF_CATALOG !== "enabled" || !(req.socket instanceof TLSSocket) || !req.socket.authorized)
       throw new ApiProblem("DISABLED","Catalog unavailable",404);
+    if ((op==="prices" || op==="price") && process.env.TAUKEI_OWNER_PRICES!=="enabled")
+      throw new ApiProblem("DISABLED","Price editor unavailable",404);
     const practice = op==="practice" || op==="receipt";
     if (practice && process.env.TAUKEI_CASH_LAB !== "synthetic")
       throw new ApiProblem("DISABLED","Practice unavailable",404);

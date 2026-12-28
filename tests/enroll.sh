@@ -82,6 +82,7 @@ for id in server till other; do
   openssl x509 -req -in "$id.csr" -CA ca.crt -CAkey ca.key -CAcreateserial -days 1 -extfile ext -out "$id.crt"
 done
 cd "$repo"
+if [[ ${PRICE_BROWSER_TEST:-} == yes ]]; then export TAUKEI_OWNER_PRICES=enabled; fi
 export NODE_ENV=production TAUKEI_STAFF_CATALOG=enabled INSTALLATION_ID=central API_ALLOWED_HOSTS=pos.example.org BRAND_NAME=Central PORT=14351
 export AUTH_JWT_SECRET=$(openssl rand -hex 32) AUTH_AUDIENCE=taukei-api AUTH_ISSUER=central-auth
 export DATABASE_URL="postgresql://taukei_app@localhost/postgres?host=$dir"
@@ -162,6 +163,24 @@ pid=$!
 for i in {1..50};do grep -q api_started "$dir/restart.log" && break; sleep .1;done
 grep -q api_started "$dir/restart.log"
 psql -X -v ON_ERROR_STOP=1 -f tests/menu-price.sql
+if [[ ${PRICE_BROWSER_TEST:-} == yes ]]; then
+  endpoint=/prices
+  body=()
+  expect_status 403 till pos.example.org
+  cp "$dir/h" "$dir/cashier"
+  psql -X -v ON_ERROR_STOP=1 -c "UPDATE outlet_memberships SET active=true WHERE staff_id='owner-central'"
+  ver=$(psql -XAtc "SELECT session_version FROM staff WHERE id='owner-central'")
+  node --input-type=module -e "import {token} from '$dir/token.mjs';console.log('Authorization: Bearer '+token(process.env.AUTH_JWT_SECRET,'central','owner-central',$ver))" >"$dir/h"
+  expect_status 403 till pos.example.org
+  psql -X -v ON_ERROR_STOP=1 -c "UPDATE station_devices SET price_editor=true"
+  node apps/web/tests/prices.mjs "$dir"
+  mv "$dir/cashier" "$dir/h"
+  expect_status 403 till pos.example.org
+  psql -X -v ON_ERROR_STOP=1 -c "UPDATE station_devices SET price_editor=false"
+  [[ $(psql -XAtc 'SELECT count(*) FROM menu_price_history') == 7 ]]
+  endpoint=/quote
+  body=(-H 'Content-Type: application/json' --data-binary "@$dir/body")
+fi
 expect_status 200 till pos.example.org
 cmp "$dir/original" "$dir/resp"
 endpoint=/recover
@@ -323,5 +342,17 @@ JS
     if [[ $stage != ready ]]; then
       psql -X -v ON_ERROR_STOP=1 -c "SELECT api_advance_kitchen('central','pos.example.org','clerk',1,NULL,now(),order_id,revision) FROM kitchen_tickets"
     fi
+  done
+  # Requote after republication instead of reusing the withdrawn cart.
+  endpoint=/quote
+  printf %s "${cart/000001/000058}" >"$dir/body"
+  expect_status 200 till pos.example.org
+  endpoint=/practice
+  printf '%s' '{"requestId":"00000000-0000-4000-8000-000000000058","shiftId":"morning","tenderedSen":2000}' >"$dir/body"
+  expect_status 200 till pos.example.org
+  for count in 2599 2600 2601; do
+    verdict=$(psql -XAtq -v ON_ERROR_STOP=1 -v counted="$count" -f tests/practice-count.sql)
+    echo "Practice drawer $count sen $verdict"
+    if [[ $count == 2600 ]]; then [[ $verdict == MATCH ]]; else [[ $verdict == HOLD ]]; fi
   done
 fi

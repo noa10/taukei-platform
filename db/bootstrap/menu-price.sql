@@ -1,4 +1,4 @@
--- Provisioning connection only. Owner and enrolled station must still be current.
+-- Direct execution restricted to provisioning. The station wrapper checks device permissions. Owner and enrolled station must still be current.
 BEGIN;
 CREATE TABLE menu_price_history (
   site_id text NOT NULL, actor_id text NOT NULL REFERENCES staff, fingerprint text NOT NULL,

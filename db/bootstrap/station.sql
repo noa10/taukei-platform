@@ -17,6 +17,9 @@ CREATE TABLE station_quotes (
 );
 REVOKE ALL ON station_devices,station_quotes FROM PUBLIC,taukei_app;
 
+-- Provisioning must explicitly enable this for a specific enrolled device.
+ALTER TABLE station_devices ADD COLUMN price_editor boolean NOT NULL DEFAULT false;
+
 CREATE FUNCTION station_command(site text, hostname text, actor text, ver integer, pin text, op text, args jsonb)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
 DECLARE ctx jsonb; menu jsonb; item jsonb; product jsonb; extra jsonb; selected jsonb;
@@ -35,6 +38,17 @@ BEGIN
   PERFORM FROM station_devices WHERE site_id=site AND outlet_id=ctx->>'outletId'
     AND fingerprint=pin AND enrolled_at IS NOT NULL AND NOT revoked FOR SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
+  IF op='prices' OR op='price' THEN
+    IF ctx->>'role' IS DISTINCT FROM 'owner' OR NOT EXISTS(
+      SELECT FROM station_devices WHERE site_id=site AND fingerprint=pin AND price_editor
+        AND authorized_owner=actor AND enrolled_by=actor
+    ) THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
+    IF op='price' THEN
+      PERFORM owner_price(site,hostname,actor,ver,pin,args->>'productId',args->>'modifierId',
+        (args->>'expectedSen')::integer,(args->>'priceSen')::integer);
+    END IF;
+    RETURN staff_catalog(site,hostname,actor,ver);
+  END IF;
   IF op='catalog' THEN RETURN staff_catalog(site,hostname,actor,ver); END IF;
   IF op NOT IN ('quote','recover') OR ctx->>'role'<>'cashier' THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
   rid:=(args->>'requestId')::uuid;

@@ -79,4 +79,10 @@ The normal station build keeps settlement disabled. For a separate local test bu
 
 After a dropped submission response, sign back in to the same tab and shift. The pending UUID triggers a receipt lookup. The Flutter test uses the same disposable certificate and verifies the receipt against the database. A closed tab can lose the UUID. An unresolved lookup requires operator reconciliation before starting another ticket.
 
-The provisioning-only `owner_price` function checks current owner membership, an enrolled fingerprint, outlet publication and the expected previous price in sen. It refuses shared products and shared modifiers and records successful edits in `menu_price_history`. Only trusted provisioning staff may supply the identity arguments. The application role has no execution grant. There is no owner editing screen yet.
+### Owner price editor
+
+Serve prices.html only on the staff origin. The API requires TAUKEI_OWNER_PRICES=enabled and a provisioning administrator must enable station_devices.price_editor for the specific owner-enrolled certificate. Both are off by default. An owner token alone cannot edit prices. Test with PRICE_BROWSER_TEST=yes alongside the station checks.
+
+The application has no direct execution grant on owner_price. The station command checks the current owner against the authorizing and enrolling identities. The helper checks outlet publication and the previous price in sen, refuses shared products and shared modifiers and records successful edits in menu_price_history. The editor handles one price at a time. Saving refreshes the menu and clears other drafts.
+
+The synthetic cash test creates two independent practice sales. A read-only comparison of payment, allocation, order and receipt records checks exact, short and excess counts. No physical drawer is opened or closed.

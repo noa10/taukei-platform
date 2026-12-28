@@ -1,0 +1,62 @@
+import {chromium} from 'playwright-core'
+import {readFileSync} from 'node:fs'
+import {request} from 'node:https'
+import assert from 'node:assert/strict'
+
+const fixture=name=>readFileSync(process.argv[2]+'/'+name)
+const browser=await chromium.launch({channel:'chrome',headless:true})
+try {
+  const page=await browser.newPage({viewport:{width:1100,height:760}})
+  page.setDefaultTimeout(5000)
+  let stale=false
+  await page.route('**/*',async route=>{
+    const r=route.request(), url=new URL(r.url())
+    assert.equal(url.origin,'https://pos.example.org')
+    if(/^\/(prices\.html|tauke-receipt-logo\.svg|assets\/[\w.-]+)$/.test(url.pathname)){
+      return route.fulfill({path:new URL('../dist'+url.pathname,import.meta.url).pathname})
+    }
+    if(!['/api/v1/catalog/prices','/api/v1/catalog/price'].includes(url.pathname))return route.abort()
+    // The test adapter supplies the disposable TLS credentials and loopback routing.
+    const result=await new Promise((resolve,reject)=>{
+      request({host:'127.0.0.1',port:14351,servername:url.hostname,path:url.pathname,
+        method:r.method(),ca:fixture('ca.crt'),cert:fixture('till.crt'),key:fixture('till.key'),
+        headers:{host:url.hostname,authorization:r.headers().authorization,'content-type':'application/json'}
+      },res=>{
+        let body=''
+        res.on('data',chunk=>body+=chunk)
+        res.on('end',()=>resolve({status:res.statusCode,body,contentType:'application/json'}))
+      }).on('error',reject).end(r.postData())
+    })
+    assert.equal(result.status,stale?409:200)
+    await route.fulfill(result)
+  })
+  await page.goto('https://pos.example.org/prices.html')
+  await page.fill('#token',fixture('h').toString().trim().split(' ').at(-1))
+  await page.click('#login button')
+  await page.getByText('Current · RM6.00').waitFor()
+  for(const width of [1100,390]){
+    await page.setViewportSize({width,height:844})
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    if(process.env.PRICE_PREVIEW)await page.screenshot({path:process.env.PRICE_PREVIEW+width+'.png',fullPage:true})
+  }
+  async function save(name,value){
+    await page.getByLabel('Price for '+name,{exact:true}).fill(value)
+    await page.getByText('Save RM'+value,{exact:true}).click()
+    await page.getByText((name==='Rice'?'Current':'Add-on')+' · RM'+value).waitFor()
+  }
+  await save('Rice','6.50')
+  await save('Rice','6.00')
+  await save('Rice + Egg','2.00')
+  await save('Rice + Egg','1.50')
+  stale=true
+  await page.evaluate(async token=>{
+    const res=await fetch('/api/v1/catalog/price',{method:'POST',
+      headers:{Authorization:token,'Content-Type':'application/json'},
+      body:JSON.stringify({productId:'rice',modifierId:null,expectedSen:500,priceSen:800})})
+    if(res.status!==409)throw Error('Stale update accepted')
+  },fixture('h').toString().trim().slice('Authorization: '.length))
+  await page.click('#lock')
+  assert.equal(await page.inputValue('#token'),'')
+  assert.equal(await page.textContent('#products'),'')
+  console.log('Owner prices verified on desktop and mobile width')
+} finally {await browser.close()}

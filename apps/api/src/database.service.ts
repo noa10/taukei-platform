@@ -265,6 +265,14 @@ export class DatabaseService implements OnModuleDestroy {
           )` : ""}
           ${catalog ? `
           AND EXISTS (
+            SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('public.owner_price(text,text,text,integer,text,text,text,integer,integer)')
+              AND p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)
+              AND NOT p.prosecdef AND NOT has_function_privilege(p.oid,'EXECUTE') AND p.proconfig=ARRAY['search_path=pg_catalog, public']
+              AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
+              AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')
+                ='af5697d9ed2f8fbca843d26262a5d7ebce51bccb5d2415541cba5394d6c4586f'
+          )
+          AND EXISTS (
             SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('public.staff_catalog(text,text,text,integer)')
               AND p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)
               AND p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, public']
@@ -278,7 +286,7 @@ export class DatabaseService implements OnModuleDestroy {
               AND p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, public']
               AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
               AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')
-                ='cea43430d896b5f0fa746d3e79185a97f261cde589299e9ba60b028d0eaededf'
+                ='389e52334ea1226ada00de303f377643ee8f24ab0050f07cd90260c0348f59b2'
           )` : ""}
           AND public.api_installation_ready($1, $2)
           AND has_table_privilege('public.menu_items', 'SELECT')
