@@ -1,13 +1,15 @@
 import {chromium} from 'playwright-core'
 import {readFileSync} from 'node:fs'
-import {request} from 'node:https'
 import assert from 'node:assert/strict'
+import {createUpstreamRelay} from '../../../scripts/station-upstream.mjs'
 
 const fixture=name=>readFileSync(process.argv[2]+'/'+name)
 const browser=await chromium.launch({channel:'chrome',headless:true})
-const delayed=Promise.withResolvers()
+const upstream=createUpstreamRelay({ca:fixture('ca.crt'),cert:fixture('till.crt'),key:fixture('till.key'),port:14351})
+const fault=process.env.STATION_HARNESS_FAULT
 const reconciliationDropped=Promise.withResolvers()
 reconciliationDropped.promise.catch(()=>{})
+let failure,forwardedPractice=0
 try {
   const context=await browser.newContext({viewport:{width:1100,height:760}})
   const page=await context.newPage()
@@ -16,6 +18,8 @@ try {
   const sales=[]
   const receipts=[]
   const reconciles=[]
+  const practiceRequests=[]
+  const quoteRequests=[]
   let lookups=0, dropPractice=false, dropReconciliation=true
   await context.route('**/*',async route=>{
     const r=route.request(), url=new URL(r.url())
@@ -27,21 +31,16 @@ try {
       if(!['/api/v1/catalog','/api/v1/catalog/quote','/api/v1/catalog/recover','/api/v1/catalog/practice','/api/v1/catalog/receipt','/api/v1/catalog/reconcile'].includes(url.pathname))return await route.abort()
       if(url.pathname.endsWith('/receipt'))receipts.push(r.postDataJSON())
       if(url.pathname.endsWith('/reconcile'))reconciles.push(r.postDataJSON())
+      if(url.pathname.endsWith('/practice'))practiceRequests.push(r.postDataJSON())
+      if(url.pathname.endsWith('/quote'))quoteRequests.push(r.postData())
       if(url.pathname.endsWith('/practice')&&dropPractice)return await route.abort()
       if(url.pathname.endsWith('/practice')&&r.postDataJSON().tenderedSen===2000){
-        await delayed.promise
+        await upstream.waitForRelease()
+        if(upstream.isStopped())return await route.abort()
       }
-      // The test adapter supplies the disposable TLS credentials and loopback routing.
-      const result=await new Promise((resolve,reject)=>{
-        request({host:'127.0.0.1',port:14351,servername:url.hostname,path:url.pathname,
-          method:r.method(),ca:fixture('ca.crt'),cert:fixture('till.crt'),key:fixture('till.key'),
-          headers:{host:url.hostname,authorization:r.headers().authorization,'content-type':'application/json'}
-        },res=>{
-          let body=''
-          res.on('data',chunk=>body+=chunk)
-          res.on('end',()=>resolve({status:res.statusCode,body,contentType:'application/json'}))
-        }).on('error',reject).end(r.postData())
-      })
+      if(url.pathname.endsWith('/practice'))forwardedPractice++
+      const result=await upstream.forward({pathname:url.pathname,method:r.method(),
+        targetHost:url.hostname,authorization:r.headers().authorization,body:r.postData()})
       if(url.pathname.endsWith('/practice')&&r.postDataJSON().tenderedSen===3000)
         return await route.fulfill(result)
       if(url.pathname.endsWith('/receipt')&&!sales.length){
@@ -124,6 +123,8 @@ try {
     const started=page.waitForRequest('**/catalog/practice')
     await page.click('#practice')
     await started
+    if(fault==='while-gated')
+      throw new Error('Injected early assertion failure while sale reply is gated')
     // A reload can query before the original POST reaches the database.
     const early=await context.newPage()
     early.setDefaultTimeout(5000)
@@ -138,7 +139,7 @@ try {
     const pending=await early.evaluate(()=>sessionStorage.getItem('taukei.quote.central.pending'))
     await early.close()
     console.log('Receipt lookup returned 409 before delayed sale reached server, pending reference held')
-    delayed.resolve()
+    upstream.release()
     await page.getByText('Practice sale unconfirmed').waitFor()
     assert.equal(sales[0].requestId,pending)
     const conflict=clone.waitForResponse(r=>r.url().endsWith('/practice'))
@@ -180,8 +181,11 @@ try {
     await page.getByText('Practice sale unconfirmed').waitFor()
     assert(await page.isHidden('#next'))
     assert.equal(await page.evaluate(()=>sessionStorage.getItem('taukei.quote.central.pending')),pendingId)
-    const beforeReload={receipts:receipts.length,reconciles:reconciles.length,sales:sales.length}
+    const beforeReload={receipts:receipts.length,reconciles:reconciles.length,sales:sales.length,
+      practiceRequests:structuredClone(practiceRequests),quoteRequests:structuredClone(quoteRequests)}
     assert.equal(beforeReload.reconciles,1)
+    assert.equal(beforeReload.practiceRequests.at(-1).requestId,pendingId)
+    assert.equal(beforeReload.practiceRequests.at(-1).shiftId,'morning')
     await page.reload()
     await page.fill('#shift','morning')
     await page.fill('#token',ownerToken)
@@ -189,8 +193,11 @@ try {
     await page.getByText('Unpaid practice ticket closed').waitFor()
     assert.equal(receipts.length,beforeReload.receipts+1)
     assert.equal(receipts.at(-1).requestId,pendingId)
+    assert.equal(receipts.at(-1).shiftId,'morning')
     assert.equal(reconciles.length,beforeReload.reconciles)
     assert.equal(sales.length,beforeReload.sales)
+    assert.deepEqual(practiceRequests,beforeReload.practiceRequests)
+    assert.deepEqual(quoteRequests,beforeReload.quoteRequests)
     assert.equal(await page.evaluate(()=>sessionStorage.getItem('taukei.quote.central.pending')),pendingId)
     assert(await page.isVisible('#next'))
     await page.click('#next')
@@ -213,8 +220,24 @@ try {
   assert.ok(!(await page.content()).includes(ownerToken))
   assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0)
   console.log('Station Chrome passed search, modifier, retry, reload recovery, tender, quantity, price, edit, mobile width and lock')
+} catch(error) {
+  failure=error
 } finally {
-  delayed.resolve()
+  upstream.stop()
   reconciliationDropped.resolve()
-  await browser.close()
+  let closeTimer
+  try {
+    await Promise.race([browser.close(),new Promise((_,reject)=>{
+      closeTimer=setTimeout(()=>reject(new Error('Browser cleanup exceeded 5000 ms')),5000)
+    })])
+  } finally {
+    clearTimeout(closeTimer)
+  }
+}
+if(fault==='while-gated'){
+  assert.equal(failure?.message,'Injected early assertion failure while sale reply is gated')
+  assert.equal(forwardedPractice,0,'A gated request released during cleanup must never reach the service')
+  console.log('Station cleanup cancelled the gated sale without forwarding it')
+}else if(failure){
+  throw failure
 }

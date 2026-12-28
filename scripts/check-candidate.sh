@@ -56,7 +56,7 @@ if (( !failed )); then
   start web pnpm --filter @taukei/web test
   start cleanup bash tests/drill-cleanup.test.sh
   start android bash tests/android-release-pair.test.sh
-  start node node --test tests/receipt-connector.test.mjs tests/production.test.mjs tests/pilot-rehearsal.test.mjs tests/drill-alert.test.mjs tests/recovery-budget.test.mjs tests/kitchen/*.test.mjs
+  start node node --test tests/receipt-connector.test.mjs tests/production.test.mjs tests/pilot-rehearsal.test.mjs tests/drill-alert.test.mjs tests/recovery-budget.test.mjs tests/station-upstream.test.mjs tests/close-bounded.test.mjs tests/kitchen/*.test.mjs
   for i in 1 2 3 4; do collect "$i"; done
 fi
 check_tree

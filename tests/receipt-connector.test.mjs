@@ -269,23 +269,53 @@ test('disputed slip retains printer lock after late stop and restart',async t=>{
 })
 
 import {spawnSync} from 'node:child_process'
-import {readFileSync as readEvidence} from 'node:fs'
+import {existsSync,readFileSync as readEvidence} from 'node:fs'
+function assertForcedTermination(result,marker,platform=process.platform){
+  assert.equal(result.error,undefined,'The child could not be started or timed out')
+  assert.equal(marker,'SIGKILL','The child must reach the forced-kill path')
+  assert.equal(result.stderr.toString(),'','An ordinary thrown error must not look like a forced kill')
+  if(platform==='win32'){
+    assert.equal(result.status,1,'Windows reports the forced-termination status')
+    assert.equal(result.signal,null,'Windows does not report a POSIX signal')
+  }else{
+    assert.equal(result.status,null,'The signal must terminate the child')
+    assert.equal(result.signal,'SIGKILL','The child must be forcibly terminated')
+  }
+}
+function isWindowsOpenFileRefusal(error,platform=process.platform){
+  return platform==='win32'&&['EPERM','EBUSY','EACCES'].includes(error?.code)
+}
+test('forced termination requires its platform result, marker and no uncaught error',()=>{
+  const posix={status:null,signal:'SIGKILL',error:undefined,stderr:Buffer.from('')}
+  const windows={status:1,signal:null,error:undefined,stderr:Buffer.from('')}
+  assert.doesNotThrow(()=>assertForcedTermination(posix,'SIGKILL','darwin'))
+  assert.doesNotThrow(()=>assertForcedTermination(windows,'SIGKILL','win32'))
+  assert.throws(()=>assertForcedTermination({...windows,stderr:Buffer.from('Error: uncaught')},'SIGKILL','win32'))
+  assert.throws(()=>assertForcedTermination({...windows,status:0},'SIGKILL','win32'))
+  assert.throws(()=>assertForcedTermination({...windows,status:1},'','win32'))
+  assert.throws(()=>assertForcedTermination({...posix,status:1,signal:null},'SIGKILL','darwin'))
+  for(const code of ['EPERM','EBUSY','EACCES'])
+    assert.equal(isWindowsOpenFileRefusal(Object.assign(Error('locked'),{code}),'win32'),true)
+  assert.equal(isWindowsOpenFileRefusal(Object.assign(Error('missing'),{code:'ENOENT'}),'win32'),false)
+  assert.equal(isWindowsOpenFileRefusal(Object.assign(Error('locked'),{code:'EPERM'}),'darwin'),false)
+})
 test('process death mid-write retains the attempt and fences the next ticket',async t=>{
   const dir=mkdtempSync(tmpdir()+'/killed-')
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
   const file=dir+'/primary',witness=dir+'/witness'
   const result=spawnSync(process.execPath,['--input-type=module','-e',`
     import {journal} from '${new URL('../scripts/receipt-journal.mjs',import.meta.url)}'
-    import {appendFileSync} from 'node:fs'
+    import {appendFileSync,writeFileSync} from 'node:fs'
     const db=journal('primary',{create:true,witness:'witness'})
     await db.send(()=>${JSON.stringify([job])}[0],'a','${id}','printer',()=>({
       write(bytes){
         appendFileSync('output',bytes.subarray(0,8))
+        writeFileSync('forced-termination','SIGKILL')
         process.kill(process.pid,'SIGKILL')
       },close(){}
     }))
   `],{cwd:dir,timeout:5000})
-  assert.equal(result.signal,'SIGKILL',result.stderr.toString())
+  assertForcedTermination(result,readEvidence(dir+'/forced-termination','utf8'))
   const db=journal(file,{witness})
   assert.equal(db.read('a',id).state,'writing')
   assert.equal(db.read('a',id).attempt,job.attempt)
@@ -350,9 +380,17 @@ test('removing the open anchor prevents a claim',async t=>{
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
   const witness=dir+'/mirror',anchor=dir+'/anchor'
   const db=journal(dir+'/main',{create:true,witness,anchor})
-  rmSync(anchor)
-  await assert.rejects(db.send(()=>assert.fail(),'a',id,'printer',()=>assert.fail()),{code:'ENOENT'})
-  db.close()
+  try{
+    let refused
+    try{rmSync(anchor)}catch(error){refused=error}
+    if(refused){
+      assert.equal(isWindowsOpenFileRefusal(refused),true,`Unexpected anchor removal failure: ${refused.code}`)
+      assert.equal(existsSync(anchor),true,'The open anchor must remain present when removal is refused')
+    }else{
+      assert.equal(existsSync(anchor),false)
+      await assert.rejects(db.send(()=>assert.fail(),'a',id,'printer',()=>assert.fail()),{code:'ENOENT'})
+    }
+  }finally{db.close()}
 })
 
 import {fencedPort} from '../scripts/practice-dispatch.mjs'
@@ -385,12 +423,30 @@ test('retained reservations survive reopen, changed attempts and competing handl
   assert.throws(()=>b.reserve({...entry,attempt:randomUUID(),requestId:randomUUID()}),/Hold print for review/)
   b.close()
   const c=retention(path,key)
-  assert.throws(()=>c.reserve(entry),/Hold print for review/)
-  fs.renameSync(path,path+'.old')
-  assert.throws(()=>retention(path,key))
-  provisionRetention(path)
-  assert.throws(()=>c.reserve(entry),/Wrong retention/)
-  c.close()
+  let closed=false,renameRefused=false
+  try{
+    assert.throws(()=>c.reserve(entry),/Hold print for review/)
+    try{fs.renameSync(path,path+'.old')}catch(error){
+      assert.equal(isWindowsOpenFileRefusal(error),true,`Unexpected open-store rename failure: ${error.code}`)
+      renameRefused=true
+    }
+    if(!renameRefused){
+      assert.throws(()=>retention(path,key))
+      provisionRetention(path)
+      assert.throws(()=>c.reserve(entry),/Wrong retention/)
+      c.close()
+      closed=true
+    }
+  }finally{
+    if(!closed)c.close()
+  }
+  if(renameRefused){
+    // Windows protects the open store by refusing the rename. Once closed,
+    // the renamed file is absent under the pinned path and cannot be reopened.
+    fs.renameSync(path,path+'.old')
+    assert.throws(()=>retention(path,key))
+    provisionRetention(path)
+  }
 })
 
 test('abrupt loss after retention commit holds the same slip with fresh IDs',t=>{
@@ -399,12 +455,14 @@ test('abrupt loss after retention commit holds the same slip with fresh IDs',t=>
   const file=dir+'/spent',key=provisionRetention(file)
   const entry={kind:'receipt',requestId:randomUUID(),target:id,attempt:randomUUID()}
   const result=spawnSync(process.execPath,['--input-type=module','-e',`
+    import {writeFileSync} from 'node:fs'
     import {retention} from '${new URL('../scripts/practice-retention.mjs',import.meta.url)}'
     const store=retention('spent','${key}')
     store.reserve(${JSON.stringify(entry)})
+    writeFileSync('forced-termination','SIGKILL')
     process.kill(process.pid,'SIGKILL')
   `],{cwd:dir,timeout:5000})
-  assert.equal(result.signal,'SIGKILL',result.stderr.toString())
+  assertForcedTermination(result,readEvidence(dir+'/forced-termination','utf8'))
   const store=retention(file,key)
   try{
     const fresh={...entry,target:randomUUID(),attempt:randomUUID()}
@@ -416,19 +474,24 @@ test('abrupt loss after retention commit holds the same slip with fresh IDs',t=>
 
 test('a dispute committed during consume prevents the first byte',async t=>{
   const dir=mkdtempSync(tmpdir()+'/consume-')
-  t.after(()=>rmSync(dir,{recursive:true,force:true}))
   const options={witness:dir+'/mirror',anchor:dir+'/anchor'}
-  const writer=journal(dir+'/main',{...options,create:true})
-  const reviewer=journal(dir+'/main',options)
-  t.after(()=>{writer.close();reviewer.close()})
-  const record={attempt:job.attempt,target:id,kind:'receipt'}
-  let writes=0
-  const connect=()=>fencedPort({write(){writes++},close(){}},async()=>{
-    reviewer.dispute('a',id,'operator','uncertain')
-    return record
-  },record)
-  await assert.rejects(writer.send(()=>job,'a',id,'printer',connect),/Disputed paper/)
-  assert.equal(writes,0)
-  assert.equal(writer.read('a',id).state,'writing')
-  assert.equal(writer.review('a',id).observed,'uncertain')
+  let writer,reviewer
+  try{
+    writer=journal(dir+'/main',{...options,create:true})
+    reviewer=journal(dir+'/main',options)
+    const record={attempt:job.attempt,target:id,kind:'receipt'}
+    let writes=0
+    const connect=()=>fencedPort({write(){writes++},close(){}},async()=>{
+      reviewer.dispute('a',id,'operator','uncertain')
+      return record
+    },record)
+    await assert.rejects(writer.send(()=>job,'a',id,'printer',connect),/Disputed paper/)
+    assert.equal(writes,0)
+    assert.equal(writer.read('a',id).state,'writing')
+    assert.equal(writer.review('a',id).observed,'uncertain')
+  }finally{
+    try{reviewer?.close()}finally{
+      try{writer?.close()}finally{rmSync(dir,{recursive:true,force:true})}
+    }
+  }
 })

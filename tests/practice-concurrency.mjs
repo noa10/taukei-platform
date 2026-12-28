@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import {createRequire} from 'node:module'
+import {closeClientWithin} from '../scripts/close-bounded.mjs'
 
 const require=createRequire(new URL('../apps/api/package.json',import.meta.url))
 const {Client}=require('pg')
@@ -7,10 +8,13 @@ const [dir,site,hostname,actor,version,pin]=process.argv.slice(2)
 const tenderSen=10000
 const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0')
 const contested=[6,7,8,9,10].map(id)
-const admin=new Client({host:dir,database:'postgres',user:process.env.PGUSER,application_name:'practice-race-admin'})
+const fault=process.env.PRACTICE_HARNESS_FAULT
+const bounds={connectionTimeoutMillis:5000,query_timeout:20000,statement_timeout:15000,lock_timeout:15000}
+const adminBounds={connectionTimeoutMillis:5000,query_timeout:6000,statement_timeout:5000,lock_timeout:5000}
+const admin=new Client({...adminBounds,host:dir,database:'postgres',user:process.env.PGUSER,application_name:'practice-race-admin'})
 await admin.connect()
 
-const worker=(name,user='taukei_app')=>new Client({host:dir,database:'postgres',user,application_name:name})
+const worker=(name,user='taukei_app')=>new Client({...bounds,host:dir,database:'postgres',user,application_name:name})
 const call=(client,requestId,op,overrides={})=>client.query(
   'SELECT public.practice_cash($1,$2,$3,$4::integer,$5,$6,$7::jsonb) AS result',
   [overrides.site??site,overrides.hostname??hostname,overrides.actor??actor,
@@ -62,6 +66,16 @@ const controlSql=`SELECT jsonb_build_object(
   ${declared('cashIntents','cash_intents')},
   ${declared('noCashReleases','no_cash_releases')},
   ${declared('authority','intent_authority')},
+  ${declared('checkouts','checkouts','WHERE id <> ALL($1::text[])')},
+  ${declared('checkoutRequests','checkout_requests','WHERE checkout_id <> ALL($1::text[])')},
+  ${declared('orders','orders','WHERE checkout_id IS NULL OR checkout_id <> ALL($1::text[])')},
+  ${declared('orderItems','order_items','WHERE order_id NOT IN (SELECT id FROM orders WHERE checkout_id=ANY($1::text[]))')},
+  ${declared('payments','payments','WHERE checkout_id IS NULL OR checkout_id <> ALL($1::text[])')},
+  ${declared('allocations','payment_allocations','WHERE order_id NOT IN (SELECT id FROM orders WHERE checkout_id=ANY($1::text[]))')},
+  ${declared('receipts','receipts','WHERE order_id NOT IN (SELECT id FROM orders WHERE checkout_id=ANY($1::text[]))')},
+  ${declared('outbox','outbox_events','WHERE order_id IS NULL OR order_id NOT IN (SELECT id FROM orders WHERE checkout_id=ANY($1::text[]))')},
+  ${declared('kitchen','kitchen_tickets','WHERE order_id NOT IN (SELECT id FROM orders WHERE checkout_id=ANY($1::text[]))')},
+  ${declared('pairs','station_print_pairs','WHERE NOT request_id=ANY($1::uuid[])')},
   ${declared('inspections','practice_inspections','WHERE request_id <> ALL($1::uuid[])')}
 ) AS snapshot`
 const control=async()=> (await admin.query(controlSql,[contested])).rows[0].snapshot
@@ -89,14 +103,54 @@ const paidShape=(requestId,winner)=>{
 const abandonedShape=(requestId,result)=>assert.deepEqual(result,{
   installationId:site,outletId:'outlet-'+site,requestId,shiftId:'concurrency',practice:true,status:'abandoned'
 })
+const assertSequenceCalls=(before,after,calls,label)=>{
+  for(const name of ['orders','receipts']){
+    const expectedIncrement=calls===0?0:(before[name].is_called?calls:calls-1)
+    assert.equal(Number(after[name].last_value)-Number(before[name].last_value),expectedIncrement,label+' '+name)
+    assert.equal(after[name].is_called,before[name].is_called||calls>0,label+' '+name+' is_called')
+  }
+}
 
-const hold=async(name,requestId,op,overrides={},loserOp=op)=>{
-  const winner=worker(name+'-winner'),loser=worker(name+'-loser')
-  await Promise.all([winner.connect(),loser.connect()])
+const pause=milliseconds=>new Promise(resolve=>setTimeout(resolve,milliseconds))
+const interruptBackend=async client=>{
+  if(!client.processID)return
+  await admin.query('SELECT pg_terminate_backend($1)',[client.processID])
+  const deadline=Date.now()+3000
+  while(Date.now()<deadline){
+    const alive=(await admin.query('SELECT count(*)::int AS count FROM pg_stat_activity WHERE pid=$1',[client.processID])).rows[0].count
+    if(alive===0)return
+    await pause(25)
+  }
+  throw new Error(`PostgreSQL session ${client.processID} remained after termination`)
+}
+const rollbackWithin=async(client,milliseconds=3000)=>{
+  let timer
   try {
+    await Promise.race([
+      client.query('ROLLBACK'),
+      new Promise((_,reject)=>{
+        timer=setTimeout(()=>{
+          client.connection?.stream?.destroy()
+          reject(new Error(`Rollback exceeded ${milliseconds} ms; the open session was destroyed`))
+        },milliseconds)
+      })
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+const hold=async(name,requestId,op,overrides,loserOp)=>{
+  const winner=worker(name+'-winner'),loser=worker(name+'-loser')
+  const connectionErrors=[]
+  winner.on('error',error=>connectionErrors.push(error))
+  loser.on('error',error=>connectionErrors.push(error))
+  let transactionOpen=false,failure
+  try {
+    await Promise.all([winner.connect(),loser.connect()])
     for(const client of [winner,loser])
       assert.equal((await client.query('SHOW transaction_isolation')).rows[0].transaction_isolation,'read committed')
     await winner.query('BEGIN')
+    transactionOpen=true
     const first=await call(winner,requestId,op,overrides)
     let finished=false
     const second=call(loser,requestId,loserOp,overrides).then(value=>({ok:true,value}),error=>({ok:false,error}))
@@ -104,39 +158,92 @@ const hold=async(name,requestId,op,overrides={},loserOp=op)=>{
     const deadline=Date.now()+10000
     let blocked=false
     while(!blocked&&Date.now()<deadline){
-      const row=(await admin.query(`SELECT count(*)=1 AS blocked FROM pg_stat_activity
-        WHERE application_name=$1 AND wait_event_type='Lock' AND wait_event='advisory'`,[name+'-loser'])).rows[0]
-      blocked=row.blocked
-      if(!blocked)await new Promise(resolve=>setTimeout(resolve,25))
+      const waiting=await admin.query(`SELECT pid,pg_blocking_pids(pid) AS blockers FROM pg_stat_activity
+        WHERE application_name=$1 AND wait_event_type='Lock' AND wait_event='advisory'`,[name+'-loser'])
+      if(waiting.rowCount===1){
+        const row=waiting.rows[0]
+        assert.equal(row.pid,loser.processID,'The competing session itself must be waiting')
+        // The activity row and lock-manager snapshot are read separately. Retry
+        // an empty reading, and accept the observation only after PostgreSQL
+        // identifies the held winner as the blocker of this exact waiter.
+        blocked=Array.isArray(row.blockers)&&row.blockers.length>0
+        if(blocked)assert.deepEqual(row.blockers,[winner.processID],'The held transaction must be the blocking PostgreSQL session')
+      }
+      if(!blocked)await pause(25)
     }
-    assert.equal(blocked,true,'The second transaction must be waiting on the shared database lock')
+    assert.equal(blocked,true,'The second transaction must be observed waiting on the held transaction')
     assert.equal(finished,false,'The second transaction cannot finish while the first holds the lock')
-    return {first,second:await (async()=>{
-      await winner.query(overrides.rollback?'ROLLBACK':'COMMIT')
-      return await second
-    })(),finished:()=>finished}
+    if(fault==='while-blocked')throw new Error('Injected early assertion failure while a database transaction is open')
+    await winner.query(overrides.rollback?'ROLLBACK':'COMMIT')
+    transactionOpen=false
+    return {first,second:await second,finished:()=>finished}
+  } catch(error) {
+    failure=error
+    throw error
   } finally {
-    await Promise.allSettled([winner.end(),loser.end()])
+    const cleanupErrors=[]
+    if(transactionOpen){
+      try {
+        // The waiting session must be gone before releasing the advisory lock.
+        // Otherwise a failed rollback test could let that session commit work.
+        await interruptBackend(loser)
+        await rollbackWithin(winner)
+        transactionOpen=false
+      } catch(error) {
+        cleanupErrors.push(error.message)
+        try {
+          await interruptBackend(winner)
+          transactionOpen=false
+        } catch(fallbackError) {
+          cleanupErrors.push(fallbackError.message)
+        }
+      }
+    }
+    const closed=await Promise.allSettled([closeClientWithin(winner),closeClientWithin(loser)])
+    for(const result of closed)if(result.status==='rejected')cleanupErrors.push(result.reason.message)
+    if(cleanupErrors.length)
+      throw new Error(`Contention cleanup failed${failure?` after ${failure.message}`:''}: ${cleanupErrors.join('; ')}`)
   }
 }
 
 try {
+  assert.ok(fault===undefined||fault==='while-blocked',`Unknown fault mode: ${fault}`)
   assert.deepEqual(await counts([id(10)]),ZERO)
   const baseline=await control()
   const initialSequences=await sequences()
 
+  if(fault==='while-blocked'){
+    // This mode runs after the normal cases against the same fixture. Use the
+    // ticket reserved for denied operations, which never has committed work.
+    const requestId=id(10)
+    assert.deepEqual(await counts([requestId]),ZERO)
+    let injected
+    try {
+      await hold('injected-open-transaction',requestId,'practice',{},'reconcile')
+    } catch(error) {
+      injected=error
+    }
+    assert.equal(injected?.message,'Injected early assertion failure while a database transaction is open')
+    assert.deepEqual(await counts([requestId]),ZERO,'Failed contention cleanup must leave neither a paid sale nor an abandonment')
+    assertSequenceCalls(initialSequences,await sequences(),1,'An aborted sale attempt consumes a number from each sequence')
+    assert.deepEqual(await control(),baseline)
+    console.log('Practice cleanup: terminated the waiter, rolled back the open sale and restored control records')
+  } else {
   {
     const requestId=id(6)
-    const {first,second,finished}=await hold('sale-first-commit',requestId,'practice')
+    const before=await sequences()
+    const {first,second,finished}=await hold('sale-first-commit',requestId,'practice',{},'reconcile')
     assert.equal(finished(),true)
     paidShape(requestId,first)
     assert.equal(second.ok,true)
     assert.deepEqual(second.value,first)
     assert.deepEqual(await counts([requestId]),PAID)
+    assertSequenceCalls(before,await sequences(),1,'One committed sale allocates one number from each sequence')
     assert.deepEqual(await control(),baseline)
   }
   {
     const requestId=id(7)
+    const before=await sequences()
     const {first,second,finished}=await hold('abandonment-first-commit',requestId,'reconcile',{},'practice')
     assert.equal(finished(),true)
     abandonedShape(requestId,first)
@@ -144,24 +251,29 @@ try {
     assert.equal(second.error.code,'P0001')
     assert.equal(second.error.message,'REQUEST_INCOMPLETE')
     assert.deepEqual(await counts([requestId]),ABANDONED)
+    assertSequenceCalls(before,await sequences(),0,'Rejected late sale allocates no sequence numbers')
     assert.deepEqual(await control(),baseline)
   }
   {
     const requestId=id(8)
+    const before=await sequences()
     const {second,finished}=await hold('sale-first-rollback',requestId,'practice',{rollback:true},'reconcile')
     assert.equal(finished(),true)
     assert.equal(second.ok,true)
     abandonedShape(requestId,second.value)
     assert.deepEqual(await counts([requestId]),ABANDONED)
+    assertSequenceCalls(before,await sequences(),1,'Rolled-back sale consumes one number from each sequence')
     assert.deepEqual(await control(),baseline)
   }
   {
     const requestId=id(9)
+    const before=await sequences()
     const {second,finished}=await hold('abandonment-first-rollback',requestId,'reconcile',{rollback:true},'practice')
     assert.equal(finished(),true)
     assert.equal(second.ok,true)
     paidShape(requestId,second.value)
     assert.deepEqual(await counts([requestId]),PAID)
+    assertSequenceCalls(before,await sequences(),1,'Committed sale after abandoned rollback allocates one number from each sequence')
     assert.deepEqual(await control(),baseline)
   }
 
@@ -188,15 +300,15 @@ try {
     }
     assert.deepEqual(await control(),baseline)
   } finally {
-    await deniedClient.end()
+    await closeClientWithin(deniedClient)
   }
 
   const settledSequences=await sequences()
   // Sequence allocation is non-transactional: the two committed sales and
   // the rolled-back attempt each consume one order and receipt number.
-  assert.equal(Number(settledSequences.orders.last_value),Number(initialSequences.orders.last_value)+3)
-  assert.equal(Number(settledSequences.receipts.last_value),Number(initialSequences.receipts.last_value)+3)
+  assertSequenceCalls(initialSequences,settledSequences,3,'All contested cases together')
   console.log('Practice concurrency: four serialized outcomes, late rejection, denial guards and control records verified')
+  }
 } finally {
-  await admin.end()
+  await closeClientWithin(admin)
 }

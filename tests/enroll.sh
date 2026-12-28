@@ -360,6 +360,7 @@ END $$;
 SQL
   echo "Pair failure rolled back sale and publications"
   PRACTICE_SALE=yes node apps/web/tests/station.mjs "$dir"
+  STATION_HARNESS_FAULT=while-gated PRACTICE_SALE=yes timeout -k 5 30 node apps/web/tests/station.mjs "$dir"
   rid=$(psql -XAtc 'SELECT request_id FROM practice_receipts')
   abandoned=$(psql -XAtc 'SELECT request_id FROM practice_abandonments')
   [[ -n $abandoned && $abandoned != "$rid" ]]
@@ -596,7 +597,8 @@ JS
   expect_status 403 other pos.example.org
   jq -e '.code=="STAFF_FORBIDDEN"' "$dir/resp"
   [[ $(psql -XAtc "SELECT (SELECT count(*) FROM practice_abandonments WHERE request_id='00000000-0000-4000-8000-000000000010')||'|'||(SELECT count(*) FROM practice_receipts WHERE request_id='00000000-0000-4000-8000-000000000010')") == '0|0' ]]
-  node tests/practice-concurrency.mjs "$dir" central pos.example.org clerk "$clerkver" "$TAUKEI_MTLS_PINS"
+  timeout -k 5 30 node tests/practice-concurrency.mjs "$dir" central pos.example.org clerk "$clerkver" "$TAUKEI_MTLS_PINS"
+  PRACTICE_HARNESS_FAULT=while-blocked timeout -k 5 30 node tests/practice-concurrency.mjs "$dir" central pos.example.org clerk "$clerkver" "$TAUKEI_MTLS_PINS"
   psql -XAt -v ON_ERROR_STOP=1 -f tests/practice-snapshot.sql >"$dir/before-late"
   endpoint=/practice
   printf '%s' '{"requestId":"00000000-0000-4000-8000-000000000007","shiftId":"concurrency","tenderedSen":10000}' >"$dir/body"
