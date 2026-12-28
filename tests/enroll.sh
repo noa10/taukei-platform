@@ -150,6 +150,11 @@ printf %s "$cart" >"$dir/body"
 expect_status 200 till pos.example.org
 grep -q '"totalSen":1300' "$dir/resp"
 cp "$dir/resp" "$dir/original"
+quotes=2
+if [[ ${STATION_BROWSER_TEST:-} == yes ]]; then
+  node apps/web/tests/station.mjs "$dir"
+  quotes=3
+fi
 kill "$pid"
 wait "$pid" 2>/dev/null || true
 node apps/api/dist/main.js >"$dir/restart.log" 2>&1 &
@@ -169,16 +174,22 @@ printf %s "${cart/000001/000003}" | sed 's/"egg"/"egg","egg"/' >"$dir/body"
 expect_status 400 till pos.example.org
 printf %s "${cart/000001/000003}" | sed 's/"egg"/"missing"/' >"$dir/body"
 expect_status 400 till pos.example.org
+psql -X -v ON_ERROR_STOP=1 -f tests/quote-settlement.sql
 psql -X -v ON_ERROR_STOP=1 -c 'UPDATE shifts SET closed_at=now()'
 printf %s "${cart/000001/000003}" >"$dir/body"
 expect_status 403 till pos.example.org
-[[ $(psql -XAtc 'SELECT (SELECT count(*) FROM station_quotes),(SELECT count(*) FROM payments),(SELECT count(*) FROM receipts)') == '2|0|0' ]]
+[[ $(psql -XAtc 'SELECT (SELECT count(*) FROM station_quotes),(SELECT count(*) FROM payments),(SELECT count(*) FROM receipts)') == "$quotes|0|0" ]]
+printf %s "$cart" >"$dir/body"
+expect_status 403 till pos.example.org
+psql -X -v ON_ERROR_STOP=1 -c 'UPDATE shifts SET closed_at=NULL'
+expect_status 200 till pos.example.org
 psql -X -v ON_ERROR_STOP=1 -c 'UPDATE station_devices SET revoked=true'
 expect_status 403 till pos.example.org
 
 # Dedicated guest role, guest origin and disposable table capability.
+export GUEST_LINK_GENERATION=$(openssl rand -hex 32)
 guestkey=$(openssl rand -hex 32)
-digest=$(printf %s "$guestkey" | openssl dgst -sha256 -binary | od -An -tx1 | tr -d '[:space:]')
+digest=$(printf %s "$GUEST_LINK_GENERATION$guestkey" | openssl dgst -sha256 -binary | od -An -tx1 | tr -d '[:space:]')
 psql -X -v ON_ERROR_STOP=1 -v digest="$digest" <<'SQL'
 ALTER ROLE taukei_guest LOGIN;
 INSERT INTO guest_tables(outlet_id,label,site_id,guest_host,token_hash,expires_at,revoked) VALUES('outlet-central','T1','central','guest.example.org',
@@ -192,11 +203,14 @@ DO $$ BEGIN
 END $$;
 SQL
 printf 'X-Table-Session: %s\n' "$guestkey" >"$dir/guest"
+start_guest(){
 GUEST_DATABASE_URL="postgresql://taukei_guest@localhost/postgres?host=$dir" GUEST_HOST=guest.example.org GUEST_PORT=14352 node apps/api/dist/guest.js >"$dir/guest.log" 2>&1 &
 guestpid=$!
 trap 'kill "$guestpid" "$pid" 2>/dev/null || true; wait "$guestpid" "$pid" 2>/dev/null || true; pg_ctl -D "$dir/db" -m immediate stop >/dev/null && rm -rf "$dir"' EXIT
 for i in {1..50}; do grep -q guest_started "$dir/guest.log" && break; sleep .1; done
 grep -q guest_started "$dir/guest.log"
+}
+start_guest
 guest(){
   expected=$1; shift
   actual=$(curl -q -sS --noproxy '*' --max-time 4 -d '' -H "@$dir/guest" -H "Host: $1" "http://127.0.0.1:14352$2" "${@:3}" -o "$dir/resp" -w '%{http_code}')
@@ -216,6 +230,19 @@ guest 404 guest.example.org /menu
 
 psql -X -v ON_ERROR_STOP=1 -c "UPDATE guest_tables SET expires_at=now()+interval '1 hour', issued_at=now()+interval '1 minute'"
 guest 404 guest.example.org /menu
+# Simulate an old restored row, still unexpired and carrying the original digest.
+psql -X -v ON_ERROR_STOP=1 -c "UPDATE guest_tables SET issued_at=now()"
+guest 200 guest.example.org /menu
+kill "$guestpid"
+wait "$guestpid" 2>/dev/null || true
+export GUEST_LINK_GENERATION=$(openssl rand -hex 32)
+start_guest
+guest 404 guest.example.org /menu
+guestkey=$(openssl rand -hex 32)
+digest=$(printf %s "$GUEST_LINK_GENERATION$guestkey" | openssl dgst -sha256 -binary | od -An -tx1 | tr -d '[:space:]')
+psql -X -v ON_ERROR_STOP=1 -c "UPDATE guest_tables SET token_hash=decode('$digest','hex')"
+printf 'X-Table-Session: %s\n' "$guestkey" >"$dir/guest"
+guest 200 guest.example.org /menu
 psql -X -v ON_ERROR_STOP=1 -c "UPDATE guest_tables SET issued_at=now(),token_hash=sha256(gen_random_uuid()::text::bytea)"
 guest 404 guest.example.org /menu
 [[ $(psql -XAtc 'SELECT (SELECT count(*) FROM orders),(SELECT count(*) FROM payments),(SELECT count(*) FROM receipts),(SELECT count(*) FROM outbox_events)') == '0|0|0|0' ]]

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Cashier · Tauke</title>
+<header><img src="/tauke-receipt-logo.svg" width="108" alt="Tauke"><span id="site"></span><button hidden id="lock" class="pos-button">Lock</button></header>
+<main>
+<form id="login" autocomplete="off">
+<small>CASHIER STATION</small>
+<h1>Open menu</h1>
+<label>Shift ID<input id="shift" class="pos-field" required pattern="[a-zA-Z0-9_\-]{1,100}"></label>
+<label>Staff access token<input id="token" type="password" class="pos-field" required autocomplete="off"></label>
+<button class="pos-button pos-primary" disabled id="connect">Connect to outlet</button>
+</form>
+<div id="workspace" hidden>
+<section><small>OUTLET MENU</small><h1>Build a ticket</h1>
+<input id="search" class="pos-field" type="search" placeholder="Search menu" aria-label="Search menu">
+<div id="products"></div></section>
+<aside><small id="shiftLabel"></small><h2>Current ticket</h2><div id="lines"></div>
+<p id="total"></p><button class="pos-button pos-primary" id="quote">Check price</button>
+<p>Price check only. No order or payment is recorded.</p></aside>
+</div>
+<p id="notice" role="status"></p>
+</main>
+<script type="module" src="/src/station.ts"></script>
+</html>

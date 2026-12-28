@@ -4,6 +4,9 @@ import {createServer} from "node:http";
 import {createHash} from "node:crypto";
 import {Pool} from "pg";
 
+// Kept outside database backups. Rotate before reopening a restored guest service.
+const generation=process.env.GUEST_LINK_GENERATION;
+if(!generation || !/^[0-9a-f]{64}$/.test(generation))throw Error("Missing guest link generation");
 const host=process.env.GUEST_HOST;
 const site=process.env.INSTALLATION_ID;
 const url=process.env.GUEST_DATABASE_URL;
@@ -29,7 +32,7 @@ const server=createServer(async(req,res)=>{
     req.headers["transfer-encoding"] || req.headers["content-length"]!=="0" ||
     typeof token!=="string" || !/^[a-f0-9]{64}$/.test(token)) return deny();
   try {
-    const digest=createHash("sha256").update(token).digest();
+    const digest=createHash("sha256").update(generation+token).digest();
     const {rows}=await pool.query("SELECT public.guest_menu($1,$2,$3) AS menu WHERE current_user='taukei_guest'",[site,host,digest]);
     if(!rows[0]?.menu)return deny();
     res.end(JSON.stringify(rows[0].menu));

@@ -1,0 +1,64 @@
+import {chromium} from 'playwright-core'
+import {readFileSync} from 'node:fs'
+import {request} from 'node:https'
+import assert from 'node:assert/strict'
+
+const fixture=name=>readFileSync(process.argv[2]+'/'+name)
+const browser=await chromium.launch({channel:'chrome',headless:true})
+try {
+  const page=await browser.newPage({viewport:{width:1100,height:760}})
+  page.setDefaultTimeout(5000)
+  const attempts=[]
+  await page.route('**/*',async route=>{
+    const r=route.request(), url=new URL(r.url())
+    assert.equal(url.origin,'https://pos.example.org')
+    if(/^\/(station\.html|tauke-receipt-logo\.svg|assets\/[\w.-]+)$/.test(url.pathname)){
+      return route.fulfill({path:new URL('../dist'+url.pathname,import.meta.url).pathname})
+    }
+    if(!['/api/v1/catalog','/api/v1/catalog/quote'].includes(url.pathname))return route.abort()
+    // The test adapter supplies the disposable TLS credentials and loopback routing.
+    const result=await new Promise((resolve,reject)=>{
+      request({host:'127.0.0.1',port:14351,servername:url.hostname,path:url.pathname,
+        method:r.method(),ca:fixture('ca.crt'),cert:fixture('till.crt'),key:fixture('till.key'),
+        headers:{host:url.hostname,authorization:r.headers().authorization,'content-type':'application/json'}
+      },res=>{
+        let body=''
+        res.on('data',chunk=>body+=chunk)
+        res.on('end',()=>resolve({status:res.statusCode,body,contentType:'application/json'}))
+      }).on('error',reject).end(r.postData())
+    })
+    assert.equal(result.status,200)
+    if(r.method()==='POST'){
+      attempts.push(r.postData())
+      if(attempts.length===1)return route.abort()
+    }
+    await route.fulfill(result)
+  })
+  await page.goto('https://pos.example.org/station.html')
+  await page.fill('#shift','morning')
+  await page.fill('#token',fixture('h').toString().trim().split(' ').at(-1))
+  await page.click('#connect')
+  await page.fill('#search','none')
+  await page.getByText('No matching items.').waitFor()
+  await page.fill('#search','rice')
+  await page.getByRole('checkbox').check()
+  for(let i=0;i<2;i++)await page.getByText('Add to ticket').click()
+  await page.getByText('2 × Rice + Egg').waitFor()
+  await page.click('#quote')
+  await page.getByText('Retry price check').click()
+  await page.getByText('Quoted total · RM13.00').waitFor()
+  assert.equal(attempts.length,2)
+  assert.equal(attempts[0],attempts[1])
+  for(const width of [1100,390]){
+    await page.setViewportSize({width,height:844})
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    if(process.env.STATION_PREVIEW)await page.screenshot({path:process.env.STATION_PREVIEW+width+'.png',fullPage:true})
+  }
+  await page.getByText('Remove').click()
+  assert.equal(await page.textContent('#total'),'')
+  await page.click('#lock')
+  assert.equal(await page.inputValue('#token'),'')
+  assert.equal(await page.textContent('#products'),'')
+  assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0)
+  console.log('Station Chrome passed search, modifier, retry, price, edit, mobile width and lock')
+} finally {await browser.close()}

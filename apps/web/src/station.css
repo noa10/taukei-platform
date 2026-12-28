@@ -1,0 +1,29 @@
+@import "./tauke-pos.css";
+@font-face{font-family:Fraunces;src:url("./fonts/fraunces.woff2");font-weight:575}
+@font-face{font-family:"DM Sans";src:url("./fonts/dm-sans.woff2");font-weight:400 800}
+[hidden]{display:none!important}
+*{box-sizing:border-box}
+body{margin:0;background:var(--color-cream);color:var(--color-ink);font:16px/1.5 var(--font-sans);overflow-wrap:anywhere}
+header,main{max-width:1200px;margin:auto;padding:20px 4%}
+header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{border-bottom:1px solid var(--line)}
+#site{margin-right:auto;text-transform:capitalize}
+form,aside,article{background:var(--color-paper);border:1px solid var(--line);border-radius:22px;padding:24px}
+form{margin:6vh auto 0;max-width:440px}
+small{letter-spacing:.13em;color:var(--color-pandan);font-weight:800}
+h1,h2{font:575 2.3rem/1.12 var(--font-serif);margin:10px 0 22px}
+h2{font-size:1.7rem}
+input.pos-field,form button,#quote{width:100%}
+input.pos-field{margin:6px 0 18px;border-radius:14px}
+#workspace{display:grid;grid-template-columns:minmax(0,1fr) minmax(320px,35%);gap:28px}
+#products{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:14px}
+article{display:flex;flex-direction:column;gap:12px}
+article button{margin-top:auto}
+article label{display:flex;align-items:center;gap:8px;min-height:44px}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--color-pandan)}
+aside{align-self:start;border-top:6px solid var(--color-pandan)}
+aside p{color:var(--muted-ink);font-size:.92rem}
+#lines .row{padding:12px 0;border-bottom:1px dashed var(--line-strong)}
+#total{font-size:1.25rem;color:var(--color-pandan);font-weight:800}
+#notice{text-align:center;color:var(--pos-error)}
+@media(max-width:740px){#workspace{grid-template-columns:100%}article,aside{padding:16px}header img{width:80px}}

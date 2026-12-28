@@ -43,6 +43,9 @@ BEGIN
   END IF;
   rid:=(args->>'requestId')::uuid;
   PERFORM pg_advisory_xact_lock(hashtextextended(site||rid::text,0));
+  PERFORM FROM shifts WHERE id=args->>'shiftId' AND staff_id=actor
+    AND outlet_id=ctx->>'outletId' AND closed_at IS NULL AND opened_at<=clock_timestamp() FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
   SELECT * INTO prior FROM station_quotes WHERE site_id=site AND request_id=rid;
   IF FOUND THEN
     IF prior.actor_id<>actor OR prior.fingerprint<>pin OR prior.cart<>args THEN
@@ -50,9 +53,6 @@ BEGIN
     END IF;
     RETURN prior.snapshot;
   END IF;
-  PERFORM FROM shifts WHERE id=args->>'shiftId' AND staff_id=actor
-    AND outlet_id=ctx->>'outletId' AND closed_at IS NULL AND opened_at<=clock_timestamp() FOR SHARE;
-  IF NOT FOUND THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
   menu:=staff_catalog(site,hostname,actor,ver);
   FOR item IN SELECT value FROM jsonb_array_elements(args->'items') LOOP
     SELECT value INTO product FROM jsonb_array_elements(menu->'products') WHERE value->'id'=item->'productId';
