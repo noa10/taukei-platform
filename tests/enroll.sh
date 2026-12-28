@@ -381,6 +381,13 @@ INSERT INTO practice_witnesses VALUES ('central',:'pin');
 SQL
   inspection receipt "$paper_receipt" complete 409
   cp "$dir/cashier" "$dir/h"
+  # Even a valid clerk session and its own quote cannot turn a witness into a till.
+  endpoint=/quote
+  printf %s "${cart/000001/000068}" >"$dir/body"
+  expect_status 200 other pos.example.org
+  endpoint=/practice
+  printf '%s' '{"requestId":"00000000-0000-4000-8000-000000000068","shiftId":"morning","tenderedSen":2000}' >"$dir/body"
+  expect_status 403 other pos.example.org
   for stage in queued preparing ready; do
     [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT worker_complete_event(id,'test') FROM worker_claim_events('central','test',1)") == t ]]
     psql -XAt -v ON_ERROR_STOP=1 -c "SELECT api_kitchen_tickets('central','pos.example.org','clerk',1,NULL,now())" >"$dir/ticket"
@@ -411,6 +418,11 @@ SQL
       inspection receipt "$paper_receipt" complete 403
       cp "$dir/reviewer" "$dir/h"
       inspector=till inspection receipt "$paper_receipt" complete 403
+      for change in revoked print_enabled price_editor; do
+        psql -X -v ON_ERROR_STOP=1 -c "UPDATE station_devices SET $change=true WHERE fingerprint IN (SELECT fingerprint FROM practice_witnesses)"
+        inspection receipt "$paper_receipt" complete 403
+        psql -X -v ON_ERROR_STOP=1 -c "UPDATE station_devices SET $change=false WHERE fingerprint IN (SELECT fingerprint FROM practice_witnesses)"
+      done
       inspection receipt "$paper_receipt" complete 409 "$kitchen_attempt"
       inspection kitchen "$paper_order" complete 409 "$kitchen_attempt" "9$paper_number"
       inspection receipt "$paper_order" complete 409

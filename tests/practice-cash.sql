@@ -47,6 +47,9 @@ BEGIN
   END IF;
   PERFORM station_command(site,hostname,actor,ver,pin,'catalog','{}');
   PERFORM pg_advisory_xact_lock(hashtextextended(site||rid::text,0));
+  IF op <> 'inspection' AND EXISTS (
+    SELECT FROM practice_witnesses WHERE site_id=site AND fingerprint=pin
+  ) THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
   IF op='consume' THEN
     -- Single-use external fence. A lost response permanently holds this attempt.
     PERFORM FROM station_quotes sq JOIN station_devices d USING(site_id,fingerprint)

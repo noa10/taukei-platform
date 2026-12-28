@@ -84,7 +84,16 @@ for(const job of jobs){
   server.listen(0,'127.0.0.1')
   await once(server,'listening')
   const send=()=>sendPractice(db,scope,dispatch,route,route,()=>loopback(server.address().port),
-    consume,()=>{throw Error('lost stop')})
+    async body=>{
+      const decisions=await Promise.allSettled([consume(body),consume(body)])
+      const accepted=decisions.filter(d=>d.status==='fulfilled')
+      const denied=decisions.filter(d=>d.status==='rejected')
+      assert.equal(accepted.length,1)
+      assert.equal(denied.length,1)
+      assert.equal(denied[0].reason.message,'Fence 409')
+      console.log(route+' simultaneous consume 200/409')
+      return accepted[0].value
+    },()=>{throw Error('lost stop')})
   try{
     await assert.rejects(send(),/lost stop/)
     // Local socket close may precede the server accepting the connection.
