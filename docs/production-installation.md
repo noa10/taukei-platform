@@ -75,9 +75,9 @@ The change calculator is for practice only. It uses the confirmed total, handles
 
 ### Committed practice sale in a disposable cluster
 
-The normal station build keeps settlement disabled. For a separate local test build, add `VITE_TAUKEI_CASH_LAB=synthetic` to the Central staff web build above. Add `CASH_BROWSER_TEST=yes STATION_FLUTTER_TEST=yes` to the enrollment test flags. Only the disposable test installs `tests/practice-cash.sql` and restarts the loopback API with `TAUKEI_CASH_LAB=synthetic`. Never install this fixture in an outlet database. It writes synthetic paid sales and exercises the kitchen projection without a physical printer or drawer.
+The normal station build keeps settlement disabled. For a separate local test build, add `VITE_TAUKEI_CASH_LAB=synthetic` to the Central staff web build above. Add `CASH_BROWSER_TEST=yes STATION_FLUTTER_TEST=yes` to the enrollment test flags. Only the disposable test installs `tests/practice-cash.sql` and restarts the loopback API with `NODE_ENV=test TAUKEI_CASH_LAB=synthetic`. Never install this fixture in an outlet database. It writes synthetic paid sales and exercises the kitchen projection without a physical printer or drawer.
 
-After a dropped submission response, sign back in to the same tab and shift. The pending UUID triggers a receipt lookup. The Flutter test uses the same disposable certificate and verifies the receipt against the database. A closed tab can lose the UUID. An unresolved lookup requires operator reconciliation before starting another ticket.
+After a dropped submission response, sign back in to the same tab and shift. The pending UUID triggers a receipt lookup. The tab retains the expected quote and tender in sen until Next. A missing or mismatched amount record requires manual review. The Flutter test uses the same disposable certificate and verifies the receipt against the database. A closed tab can lose the UUID. An unresolved lookup requires operator reconciliation before starting another ticket.
 
 ### Owner price editor
 
@@ -102,6 +102,8 @@ For synthetic printer checks use scripts/lan-station.mjs with a fixed site, LAN 
 ### Phase 2 practice dispatch
 
 With the browser cash fixture enabled, tests/enroll.sh recovers the first receipt by authenticated POST after the queued event publishes. A separate read-only fixture query checks the sale against the current enrollment, shift, payment, allocation, receipt and outbox event. The practice adapter accepts this trusted snapshot and the kitchen projection together. It refuses mismatched identities, totals, quantities, stages and modifier names before generating either output.
+
+POST /api/v1/catalog/dispatch requires requestId, shiftId and the recovered receiptId. A mismatch must leave the pair unclaimed.
 
 The integration test simulates two printer routes. Each local write finishes before the stop acknowledgement is lost. Reopening the journal can finish the stop without writing again. Paper remains unverified. The simulation does not establish atomic delivery across printers, physical delivery, a production print queue or authority to settle cash. Never expose the fixture queries to the app role.
 

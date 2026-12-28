@@ -13,8 +13,9 @@ import java.security.spec.ECGenParameterSpec
 /** Call provision only during explicit enrollment. Opening never replaces a lost key. */
 internal object StationIdentity {
     private const val provider = "AndroidKeyStore"
-    private fun alias(site: String): String {
-        require(site.matches(Regex("[a-z][a-z0-9-]{2,31}")) && !site.contains("synthetic"))
+    private val sitePattern = Regex("[a-z][a-z0-9-]{2,31}")
+    fun alias(site: String): String {
+        require(site.matches(sitePattern) && !site.contains("synthetic"))
         return "station-v1-$site"
     }
 
@@ -30,12 +31,24 @@ internal object StationIdentity {
             .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_NONE)
             .build())
         generator.generateKeyPair()
-        return open(site).certificate.publicKey.encoded
+        try {
+            return open(site).certificate.publicKey.encoded
+        } catch (failure: Exception) {
+            // Only this call's new entry can be removed, never a pre-existing enrollment.
+            try {
+                store.deleteEntry(name)
+            } catch (cleanup: Exception) {
+                failure.addSuppressed(cleanup)
+            }
+            throw failure
+        }
     }
 
+    @Synchronized
     fun open(site: String): KeyStore.PrivateKeyEntry {
         val store = KeyStore.getInstance(provider).apply { load(null) }
-        val entry = store.getEntry(alias(site), null) as KeyStore.PrivateKeyEntry
+        val entry = store.getEntry(alias(site), null) as? KeyStore.PrivateKeyEntry
+            ?: error("Station not enrolled")
         check(entry.privateKey.encoded == null)
         check(hardware(entry.privateKey))
         return entry

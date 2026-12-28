@@ -33,14 +33,16 @@ async function bootstrap(): Promise<void> {
   app.useGlobalFilters(new ProblemFilter());
   app.enableShutdownHooks();
 
-  const openApiConfig = new DocumentBuilder()
-    .setTitle("Taukei API")
-    .setDescription("Version 1 cash sale and checkout recovery contract")
-    .setVersion("1.0.0")
-    .addBearerAuth({ type: "http", scheme: "bearer", bearerFormat: "JWT" }, "staffSession")
-    .build();
-  const document = SwaggerModule.createDocument(app, openApiConfig);
-  if (config.nodeEnv !== "production") SwaggerModule.setup("api/v1/docs", app, document);
+  if (config.nodeEnv !== "production") {
+    const openApiConfig = new DocumentBuilder()
+      .setTitle("Taukei API")
+      .setDescription("Version 1 cash sale and checkout recovery contract")
+      .setVersion("1.0.0")
+      .addBearerAuth({ type: "http", scheme: "bearer", bearerFormat: "JWT" }, "staffSession")
+      .build();
+    const document = SwaggerModule.createDocument(app, openApiConfig);
+    SwaggerModule.setup("api/v1/docs", app, document);
+  }
 
   await app.listen(config.port, process.env.API_HOST ?? "127.0.0.1");
   console.log(

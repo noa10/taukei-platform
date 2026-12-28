@@ -10,6 +10,7 @@ try {
   page.setDefaultTimeout(5000)
   const attempts=[]
   const sales=[]
+  let lookups=0
   await page.route('**/*',async route=>{
     const r=route.request(), url=new URL(r.url())
     assert.equal(url.origin,'https://pos.example.org')
@@ -37,7 +38,10 @@ try {
       sales.push(JSON.parse(result.body))
       return route.abort()
     }
-    if(url.pathname.endsWith('/receipt'))assert.deepEqual(JSON.parse(result.body),sales[0])
+    if(url.pathname.endsWith('/receipt')){
+      assert.deepEqual(JSON.parse(result.body),sales[0])
+      if(++lookups===1)result.body=JSON.stringify({...sales[0],totalSen:1400,changeSen:600})
+    }
     await route.fulfill(result)
   })
   await page.goto('https://pos.example.org/station.html')
@@ -81,6 +85,9 @@ try {
     await page.fill('#shift','morning')
     await page.fill('#token',fixture('h').toString().trim().split(' ').at(-1))
     await page.click('#connect')
+    await page.getByText('Practice sale unconfirmed').waitFor()
+    assert(await page.isHidden('#next'))
+    await page.click('#lookup')
     await page.getByText('Total RM13.00 · Tender RM20.00 · Change RM7.00').waitFor()
     assert.equal(sales.length,1)
     assert.equal(await page.textContent('#result'),'Practice receipt · '+sales[0].receiptId.slice(-12))

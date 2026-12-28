@@ -90,6 +90,7 @@ class StationClient {
     String expectedReceipt,
   ) async {
     final pair = await _send(bearer, 'dispatch', {
+      'receiptId': expectedReceipt,
       'requestId': requestId,
       'shiftId': shiftId,
     });
@@ -153,7 +154,8 @@ class StationClient {
       'items': items,
     });
     final total = result['totalSen'];
-    final expiry = DateTime.tryParse(result['expiresAt'] as String? ?? '');
+    final rawExpiry = result['expiresAt'];
+    final expiry = rawExpiry is String ? DateTime.tryParse(rawExpiry) : null;
     if (result['requestId'] != requestId ||
         result['shiftId'] != shiftId ||
         result['outletId'] != 'outlet-${profile.installation}' ||

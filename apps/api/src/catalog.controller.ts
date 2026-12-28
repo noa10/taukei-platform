@@ -4,7 +4,7 @@ import {TLSSocket} from "node:tls";
 import {ApiExcludeController} from "@nestjs/swagger";
 import {RequireAuth} from "./auth.decorators";
 import {AuthenticatedRequest} from "./auth.guard";
-import {APP_CONFIG, AppConfig} from "./config";
+import {APP_CONFIG, staffCatalogEnabled, practiceCashEnabled, AppConfig} from "./config";
 import {DatabaseService} from "./database.service";
 import {ApiProblem, problemForDatabaseError} from "./errors";
 
@@ -119,7 +119,8 @@ export class CatalogController {
   @HttpCode(200)
   @Header("Cache-Control","no-store")
   dispatch(@Req() req: AuthenticatedRequest,@Body() body: unknown) {
-    if (!exact(body,["requestId","shiftId"]) || !requestId(body.requestId) || !id(body.shiftId))
+    if (!exact(body,["requestId","shiftId","receiptId"]) || !requestId(body.requestId) ||
+        !requestId(body.receiptId) || !id(body.shiftId))
       throw new ApiProblem("INVALID_REQUEST","Invalid dispatch request",400);
     return this.command(req,"dispatch",body);
   }
@@ -151,12 +152,12 @@ export class CatalogController {
   }
 
   private async command(req: AuthenticatedRequest, op: string, data: unknown) {
-    if (process.env.TAUKEI_STAFF_CATALOG !== "enabled" || !(req.socket instanceof TLSSocket) || !req.socket.authorized)
+    if (!staffCatalogEnabled || !(req.socket instanceof TLSSocket) || !req.socket.authorized)
       throw new ApiProblem("DISABLED","Catalog unavailable",404);
     if (["prices","price","create","publish"].includes(op) && process.env.TAUKEI_OWNER_PRICES!=="enabled")
       throw new ApiProblem("DISABLED","Price editor unavailable",404);
     const practice = op==="practice" || op==="receipt" || op==="dispatch" || op==="inspection" || op==="consume";
-    if (practice && process.env.TAUKEI_CASH_LAB !== "synthetic")
+    if (practice && !practiceCashEnabled)
       throw new ApiProblem("DISABLED","Practice unavailable",404);
     const staff=req.staff!;
     const pin=req.socket.getPeerCertificate().fingerprint256;

@@ -18,3 +18,26 @@ for(const [key,value] of Object.entries({
   API_HOST:'0.0.0.0', TAUKEI_MTLS_PINS:'', AUTH_ISSUER:'taukei-local-auth',
   AUTH_AUDIENCE:'', AUTH_COOKIE_SECURE:'false'
 })) test('reject unsafe '+key,()=>assert.throws(()=>checkProduction({...valid,[key]:value})))
+
+test('practice cash cannot boot outside test mode, including workers',()=>{
+  for(const worker of [false,true]){
+    for(const NODE_ENV of ['production','development',undefined]){
+      assert.throws(()=>checkProduction({...valid,NODE_ENV,TAUKEI_CASH_LAB:'synthetic'},worker),/Practice cash/)
+    }
+    checkProduction({NODE_ENV:'test',TAUKEI_CASH_LAB:'synthetic'},worker)
+    for(const NODE_ENV of ['production ', 'Production', '']){
+      assert.throws(()=>checkProduction({...valid,NODE_ENV},worker),/NODE_ENV/)
+    }
+  }
+})
+test('production refuses ambiguous catalog selection and insecure cookie values',()=>{
+  for(const TAUKEI_STAFF_CATALOG of [' enabled','Enabled','false','']){
+    assert.throws(()=>checkProduction({...valid,TAUKEI_STAFF_CATALOG}))
+  }
+  for(const AUTH_COOKIE_SECURE of [undefined,'',' True ','TRUE']){
+    checkProduction({...valid,AUTH_COOKIE_SECURE,TAUKEI_STAFF_CATALOG:'enabled'})
+  }
+  for(const AUTH_COOKIE_SECURE of [' FALSE ','no']){
+    assert.throws(()=>checkProduction({...valid,AUTH_COOKIE_SECURE}))
+  }
+})

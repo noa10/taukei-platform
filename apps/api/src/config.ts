@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
 
+// Route registration and schema checks must agree for this process lifetime.
+export const staffCatalogEnabled = process.env.TAUKEI_STAFF_CATALOG === "enabled";
+
+export const practiceCashEnabled = staffCatalogEnabled &&
+  process.env.NODE_ENV === "test" && process.env.TAUKEI_CASH_LAB === "synthetic";
+
 export interface AppConfig {
   nodeEnv: string;
   port: number;
@@ -88,13 +94,23 @@ export function loadConfig(worker = false): AppConfig {
 
 export const APP_CONFIG = Symbol("APP_CONFIG");
 
+export function validStationAddress(site: string, host: string): boolean {
+  return /^[a-z][a-z0-9-]{2,31}$/.test(site) && !site.includes("synthetic") &&
+      host.length <= 253 && /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host);
+}
+
 // Enforce at bootstrap, including production workers that have no HTTP listener.
 export function checkProduction(env: NodeJS.ProcessEnv, worker = false): void {
+  if (env.NODE_ENV !== undefined && !["development","test","production"].includes(env.NODE_ENV))
+    throw Error("Invalid NODE_ENV");
+  if (env.TAUKEI_CASH_LAB && env.NODE_ENV !== "test")
+    throw Error("Practice cash requires test mode");
   if (env.NODE_ENV !== "production") return;
+  if (env.TAUKEI_STAFF_CATALOG !== undefined && env.TAUKEI_STAFF_CATALOG !== "enabled")
+    throw Error("Invalid production catalog selection");
   const site = env.INSTALLATION_ID ?? "";
   const host = env.API_ALLOWED_HOSTS ?? "";
-  if (!/^[a-z][a-z0-9-]{2,31}$/.test(site) || site.includes("synthetic") ||
-      host.length > 253 || !/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host) ||
+  if (!validStationAddress(site,host) ||
       !env.BRAND_NAME?.trim() || /synthetic/i.test(env.BRAND_NAME) ||
       env.TAUKEI_TABLE_LAB || env.TAUKEI_DRAWER || env.TAUKEI_TEST_CLOCK_ISO)
     throw Error("Expected one enrolled production installation without rehearsal flags");
@@ -103,6 +119,6 @@ export function checkProduction(env: NodeJS.ProcessEnv, worker = false): void {
       !env.TAUKEI_MTLS_PINS?.trim() ||
       !env.AUTH_ISSUER?.trim() || env.AUTH_ISSUER === "taukei-local-auth" ||
       !env.AUTH_AUDIENCE?.trim() ||
-      (env.AUTH_COOKIE_SECURE ?? "true") !== "true")
+      (env.AUTH_COOKIE_SECURE?.trim().toLowerCase() || "true") !== "true")
     throw Error("Production requires local binding, device TLS, issuer, audience and secure cookies");
 }

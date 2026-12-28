@@ -10,6 +10,7 @@ CREATE TABLE practice_attempts (
   site_id text, request_id uuid, kind text CHECK(kind IN ('receipt','kitchen')),
   attempt uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
   consumed_at timestamptz,
+  UNIQUE(site_id,request_id,kind,attempt),
   PRIMARY KEY(site_id,request_id,kind),
   FOREIGN KEY(site_id,request_id) REFERENCES station_print_pairs
 );
@@ -21,13 +22,14 @@ CREATE TABLE practice_witnesses (
 );
 REVOKE ALL ON practice_witnesses FROM PUBLIC,taukei_app;
 CREATE TABLE practice_inspections (
-  attempt uuid NOT NULL UNIQUE REFERENCES practice_attempts(attempt),
+  attempt uuid NOT NULL UNIQUE,
   site_id text, request_id uuid, kind text CHECK(kind IN ('receipt','kitchen')),
   target uuid NOT NULL, reviewer text NOT NULL REFERENCES staff, fingerprint text NOT NULL,
   observed text NOT NULL CHECK(observed IN ('complete','missing','partial','duplicate','uncertain')),
   checked_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY(site_id,request_id,kind),
   FOREIGN KEY(site_id,request_id) REFERENCES station_print_pairs,
+  FOREIGN KEY(site_id,request_id,kind,attempt) REFERENCES practice_attempts(site_id,request_id,kind,attempt),
   FOREIGN KEY(site_id,fingerprint) REFERENCES station_devices
 );
 REVOKE ALL ON practice_inspections FROM PUBLIC,taukei_app;
@@ -120,11 +122,12 @@ BEGIN
     PERFORM FROM kitchen_tickets k JOIN outbox_events e ON e.id=k.event_id
       JOIN station_print_pairs j ON j.event_id=e.id AND j.order_id=k.order_id
       WHERE j.site_id=site AND j.request_id=rid AND j.claimed_at IS NULL
+        AND j.receipt_id::text=args->>'receiptId'
         AND j.receipt_id::text=sale->>'receiptId' AND k.order_id::text=sale->>'orderId'
         AND k.installation_id=site AND k.outlet_id=sale->>'outletId'
         AND k.stage='queued' AND k.revision=1 AND e.status='published'
         AND e.order_id=k.order_id AND e.sale_id::text=sale->>'saleId'
-      FOR SHARE OF k,e;
+      FOR SHARE OF k,e FOR UPDATE OF j;
     IF NOT FOUND THEN RAISE EXCEPTION 'REQUEST_INCOMPLETE'; END IF;
     SELECT t INTO ticket FROM api_kitchen_tickets(site,hostname,actor,ver,NULL,clock_timestamp()) t
       WHERE t->>'orderId'=sale->>'orderId';

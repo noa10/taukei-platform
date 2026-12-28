@@ -17,6 +17,7 @@ const recover=el("recover") as HTMLButtonElement
 const lab=import.meta.env.VITE_TAUKEI_CASH_LAB==="synthetic"
 const practice=el("practice") as HTMLButtonElement
 const pendingKey=recoveryKey+".pending"
+const amountsKey=pendingKey+".amounts"
 if(lab){
   practice.hidden=false
   el("mode").textContent="Practice sales use a test database."
@@ -164,12 +165,17 @@ async function price(restoring:boolean){
     expiry=window.setTimeout(()=>ticket(),deadline-Date.now())
   }catch(error){
     if(current!==epoch)return
+    if(error instanceof Error&&["401","403","421"].includes(error.message)){
+      reset()
+      el("notice").textContent="Access denied. Reconnect to verify your shift."
+      return
+    }
     if(restoring){
       recover.disabled=false
       el("notice").textContent="Cannot recover this quote. Check the shift, menu and connection or start a new ticket."
       return
     }
-    if(error instanceof Error&&["401","403","409","scope","invalid"].includes(error.message)){
+    if(error instanceof Error&&["409","scope","invalid"].includes(error.message)){
       reset()
       el("notice").textContent="Price unavailable. Reconnect to verify your shift and menu."
     }else{
@@ -191,7 +197,9 @@ async function confirmSale(tenderedSen?:number){
   try{
     const r=await call({requestId,shiftId:shift,tenderedSen},tenderedSen===undefined?"/receipt":"/practice")
     if(current!==epoch)return
-    if(r.practice!==true||r.requestId!==requestId||r.shiftId!==shift||r.status!=="paid"||
+    const expected=sessionStorage.getItem(amountsKey)
+    if(expected!==JSON.stringify([requestId,r.totalSen,r.tenderedSen])||
+      r.practice!==true||r.requestId!==requestId||r.shiftId!==shift||r.status!=="paid"||
       typeof r.receiptId!=="string"||! /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(r.receiptId)||
       ![r.totalSen,r.tenderedSen,r.changeSen].every(Number.isSafeInteger)||r.totalSen<=0||
       r.changeSen<0||r.tenderedSen-r.totalSen!==r.changeSen||
@@ -201,6 +209,11 @@ async function confirmSale(tenderedSen?:number){
     el("next").hidden=false
   }catch(error){
     if(current!==epoch)return
+    if(error instanceof Error&&["401","403","421"].includes(error.message)){
+      reset()
+      el("notice").textContent="Access denied. Sign in again to check the pending receipt."
+      return
+    }
     el("result").textContent="Practice sale unconfirmed"
     el("lookup").hidden=false
     el("next").hidden=!(tenderedSen!==undefined&&error instanceof Error&&["409","422"].includes(error.message))
@@ -209,12 +222,14 @@ async function confirmSale(tenderedSen?:number){
 practice.onclick=()=>{
   const amount=parseCashToSen(input("tender").value.trim())
   if(!lab||practice.disabled||amount===null||amount<total||Date.now()>=deadline)return
+  sessionStorage.setItem(amountsKey,JSON.stringify([requestId,total,amount]))
   sessionStorage.setItem(pendingKey,requestId)
   void confirmSale(amount)
 }
 el("lookup").onclick=()=>confirmSale()
 el("next").onclick=()=>{
   sessionStorage.removeItem(pendingKey)
+  sessionStorage.removeItem(amountsKey)
   cart=[]
   ticket()
   el("confirmation").hidden=true

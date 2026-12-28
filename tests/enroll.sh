@@ -107,6 +107,10 @@ expect_status(){
 expect_status 503 till pos.example.org
 psql -X -v ON_ERROR_STOP=1 -c "GRANT EXECUTE ON FUNCTION station_command(text,text,text,integer,text,text,jsonb) TO taukei_app"
 expect_status 403 till pos.example.org
+psql -X -v ON_ERROR_STOP=1 -c "ALTER FUNCTION staff_catalog(text,text,text,integer) STABLE"
+expect_status 503 till pos.example.org
+psql -X -v ON_ERROR_STOP=1 -c "ALTER FUNCTION staff_catalog(text,text,text,integer) VOLATILE"
+expect_status 403 till pos.example.org
 challenge=$(openssl rand -hex 32)
 digest=$(printf %s "$challenge" | openssl dgst -sha256 -binary | od -An -tx1 | tr -d '[:space:]')
 psql -X -v ON_ERROR_STOP=1 -v pin="$TAUKEI_MTLS_PINS" -v digest="$digest" <<'SQL'
@@ -301,7 +305,7 @@ if [[ ${CASH_BROWSER_TEST:-} == yes ]]; then
   psql -X -v ON_ERROR_STOP=1 -f tests/practice-cash.sql
   psql -X -v ON_ERROR_STOP=1 -c 'UPDATE station_devices SET revoked=false; UPDATE menu_items SET price_sen=500'
   witness=$(openssl x509 -in "$dir/other.crt" -noout -fingerprint -sha256|cut -d= -f2)
-  TAUKEI_MTLS_PINS="$TAUKEI_MTLS_PINS,$witness" TAUKEI_CASH_LAB=synthetic node apps/api/dist/main.js >"$dir/cash.log" 2>&1 &
+  TAUKEI_MTLS_PINS="$TAUKEI_MTLS_PINS,$witness" NODE_ENV=test TAUKEI_CASH_LAB=synthetic node apps/api/dist/main.js >"$dir/cash.log" 2>&1 &
   pid=$!
   for i in {1..50};do grep -q api_started "$dir/cash.log" && break; sleep .1;done
   grep -q api_started "$dir/cash.log"
@@ -341,7 +345,11 @@ SQL
   [[ $(psql -XAtc 'SELECT (SELECT count(*) FROM orders),(SELECT count(*) FROM payments),(SELECT count(*) FROM receipts),(SELECT count(*) FROM outbox_events),(SELECT count(*) FROM kitchen_tickets)') == '1|1|1|1|1' ]]
   psql -X -v ON_ERROR_STOP=1 -c "INSERT INTO kitchen_access VALUES ('central','merchant-central','outlet-central','clerk')"
   endpoint=/dispatch
-  printf '{"requestId":"%s","shiftId":"morning"}' "$rid" >"$dir/body"
+  receipt=$(psql -XAtc "SELECT result->>'receiptId' FROM practice_receipts")
+  dispatch_body(){
+    printf '{"requestId":"%s","shiftId":"morning","receiptId":"%s"}' "$rid" "$1" >"$dir/body"
+  }
+  dispatch_body "$receipt"
   expect_status 403 till pos.example.org
   psql -X -v ON_ERROR_STOP=1 -c "UPDATE outlet_memberships SET active=true WHERE staff_id='owner-central'"
   grant_print(){
@@ -400,6 +408,12 @@ SQL
       cp "$dir/resp" "$dir/first-sale"
       cp "$dir/ticket" "$dir/first-ticket"
       endpoint=/dispatch
+      expect_status 400 till pos.example.org
+      dispatch_body 00000000-0000-4000-8000-000000000099
+      expect_status 409 till pos.example.org
+      [[ $(psql -XAtc 'SELECT count(claimed_at),(SELECT count(*) FROM practice_attempts) FROM station_print_pairs') == '0|0' ]]
+      echo "Wrong receipt refused before claim"
+      dispatch_body "$receipt"
       psql -X -v ON_ERROR_STOP=1 -c 'UPDATE station_devices SET revoked=true'
       expect_status 403 till pos.example.org
       psql -X -v ON_ERROR_STOP=1 -c 'UPDATE station_devices SET revoked=false'
@@ -436,6 +450,16 @@ SQL
       fi
       inspection receipt "$paper_receipt" complete 200
       cp "$dir/resp" "$dir/inspection"
+      psql -X -v ON_ERROR_STOP=1 <<'SQL'
+DO $$
+BEGIN
+  DELETE FROM practice_inspections WHERE kind='kitchen';
+  UPDATE practice_inspections i SET attempt=a.attempt FROM practice_attempts a
+    WHERE i.kind='receipt' AND a.kind='kitchen' AND i.request_id=a.request_id;
+  RAISE EXCEPTION 'Wrong inspection attempt accepted';
+EXCEPTION WHEN foreign_key_violation THEN NULL;
+END $$;
+SQL
       inspection receipt "$paper_receipt" complete 200
       cmp "$dir/inspection" "$dir/resp"
       inspection kitchen "$paper_order" partial 200
@@ -489,6 +513,7 @@ JS
   printf %s "${recover/000001/000058}" >"$dir/body"
   expect_status 200 till pos.example.org
   endpoint=/dispatch
+  dispatch_body "$receipt"
   expect_status 403 till pos.example.org
   [[ $(psql -XAtc 'SELECT count(*),count(claimed_at) FROM station_print_pairs') == '2|1' ]]
   # The inactive-owner close test rotates the session. Exercise both guards.

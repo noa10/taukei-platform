@@ -1,3 +1,4 @@
+import {validStationAddress} from "./config";
 import {guestPage,guestScript} from "./guest-page";
 // Separate loopback process. The guest HTTPS virtual host must never proxy staff paths.
 import {createServer} from "node:http";
@@ -10,11 +11,12 @@ if(!generation || !/^[0-9a-f]{64}$/.test(generation))throw Error("Missing guest 
 const host=process.env.GUEST_HOST;
 const site=process.env.INSTALLATION_ID;
 const url=process.env.GUEST_DATABASE_URL;
-if(!host || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host) || !site || !url ||
+if(!host || !site || !validStationAddress(site,host) || !url ||
    new URL(url).username!=="taukei_guest") throw Error("Missing guest configuration");
 const pool=new Pool({connectionString:url,max:4,connectionTimeoutMillis:2000,statement_timeout:2000});
 pool.on("error",()=>console.error("Guest database disconnected"));
 const server=createServer(async(req,res)=>{
+  res.setHeader("X-Content-Type-Options","nosniff");
   res.setHeader("Cache-Control","no-store");
   res.setHeader("Content-Type","application/json");
   res.setHeader("Referrer-Policy","no-referrer");
@@ -22,7 +24,6 @@ const server=createServer(async(req,res)=>{
   if(req.headers.host!==host || req.headers.cookie!==undefined || req.headers.authorization!==undefined) return deny();
   if(req.method==="GET" && (req.url==="/" || req.url==="/menu.js")){
     res.setHeader("Content-Security-Policy","default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");
-    res.setHeader("X-Content-Type-Options","nosniff");
     res.setHeader("Content-Type",req.url==="/"?"text/html; charset=utf-8":"text/javascript; charset=utf-8");
     res.end(req.url==="/"?guestPage:guestScript);
     return;
@@ -37,6 +38,7 @@ const server=createServer(async(req,res)=>{
     if(!rows[0]?.menu)return deny();
     res.end(JSON.stringify(rows[0].menu));
   } catch {
+    console.error("Guest menu lookup unavailable");
     res.writeHead(503);res.end("{}");
   }
 });

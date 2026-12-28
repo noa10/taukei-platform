@@ -33,13 +33,14 @@ internal object StationTransport {
         val tm = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(trust) }
         val keys = KeyStore.getInstance("AndroidKeyStore").apply {
             load(null)
-            setKeyEntry("station-v1-$site", entry.privateKey, null, arrayOf(leaf,ca))
+            setKeyEntry(StationIdentity.alias(site), entry.privateKey, null, arrayOf(leaf,ca))
         }
         val km = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(keys,null) }
         val ctx = SSLContext.getInstance("TLS").apply { init(km.keyManagers,tm.trustManagers,null) }
         return Socket().use { raw ->
             raw.connect(InetSocketAddress(host,443),5000)
             (ctx.socketFactory.createSocket(raw,host,443,true) as SSLSocket).use { socket ->
+                val deadline = System.nanoTime() + 8_000_000_000L
                 socket.soTimeout = 8000
                 socket.enabledProtocols = arrayOf("TLSv1.3")
                 socket.sslParameters = socket.sslParameters.apply { endpointIdentificationAlgorithm="HTTPS" }
@@ -51,12 +52,15 @@ internal object StationTransport {
                 val bytes = java.io.ByteArrayOutputStream()
                 val buffer = ByteArray(4096)
                 while (true) {
+                    val remaining = (deadline - System.nanoTime()) / 1_000_000L
+                    check(remaining > 0)
+                    socket.soTimeout = remaining.toInt()
                     val n = socket.inputStream.read(buffer)
                     if (n < 0) break
                     check(bytes.size()+n <= 262144)
                     bytes.write(buffer,0,n)
                 }
-                val text = bytes.toString("UTF-8")
+                val text = bytes.toByteArray().decodeToString(throwOnInvalidSequence = true)
                 val head = text.substringBefore("\r\n\r\n").split("\r\n")
                 check(head.first().startsWith("HTTP/1.1 200 "))
                 check(head.none { it.startsWith("Transfer-Encoding:",true) })

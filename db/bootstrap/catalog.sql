@@ -29,6 +29,6 @@ BEGIN
   );
 END $$;
 REVOKE ALL ON FUNCTION staff_catalog(text,text,text,integer) FROM PUBLIC;
--- Enabling this read model also requires an explicit owner grant.
--- GRANT EXECUTE ON FUNCTION staff_catalog(text,text,text,integer) TO taukei_app;
+-- Only station_command may expose this read model to the app role.
+REVOKE ALL ON FUNCTION staff_catalog(text,text,text,integer) FROM taukei_app;
 COMMIT;
