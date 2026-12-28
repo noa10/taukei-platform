@@ -196,3 +196,33 @@ for(const fault of ['write','stop','reroute','wrong-order']){
     db.close()
   })
 }
+
+import {lanStation} from '../scripts/lan-station.mjs'
+test('LAN restart recovers a stop only on the original printer and never redials',async t=>{
+  const dir=mkdtempSync(tmpdir()+'/printer-')
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const file=dir+'/print.db'
+  const ip='192.168.0.99'
+  const db=journal(file,{create:true})
+  await assert.rejects(db.send(async op=>{
+    if(op==='claim')return job
+    throw Error('lost stop')
+  },'a',id,ip+':9100',async()=>({write(){},close(){}})),/lost stop/)
+  db.close()
+  for(const bad of ['localhost','192.168.0.0','192.168.1.255','192.168.1.2;echo']){
+    assert.throws(()=>lanStation(file,'a',bad))
+  }
+  const wrong=lanStation(file,'a','192.168.0.98')
+  assert.throws(()=>wrong.status(id),/mismatch/)
+  wrong.close()
+  const port=lanStation(file,'a',ip)
+  const events=[]
+  const call=async op=>{events.push(op);return {...job,stopped_at:new Date().toISOString()}}
+  assert.equal(await port.recover(call,id),'paper-unverified')
+  assert.equal(await port.recover(call,id),'paper-unverified')
+  await assert.rejects(port.send(call,id),/UNIQUE/)
+  port.confirm(id,'operator')
+  assert.equal(port.status(id),'confirmed')
+  assert.deepEqual(events,['stop'])
+  port.close()
+})

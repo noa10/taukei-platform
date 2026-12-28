@@ -15,7 +15,7 @@ try {
     if(/^\/(prices\.html|tauke-receipt-logo\.svg|assets\/[\w.-]+)$/.test(url.pathname)){
       return route.fulfill({path:new URL('../dist'+url.pathname,import.meta.url).pathname})
     }
-    if(!['/api/v1/catalog/prices','/api/v1/catalog/price'].includes(url.pathname))return route.abort()
+    if(!['/api/v1/catalog/prices','/api/v1/catalog/price','/api/v1/catalog/menu'].includes(url.pathname))return route.abort()
     // The test adapter supplies the disposable TLS credentials and loopback routing.
     const result=await new Promise((resolve,reject)=>{
       request({host:'127.0.0.1',port:14351,servername:url.hostname,path:url.pathname,
@@ -48,6 +48,22 @@ try {
   await save('Rice','6.00')
   await save('Rice + Egg','2.00')
   await save('Rice + Egg','1.50')
+  await page.click('#add summary')
+  await page.fill('#name','Tea')
+  await page.fill('#category','Drinks')
+  await page.fill('#amount','3.50')
+  await page.click('#newProduct button')
+  const tea=page.locator('#inventory article').filter({hasText:'Tea'})
+  await tea.getByText('Unavailable',{exact:true}).waitFor()
+  await tea.getByRole('button',{name:'Make available'}).click()
+  await page.getByText('Current · RM3.50').waitFor()
+  await page.getByLabel('Category for Tea').fill('Hot drinks')
+  await tea.getByText('Save category').click()
+  await page.waitForFunction(()=>!document.querySelector('#editor').inert)
+  assert.equal(await page.getByLabel('Category for Tea').inputValue(),'Hot drinks')
+  await tea.getByText('Mark unavailable').click()
+  await tea.getByText('Unavailable',{exact:true}).waitFor()
+  assert.equal(await page.getByText('Current · RM3.50').count(),0)
   stale=true
   await page.evaluate(async token=>{
     const res=await fetch('/api/v1/catalog/price',{method:'POST',

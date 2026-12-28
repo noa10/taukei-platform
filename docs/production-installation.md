@@ -86,3 +86,15 @@ Serve prices.html only on the staff origin. The API requires TAUKEI_OWNER_PRICES
 The application has no direct execution grant on owner_price. The station command checks the current owner against the authorizing and enrolling identities. The helper checks outlet publication and the previous price in sen, refuses shared products and shared modifiers and records successful edits in menu_price_history. The editor handles one price at a time. Saving refreshes the menu and clears other drafts.
 
 The synthetic cash test creates two independent practice sales. A read-only comparison of payment, allocation, order and receipt records checks exact, short and excess counts. No physical drawer is opened or closed.
+
+### Product publishing and shift rehearsal
+
+The price editor also creates unavailable products, edits their categories and publishes or withdraws them. Publishing changes the active menu for new cashier and guest reads. The server rejects outdated category and availability revisions, records the owner and device in menu_changes and refuses publication of shared items. These changes target a fresh bootstrap. Existing databases require a separate migration before enabling this build.
+
+The disposable two-sale test simulates a supervisor independently of the cashier. It denies self-approval and inactive owners, holds short or excess counts and closes the practice shift once. Receipt recovery remains available. This test does not authorize real shift closure.
+
+### Hardware transport and printer recovery
+
+StationClient.hardware uses the Android station channel with a pre-provisioned non-exportable key. The station directory under Android noBackupFilesDir contains the exact staff host in host, the client certificate in till.crt and a dedicated trust anchor in ca.crt. The direct HTTPS API must serve TLS 1.3 and fixed-length replies. No release provisioning UI, private-key import or automatic fallback is provided. The signed till stays locked.
+
+For synthetic printer checks use scripts/lan-station.mjs with a fixed site, LAN IP and one persistent local journal per printer. Create the journal only at initial setup. On macOS the explicit mac-nc transport uses /usr/bin/nc on port 9100. Never switch transport automatically after an error. Reopen the same journal and call recover with the original target. Only a closed write can retry the stop acknowledgement. Claiming or writing requires manual inspection. Confirm paper only after checking the full reference and cut. Never remove the journal to bypass an unresolved attempt.

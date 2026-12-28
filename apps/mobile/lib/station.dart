@@ -1,38 +1,59 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
+
 import 'release_profile.dart';
 
 /// Qualification only. No settlement or automatic retries.
 class StationClient {
   final ReleaseProfile profile;
-  final HttpClient _http;
+  final HttpClient? _http;
+  StationClient.hardware(this.profile) : _http = null;
   StationClient(this.profile, SecurityContext context)
     : _http = (HttpClient(context: context)
         ..connectionTimeout = const Duration(seconds: 5)
         ..findProxy = ((_) => 'DIRECT'));
 
-  void close() => _http.close(force: true);
+  void close() => _http?.close(force: true);
 
   Future<Map<String, dynamic>> _send(
     String bearer,
     String path,
     Map<String, dynamic> data,
   ) async {
-    final request = await _http.postUrl(
-      profile.origin.resolve('/api/v1/catalog/$path'),
-    );
-    request.followRedirects = false;
-    request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $bearer');
-    request.headers.contentType = ContentType.json;
-    request.add(utf8.encode(jsonEncode(data)));
-    final response = await request.close().timeout(const Duration(seconds: 8));
-    final text = await utf8.decoder
-        .bind(response)
-        .join()
-        .timeout(const Duration(seconds: 8));
-    if (response.statusCode != 200) {
-      throw HttpException('Station refused request (${response.statusCode})');
+    final client = _http;
+    final String text;
+    if (client == null) {
+      final response = await const MethodChannel('taukei/station')
+          .invokeMethod<String>('post', {
+            'site': profile.installation,
+            'host': profile.origin.host,
+            'op': path,
+            'bearer': bearer,
+            'body': utf8.encode(jsonEncode(data)),
+          })
+          .timeout(const Duration(seconds: 16));
+      if (response == null) throw const HttpException('Station unavailable');
+      text = response;
+    } else {
+      final request = await client.postUrl(
+        profile.origin.resolve('/api/v1/catalog/$path'),
+      );
+      request.followRedirects = false;
+      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $bearer');
+      request.headers.contentType = ContentType.json;
+      request.add(utf8.encode(jsonEncode(data)));
+      final response = await request.close().timeout(
+        const Duration(seconds: 8),
+      );
+      text = await utf8.decoder
+          .bind(response)
+          .join()
+          .timeout(const Duration(seconds: 8));
+      if (response.statusCode != 200) {
+        throw HttpException('Station refused request (${response.statusCode})');
+      }
     }
     final result = jsonDecode(text);
     if (result is! Map<String, dynamic> ||

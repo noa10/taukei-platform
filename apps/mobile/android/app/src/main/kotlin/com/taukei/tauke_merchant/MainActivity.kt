@@ -13,6 +13,22 @@ import javax.crypto.SecretKey
 class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        MethodChannel(engine.dartExecutor.binaryMessenger, "taukei/station").setMethodCallHandler { call, result ->
+            if (call.method != "post") {
+                result.notImplemented()
+            } else {
+                Thread {
+                    try {
+                        val response = StationTransport.post(noBackupFilesDir, call.argument<String>("site")!!,
+                            call.argument<String>("host")!!, call.argument<String>("op")!!,
+                            call.argument<String>("bearer")!!, call.argument<ByteArray>("body")!!)
+                        runOnUiThread { result.success(response) }
+                    } catch (_: Exception) {
+                        runOnUiThread { result.error("LOCKED","Station unavailable",null) }
+                    }
+                }.start()
+            }
+        }
         MethodChannel(engine.dartExecutor.binaryMessenger, "taukei/device").setMethodCallHandler { call, result ->
             val site = call.arguments as? String
             if (call.method != "open" || (site != "a" && site != "b")) {

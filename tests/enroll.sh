@@ -355,4 +355,15 @@ JS
     echo "Practice drawer $count sen $verdict"
     if [[ $count == 2600 ]]; then [[ $verdict == MATCH ]]; else [[ $verdict == HOLD ]]; fi
   done
+  psql -X -v ON_ERROR_STOP=1 -f tests/practice-close.sql
+  endpoint=/practice
+  printf '%s' '{"requestId":"00000000-0000-4000-8000-000000000005","shiftId":"morning","tenderedSen":2000}' >"$dir/body"
+  expect_status 403 till pos.example.org
+  endpoint=/quote
+  printf %s "${cart/000001/000061}" >"$dir/body"
+  expect_status 403 till pos.example.org
+  endpoint=/receipt
+  printf %s "${recover/000001/000058}" >"$dir/body"
+  expect_status 200 till pos.example.org
+  echo "Practice shift closed once, new quotes refused, receipt retained"
 fi
