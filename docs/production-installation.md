@@ -104,3 +104,17 @@ For synthetic printer checks use scripts/lan-station.mjs with a fixed site, LAN 
 With the browser cash fixture enabled, tests/enroll.sh recovers the first receipt by authenticated POST after the queued event publishes. A separate read-only fixture query checks the sale against the current enrollment, shift, payment, allocation, receipt and outbox event. The practice adapter accepts this trusted snapshot and the kitchen projection together. It refuses mismatched identities, totals, quantities, stages and modifier names before generating either output.
 
 The integration test simulates two printer routes. Each local write finishes before the stop acknowledgement is lost. Reopening the journal can finish the stop without writing again. Paper remains unverified. The simulation does not establish atomic delivery across printers, physical delivery, a production print queue or authority to settle cash. Never expose the fixture queries to the app role.
+
+### Practice paper inspection
+
+The disposable cash lab accepts POST /api/v1/catalog/inspection with
+`requestId`, `shiftId`, `kind` (receipt or kitchen), `target` (receipt UUID
+or order UUID respectively) and `observed` (complete, missing, partial,
+duplicate or uncertain). The enrolling owner must authenticate separately
+from the cashier on the same enrolled, print-enabled station. Only claimed
+pairs in an open shift are eligible. The first observation for each document
+is retained. Identical submissions return the original record. A conflict
+requires manual review. The endpoint never sends bytes, clears a disputed
+journal, reopens a claim, or changes the financial ledger. A reported
+observation alone does not prove physical delivery. The server still lacks
+a binding to the local transport attempt and an independent witness device.

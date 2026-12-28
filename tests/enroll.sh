@@ -350,6 +350,20 @@ SQL
   grep -q 'Station not eligible' "$dir/denied"
   grant_print owner-central
   expect_status 409 till pos.example.org
+  paper_receipt=$(psql -XAtc 'SELECT receipt_id FROM station_print_pairs')
+  paper_order=$(psql -XAtc 'SELECT order_id FROM station_print_pairs')
+  inspection(){
+    printf '{"requestId":"%s","shiftId":"morning","kind":"%s","target":"%s","observed":"%s"}' \
+      "$rid" "$1" "$2" "$3" >"$dir/body"
+    endpoint=/inspection
+    expect_status "$4" till pos.example.org
+  }
+  cp "$dir/h" "$dir/cashier"
+  ver=$(psql -XAtc "SELECT session_version FROM staff WHERE id='owner-central'")
+  node --input-type=module -e "import {token} from '$dir/token.mjs';console.log('Authorization: Bearer '+token(process.env.AUTH_JWT_SECRET,'central','owner-central',$ver))" >"$dir/reviewer"
+  cp "$dir/reviewer" "$dir/h"
+  inspection receipt "$paper_receipt" complete 409
+  cp "$dir/cashier" "$dir/h"
   for stage in queued preparing ready; do
     [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT worker_complete_event(id,'test') FROM worker_claim_events('central','test',1)") == t ]]
     psql -XAt -v ON_ERROR_STOP=1 -c "SELECT api_kitchen_tickets('central','pos.example.org','clerk',1,NULL,now())" >"$dir/ticket"
@@ -375,6 +389,23 @@ SQL
       [[ $(psql -XAtc 'SELECT count(*) FROM station_print_pairs WHERE claimed_at IS NOT NULL') == 1 ]]
       cp "$dir/first-sale" "$dir/resp"
       node tests/practice-dispatch.mjs "$dir" "$rid"
+      inspection receipt "$paper_receipt" complete 403
+      cp "$dir/reviewer" "$dir/h"
+      inspection receipt "$paper_order" complete 409
+      inspection kitchen "$paper_receipt" complete 409
+      inspection receipt "$paper_receipt" approved 400
+      psql -X -v ON_ERROR_STOP=1 -c 'UPDATE station_devices SET revoked=true'
+      inspection receipt "$paper_receipt" complete 403
+      psql -X -v ON_ERROR_STOP=1 -c 'UPDATE station_devices SET revoked=false'
+      inspection receipt "$paper_receipt" complete 200
+      cp "$dir/resp" "$dir/inspection"
+      inspection receipt "$paper_receipt" complete 200
+      cmp "$dir/inspection" "$dir/resp"
+      inspection kitchen "$paper_order" partial 200
+      inspection kitchen "$paper_order" complete 409
+      [[ $(psql -XAtc "SELECT string_agg(kind||'-'||observed,',' ORDER BY kind) FROM practice_inspections WHERE reviewer='owner-central'") == 'kitchen-partial,receipt-complete' ]]
+      cp "$dir/cashier" "$dir/h"
+      echo "Owner inspections retained independently, including a disputed kitchen slip"
       psql -XAt -v ON_ERROR_STOP=1 -f tests/practice-snapshot.sql >"$dir/after-print"
       cmp "$dir/before-print" "$dir/after-print"
       echo "Financial, kitchen, outbox and sequence snapshots unchanged"
@@ -423,5 +454,8 @@ JS
   endpoint=/dispatch
   expect_status 403 till pos.example.org
   [[ $(psql -XAtc 'SELECT count(*),count(claimed_at) FROM station_print_pairs') == '2|1' ]]
+  cp "$dir/reviewer" "$dir/h"
+  inspection receipt "$paper_receipt" complete 403
+  cp "$dir/cashier" "$dir/h"
   echo "Practice shift closed once, new quotes refused, receipt retained"
 fi

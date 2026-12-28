@@ -44,7 +44,8 @@ const golden=lines=>Buffer.concat([Buffer.from([27,64]),Buffer.from(lines.join('
 assert.deepEqual(Buffer.from(pair.counterBytes),golden(['TAUKEI TEST T53','ORIGINAL','NOT A SALE','COUNTER','RM 13.00','REF '+ref,'NO PAYMENT DUE','END '+ref]))
 assert.deepEqual(Buffer.from(pair.kitchenBytes),golden(['KITCHEN TEST - DO NOT PREPARE','ORDER '+sale.orderNumber,'2 x Rice','  + Egg','END TEST '+sale.orderNumber]))
 const file=dir+'/paired.db'
-let db=journal(file,{create:true})
+const recovery={witness:dir+'/paired-mirror.db',anchor:dir+'/paired-generation.db'}
+let db=journal(file,{...recovery,create:true})
 for(const job of jobs){
   const route=job.kind??'receipt'
   const bytesAtAdmission=Buffer.from(job.kind?pair.kitchenBytes:pair.counterBytes)
@@ -79,7 +80,7 @@ for(const job of jobs){
   assert.deepEqual(Buffer.concat(chunks),bytesAtAdmission)
   assert.deepEqual(bytesAtAdmission,Buffer.from(db.read(scope.site,job.id).slip))
   db.close()
-  db=journal(file)
+  db=journal(file,recovery)
   await assert.rejects(send(),/UNIQUE/)
   await db.stop(async()=>({...claimed,stopped_at:new Date().toISOString()}),scope.site,job.id)
   assert.equal(db.read(scope.site,job.id).state,'paper-unverified')
@@ -89,7 +90,7 @@ db.close()
 // Roll back the producer only. The output boundary retains independent history.
 copyFileSync(dir+'/empty.db',dir+'/producer.db')
 assert.equal((await race()).stdout.trim(),'admitted')
-db=journal(file)
+db=journal(file,recovery)
 for(const job of jobs){
   const route=job.kind??'receipt'
   await assert.rejects(db.send(()=>assert.fail(),scope.site,job.id,route,()=>assert.fail(),job.kind),/UNIQUE/)

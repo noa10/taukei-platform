@@ -6,6 +6,17 @@ CREATE TABLE practice_receipts (
   FOREIGN KEY(site_id,request_id) REFERENCES station_quotes
 );
 REVOKE ALL ON practice_receipts FROM PUBLIC,taukei_app;
+CREATE TABLE practice_inspections (
+  site_id text, request_id uuid, kind text CHECK(kind IN ('receipt','kitchen')),
+  target uuid NOT NULL, reviewer text NOT NULL REFERENCES staff, fingerprint text NOT NULL,
+  observed text NOT NULL CHECK(observed IN ('complete','missing','partial','duplicate','uncertain')),
+  checked_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY(site_id,request_id,kind),
+  FOREIGN KEY(site_id,request_id) REFERENCES station_print_pairs,
+  FOREIGN KEY(site_id,fingerprint) REFERENCES station_devices
+);
+REVOKE ALL ON practice_inspections FROM PUBLIC,taukei_app;
+
 CREATE FUNCTION practice_cash(site text, hostname text, actor text, ver integer, pin text, op text, args jsonb)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
 DECLARE
@@ -15,11 +26,40 @@ DECLARE
   ticket jsonb; basket jsonb; sale jsonb; expected jsonb; fp text;
 BEGIN
   IF site IS DISTINCT FROM 'central' OR hostname IS DISTINCT FROM 'pos.example.org'
-     OR actor IS DISTINCT FROM 'clerk' OR op IS NULL OR op NOT IN ('practice','receipt','dispatch') THEN
+     OR op IS NULL OR op NOT IN ('practice','receipt','dispatch','inspection')
+     OR (op<>'inspection' AND actor IS DISTINCT FROM 'clerk') THEN
     RAISE EXCEPTION 'STAFF_FORBIDDEN';
   END IF;
   PERFORM station_command(site,hostname,actor,ver,pin,'catalog','{}');
   PERFORM pg_advisory_xact_lock(hashtextextended(site||rid::text,0));
+  IF op='inspection' THEN
+    -- An observation never unlocks the printer or changes a financial record.
+    IF taukei_auth_context(site,hostname,actor,ver,NULL,clock_timestamp())->>'role'
+        IS DISTINCT FROM 'owner' THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
+    PERFORM FROM station_quotes sq
+      JOIN station_devices d USING(site_id,fingerprint)
+      JOIN shifts sh ON sh.id=sq.shift_key AND sh.staff_id=sq.actor_id AND sh.outlet_id=d.outlet_id
+      WHERE sq.site_id=site AND sq.request_id=rid AND sq.actor_id<>actor
+        AND sq.shift_key=args->>'shiftId' AND sh.closed_at IS NULL
+        AND d.fingerprint=pin AND d.authorized_owner=actor AND d.enrolled_by=actor
+        AND d.print_enabled AND NOT d.revoked FOR SHARE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
+    PERFORM FROM station_print_pairs j WHERE j.site_id=site AND j.request_id=rid
+      AND j.claimed_at IS NOT NULL AND args->>'target'=CASE args->>'kind'
+        WHEN 'receipt' THEN j.receipt_id::text WHEN 'kitchen' THEN j.order_id::text END
+      FOR SHARE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'REQUEST_INCOMPLETE'; END IF;
+    INSERT INTO practice_inspections(site_id,request_id,kind,target,reviewer,fingerprint,observed)
+      VALUES(site,rid,args->>'kind',(args->>'target')::uuid,actor,pin,args->>'observed')
+      ON CONFLICT DO NOTHING;
+    SELECT jsonb_build_object('kind',i.kind,'target',i.target,'observed',i.observed,
+      'checkedAt',i.checked_at,'reviewer',i.reviewer) INTO expected
+      FROM practice_inspections i WHERE i.site_id=site AND i.request_id=rid
+        AND i.kind=args->>'kind' AND i.target::text=args->>'target' AND i.reviewer=actor
+        AND i.fingerprint=pin AND i.observed=args->>'observed';
+    IF NOT FOUND THEN RAISE EXCEPTION 'IDEMPOTENCY_CONFLICT'; END IF;
+    RETURN expected;
+  END IF;
   SELECT * INTO q FROM station_quotes WHERE site_id=site AND request_id=rid
     AND actor_id=actor AND fingerprint=pin AND shift_key=args->>'shiftId' FOR SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;

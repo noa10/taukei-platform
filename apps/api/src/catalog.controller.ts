@@ -124,12 +124,25 @@ export class CatalogController {
     return this.command(req,"dispatch",body);
   }
 
+  @Post("inspection")
+  @HttpCode(200)
+  @Header("Cache-Control","no-store")
+  inspection(@Req() req: AuthenticatedRequest,@Body() body: unknown) {
+    if (!exact(body,["requestId","shiftId","kind","target","observed"]) ||
+        !requestId(body.requestId) || !id(body.shiftId) || !requestId(body.target) ||
+        (body.kind!=="receipt" && body.kind!=="kitchen") ||
+        typeof body.observed!=="string" ||
+        !["complete","missing","partial","duplicate","uncertain"].includes(body.observed))
+      throw new ApiProblem("INVALID_REQUEST","Invalid paper inspection",400);
+    return this.command(req,"inspection",body);
+  }
+
   private async command(req: AuthenticatedRequest, op: string, data: unknown) {
     if (process.env.TAUKEI_STAFF_CATALOG !== "enabled" || !(req.socket instanceof TLSSocket) || !req.socket.authorized)
       throw new ApiProblem("DISABLED","Catalog unavailable",404);
     if (["prices","price","create","publish"].includes(op) && process.env.TAUKEI_OWNER_PRICES!=="enabled")
       throw new ApiProblem("DISABLED","Price editor unavailable",404);
-    const practice = op==="practice" || op==="receipt" || op==="dispatch";
+    const practice = op==="practice" || op==="receipt" || op==="dispatch" || op==="inspection";
     if (practice && process.env.TAUKEI_CASH_LAB !== "synthetic")
       throw new ApiProblem("DISABLED","Practice unavailable",404);
     const staff=req.staff!;
