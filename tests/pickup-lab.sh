@@ -12,6 +12,8 @@ cleanup() {
   rm -rf "$scratch"
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 unset PGSERVICE PGHOSTADDR PGOPTIONS
 export PGHOST=$scratch PGUSER=postgres PGDATABASE=taukei PGPORT=5432
 initdb -D "$scratch/data" -U postgres -A trust >/dev/null
@@ -29,8 +31,14 @@ expect "reserve_place('x','2','C')" hidden
 expect "reserve_place('x','2','D')" elapsed
 expect "reserve_place('x','2','A',true)" manual
 
+expect "reserve_place('seed','1','A',true)" conflict
+expect "reserve_place('','2','A')" invalid
+expect "reserve_place('x','','A')" invalid
+expect "cancel_place('seed',1,'')" invalid
+
 # Hold a row until both clients are observed waiting inside PostgreSQL.
 race(){
+  set -e
   local lock=$1 left=$2 right=$3 finish=$4 holder a b blocked=0
   mkfifo "$scratch/control"
   sql <"$scratch/control" >"$scratch/holder" &
@@ -39,7 +47,7 @@ race(){
   echo "BEGIN; SELECT id FROM $lock FOR UPDATE;" >&3
   echo "\\! touch $scratch/locked" >&3
   for ((i=0;i<100;i++)); do [[ -f $scratch/locked ]] && break; sleep .03; done
-  [[ -f $scratch/locked ]]
+  [[ -f $scratch/locked ]] || { echo "Holder failed to lock $lock" >&2; exit 1; }
   PGAPPNAME=racer sql -c "SELECT $left" 3>&- >"$scratch/a" & a=$!
   PGAPPNAME=racer sql -c "SELECT $right" 3>&- >"$scratch/b" & b=$!
   for ((i=0;i<100;i++)); do
@@ -47,28 +55,32 @@ race(){
     [[ $blocked == 2 ]] && break
     sleep .03
   done
+  sql -c "SELECT pid,wait_event,pg_blocking_pids(pid) FROM pg_stat_activity WHERE application_name='racer'" >>"$scratch/locks"
+  if [[ $blocked != 2 ]]; then
+    echo "Expected two blocked clients, observed $blocked" >&2
+    cat "$scratch/locks" >&2
+    exit 1
+  fi
   echo "$finish;" >&3
   exec 3>&-
   wait "$holder"
   wait "$a"
   wait "$b"
-  [[ $blocked == 2 ]]
   rm "$scratch/control" "$scratch/locked"
-  results=$(sort "$scratch/a" "$scratch/b" | paste -sd, -)
-  echo "$results"
+  sort "$scratch/a" "$scratch/b" | paste -sd, -
 }
-race "slots WHERE id='A'" "reserve_place('x','2','A')" "reserve_place('y','2','A')" COMMIT
+results=$(race "slots WHERE id='A'" "reserve_place('x','2','A')" "reserve_place('y','2','A')" COMMIT)
 [[ $results == 2,full ]]
 winner=$(sql -c 'SELECT guest FROM reservations WHERE id=2')
 expect "reserve_place('$winner','2','A')" 2
 expect "reserve_place('$winner','2','B')" conflict
 expect "cancel_place('other',2,'a')" denied
-race "reservations WHERE id=2" "cancel_place('$winner',2,'a')" "cancel_place('$winner',2,'b')" COMMIT
+results=$(race "reservations WHERE id=2" "cancel_place('$winner',2,'a')" "cancel_place('$winner',2,'b')" COMMIT)
 [[ $results == released,repeat ]]
-race "slots WHERE id='A'" "reserve_place('z','3','A')" "reserve_place('z','3','A')" COMMIT
+results=$(race "slots WHERE id='A'" "reserve_place('z','3','A')" "reserve_place('z','3','A')" COMMIT)
 [[ $results == 3,3 ]]
 expect "count(*) FROM reservations WHERE cancelled_by_request IS NULL" 2
-race "slots WHERE id='B'" "reserve_place('x','4','B')" "reserve_place('y','4','B')" "UPDATE slots SET cutoff=clock_timestamp() WHERE id='B'; COMMIT"
+results=$(race "slots WHERE id='B'" "reserve_place('x','4','B')" "reserve_place('y','4','B')" "UPDATE slots SET cutoff=clock_timestamp() WHERE id='B'; COMMIT")
 [[ $results == elapsed,elapsed ]]
 sql -c "UPDATE slots SET cutoff=clock_timestamp() WHERE id='A'"
 expect "cancel_place('z',3,'late')" late
@@ -79,10 +91,23 @@ expect "reserve_place('$winner','2','A')" 2
 expect "count(*) FROM reservations WHERE cancelled_by_request IS NULL" 2
 sql -c "UPDATE slots SET cutoff=now()+interval '1 hour' WHERE id='B';
   UPDATE slots SET published=true WHERE id='C';"
-race "slots WHERE id IN ('B','C')" "reserve_place('r','same','B')" "reserve_place('r','same','C')" ROLLBACK
+results=$(race "slots WHERE id IN ('B','C')" "reserve_place('r','same','B')" "reserve_place('r','same','C')" ROLLBACK)
 [[ $results == 4,conflict ]]
-sql -c "BEGIN; SELECT cancel_place('r',4,'abort'); ROLLBACK;"
+before=$(sql -c "BEGIN; SELECT cancel_place('r',4,'abort');
+  SELECT cancelled_by_request FROM reservations WHERE id=4; ROLLBACK;")
+[[ $before == $'released\nabort' ]]
 expect "count(*) FROM reservations WHERE id=4 AND cancelled_by_request IS NULL" 1
 expect "cancel_place('r',4,'retry')" released
 expect "count(*) FROM reservations WHERE slot IN ('B','C')" 1
+
+sql -c "UPDATE slots SET cutoff=now()+interval '1 hour' WHERE id='A'"
+results=$(race "slots WHERE id='A'" "cancel_place('seed',1,'a')" "cancel_place('z',3,'b')" "UPDATE slots SET cutoff=clock_timestamp() WHERE id='A'; COMMIT")
+[[ $results == late,late ]]
+sql -c "BEGIN; SELECT reserve_place('trial','undo','B'); ROLLBACK;"
+expect "count(*) FROM reservations WHERE guest='trial'" 0
+sql -c "SELECT reserve_place('persist','ok','B')" >/dev/null
+pg_ctl -D "$scratch/data" -m fast -w restart -l "$scratch/server.log"
+expect "reserve_place('persist','ok','B')" 6
+expect "count(*) FROM reservations WHERE guest='persist'" 1
+expect "count(*) FROM reservations WHERE slot='A' AND cancelled_by_request IS NULL" 2
 echo 'Pickup PostgreSQL rehearsal passed'
