@@ -105,7 +105,22 @@ void main() {
     await tap(find.byTooltip('Add Rice'));
     await tap(find.textContaining('Egg'));
     await tap(find.textContaining('Verify shift'));
-    await tester.enterText(find.byType(TextField), '20.00');
+    expect(find.text('+ Egg · RM 1.50 each'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '10.00');
+    await tester.pump();
+    expect(find.text('Still due'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, 'Confirm practice sale'),
+          )
+          .onPressed,
+      isNull,
+    );
+    await tap(find.text('Exact'));
+    expect(find.text('RM 0.00'), findsOneWidget);
+    await tap(find.text('RM 20.00'));
+    expect(find.text('RM 7.00'), findsOneWidget);
     await tester.pump();
     await tap(find.text('Confirm practice sale'));
     expect(find.text('Check receipt'), findsOneWidget);

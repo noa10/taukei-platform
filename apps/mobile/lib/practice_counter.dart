@@ -154,14 +154,34 @@ class _CounterState extends State<PracticeCounter>
     total = amount;
   }
 
-  int? get cash {
+  int? get entered {
     final value = tender.text.trim();
     if (!RegExp(r'^\d{1,8}(\.\d{1,2})?$').hasMatch(value)) return null;
     final parts = value.split('.');
     final amount =
         int.parse(parts.first) * 100 +
         (parts.length == 1 ? 0 : int.parse(parts.last.padRight(2, '0')));
-    return amount >= total && amount <= 2147483647 ? amount : null;
+    return amount <= 2147483647 ? amount : null;
+  }
+
+  int? get cash => (entered ?? 0) >= total ? entered : null;
+
+  Widget amountRow(String label, int amount, {bool emphasis = false}) {
+    final style = TextStyle(
+      fontSize: emphasis ? 20 : 16,
+      fontWeight: emphasis ? FontWeight.bold : FontWeight.normal,
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        children: [
+          Expanded(child: Text(label, style: style)),
+          Expanded(
+            child: Text(money(amount), style: style, textAlign: TextAlign.end),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> pay() async {
@@ -254,7 +274,11 @@ class _CounterState extends State<PracticeCounter>
                       fontSize: 17,
                     ),
                   ),
-                  Text(money(item.price)),
+                  Text(
+                    quantity == 0
+                        ? money(item.price)
+                        : '${money(item.price)} each',
+                  ),
                 ],
               ),
             ),
@@ -304,6 +328,7 @@ class _CounterState extends State<PracticeCounter>
                 ),
             ],
           ),
+        if (quantity > 0) amountRow('Line total', subtotal(product)),
         const Divider(),
       ],
     );
@@ -322,7 +347,10 @@ class _CounterState extends State<PracticeCounter>
           Text(
             'Shift ${pending!['shift']} · ${money(pending!['total'] as int)}',
           ),
-          SelectableText(pending!['request'] as String),
+          if (receipt == null) ...[
+            const Text('Ticket ID'),
+            SelectableText(pending!['request'] as String),
+          ],
           if (closed) ...[
             const Text(
               'Unpaid ticket closed. Further sales on this ticket are blocked.',
@@ -355,11 +383,18 @@ class _CounterState extends State<PracticeCounter>
                 child: const Text('Close if unpaid'),
               ),
           ] else ...[
+            amountRow('Cash received', pending!['tender'] as int),
             Text(
               'Paid · Change ${money(receipt!.changeSen)}',
-              style: Theme.of(context).textTheme.headlineSmall,
+              style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                color: Theme.of(context).colorScheme.primary,
+                fontWeight: FontWeight.bold,
+              ),
             ),
+            const SizedBox(height: 16),
+            const Text('Receipt ID'),
             SelectableText(receipt!.receiptId),
+            const SizedBox(height: 16),
             FilledButton(
               onPressed: () => run(next),
               child: const Text('Next ticket'),
@@ -370,6 +405,7 @@ class _CounterState extends State<PracticeCounter>
             controller: shift,
             decoration: const InputDecoration(labelText: 'Open shift ID'),
           ),
+          const SizedBox(height: 16),
           if (widget.menu.isEmpty) const Text('No items available'),
           for (final product in widget.menu) productRow(product),
           FilledButton(
@@ -378,24 +414,71 @@ class _CounterState extends State<PracticeCounter>
           ),
         ] else if (ready) ...[
           Text('Shift ${shift.text.trim()}'),
-          for (final product in widget.menu)
-            if (quantities.containsKey(product.item.id))
-              Text(
-                '${quantities[product.item.id]} × ${product.item.name}   ${money(subtotal(product))}',
+          Card(
+            color: Colors.white,
+            elevation: 0,
+            margin: const EdgeInsets.symmetric(vertical: 16),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final product in widget.menu)
+                    if (quantities.containsKey(product.item.id)) ...[
+                      amountRow(
+                        '${quantities[product.item.id]} × ${product.item.name}',
+                        subtotal(product),
+                      ),
+                      for (final option in product.options)
+                        if (extras[product.item.id]?.contains(option.id) ==
+                            true)
+                          Text(
+                            '+ ${option.name} · ${money(option.price)} each',
+                          ),
+                    ],
+                  const Divider(),
+                  amountRow('Total', total, emphasis: true),
+                ],
               ),
-          Text(
-            'Total ${money(total)}',
-            style: Theme.of(context).textTheme.headlineSmall,
+            ),
           ),
           TextField(
             controller: tender,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
               labelText: 'Play cash received (RM)',
+              errorText: tender.text.isEmpty || entered != null
+                  ? null
+                  : 'Enter a valid amount, e.g. 20.00',
             ),
             onChanged: (_) => setState(() {}),
           ),
-          if (cash != null) Text('Change ${money(cash! - total)}'),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final amount in {total, 1000, 2000, 5000, 10000})
+                if (amount >= total)
+                  ActionChip(
+                    label: Text(amount == total ? 'Exact' : money(amount)),
+                    onPressed: () {
+                      FocusScope.of(context).unfocus();
+                      setState(
+                        () => tender.text = (amount / 100).toStringAsFixed(2),
+                      );
+                    },
+                  ),
+            ],
+          ),
+          if (entered != null)
+            Semantics(
+              liveRegion: true,
+              child: amountRow(
+                cash == null ? 'Still due' : 'Change',
+                (entered! - total).abs(),
+                emphasis: true,
+              ),
+            ),
+          const SizedBox(height: 12),
           FilledButton(
             onPressed: cash == null ? null : () => run(pay),
             child: const Text('Confirm practice sale'),

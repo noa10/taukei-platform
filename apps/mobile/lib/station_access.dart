@@ -214,8 +214,41 @@ class _AccessState extends State<StationAccess> with WidgetsBindingObserver {
         fontFamily: 'DM Sans',
         colorScheme: ColorScheme.fromSeed(seedColor: green, primary: green),
         scaffoldBackgroundColor: const Color(0xfffaf7ed),
+        filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(0, 54),
+            textStyle: const TextStyle(
+              fontFamily: 'DM Sans',
+              fontWeight: FontWeight.bold,
+              fontSize: 16,
+            ),
+          ),
+        ),
+        inputDecorationTheme: const InputDecorationTheme(
+          filled: true,
+          fillColor: Colors.white,
+          border: OutlineInputBorder(),
+        ),
       ),
       home: Scaffold(
+        appBar: view == StepView.menu
+            ? AppBar(
+                backgroundColor: green,
+                foregroundColor: Colors.white,
+                title: Text(
+                  'Taukei · ${widget.profile.installation}',
+                  style: const TextStyle(fontFamily: 'Fraunces'),
+                ),
+                actions: [
+                  TextButton.icon(
+                    style: TextButton.styleFrom(foregroundColor: Colors.white),
+                    onPressed: lock,
+                    icon: const Icon(Icons.logout),
+                    label: const Text('Sign out'),
+                  ),
+                ],
+              )
+            : null,
         body: SafeArea(
           child: Center(
             child: ConstrainedBox(
@@ -223,32 +256,34 @@ class _AccessState extends State<StationAccess> with WidgetsBindingObserver {
               child: ListView(
                 padding: const EdgeInsets.all(24),
                 children: [
-                  const Row(
-                    children: [
-                      Icon(Icons.storefront_rounded, color: green, size: 32),
-                      SizedBox(width: 10),
-                      Text(
-                        'Taukei',
-                        style: TextStyle(
-                          fontFamily: 'Fraunces',
-                          fontSize: 28,
-                          color: green,
-                          fontWeight: FontWeight.bold,
+                  if (view != StepView.menu) ...[
+                    const Row(
+                      children: [
+                        Icon(Icons.storefront_rounded, color: green, size: 32),
+                        SizedBox(width: 10),
+                        Text(
+                          'Taukei',
+                          style: TextStyle(
+                            fontFamily: 'Fraunces',
+                            fontSize: 28,
+                            color: green,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 32),
-                  Text(
-                    widget.profile.installation.toUpperCase(),
-                    style: const TextStyle(
-                      color: green,
-                      letterSpacing: 2,
-                      fontWeight: FontWeight.bold,
+                      ],
                     ),
-                  ),
-                  Text(widget.profile.origin.host),
-                  const Divider(height: 40),
+                    const SizedBox(height: 32),
+                    Text(
+                      widget.profile.installation.toUpperCase(),
+                      style: const TextStyle(
+                        color: green,
+                        letterSpacing: 2,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    Text(widget.profile.origin.host),
+                    const Divider(height: 40),
+                  ],
                   Text(
                     title,
                     style: const TextStyle(
@@ -295,7 +330,8 @@ class _AccessState extends State<StationAccess> with WidgetsBindingObserver {
                     ),
                   if (busy)
                     const LinearProgressIndicator()
-                  else if (view != StepView.key || widget.ca.isNotEmpty)
+                  else if (view != StepView.menu &&
+                      (view != StepView.key || widget.ca.isNotEmpty))
                     FilledButton(
                       style: FilledButton.styleFrom(
                         minimumSize: const Size(0, 54),
@@ -328,11 +364,28 @@ class _AccessState extends State<StationAccess> with WidgetsBindingObserver {
                     const Text('No items available'),
                   if (!practiceEnabled)
                     for (final product in products)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(product.item.name),
-                        trailing: Text(
-                          'RM ${(product.item.price / 100).toStringAsFixed(2)}',
+                      Card(
+                        color: Colors.white,
+                        elevation: 0,
+                        child: Column(
+                          children: [
+                            ListTile(
+                              title: Text(
+                                product.item.name,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              trailing: Text(money(product.item.price)),
+                            ),
+                            for (final option in product.options)
+                              ListTile(
+                                dense: true,
+                                leading: const Icon(Icons.add, size: 16),
+                                title: Text(option.name),
+                                trailing: Text(money(option.price)),
+                              ),
+                          ],
                         ),
                       ),
                 ],
