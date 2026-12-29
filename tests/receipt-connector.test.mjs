@@ -351,7 +351,11 @@ test('forced termination requires its platform result, marker and no uncaught er
   assert.equal(isWindowsOpenFileRefusal(Object.assign(Error('missing'),{code:'ENOENT'}),'win32'),false)
   assert.equal(isWindowsOpenFileRefusal(Object.assign(Error('locked'),{code:'EPERM'}),'darwin'),false)
 })
-test('process death mid-write retains the attempt and fences the next ticket',async t=>{
+for(const phase of ['mid-write','during close']){
+  test('process death '+phase+' retains the attempt and fences the next ticket',
+    t=>verifyInterruptedPrint(t,phase))
+}
+async function verifyInterruptedPrint(t,phase){
   const dir=mkdtempSync(tmpdir()+'/killed-')
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
   const file=dir+'/primary',witness=dir+'/witness'
@@ -359,12 +363,19 @@ test('process death mid-write retains the attempt and fences the next ticket',as
     import {journal} from '${new URL('../scripts/receipt-journal.mjs',import.meta.url)}'
     import {appendFileSync,writeFileSync} from 'node:fs'
     const db=journal('primary',{create:true,witness:'witness'})
+    function terminate(){
+      writeFileSync('forced-termination','SIGKILL')
+      process.kill(process.pid,'SIGKILL')
+    }
     await db.send(()=>${JSON.stringify([job])}[0],'a','${id}','printer',()=>({
       write(bytes){
-        appendFileSync('output',bytes.subarray(0,8))
-        writeFileSync('forced-termination','SIGKILL')
-        process.kill(process.pid,'SIGKILL')
-      },close(){}
+        if('${phase}'==='mid-write'){
+          appendFileSync('output',bytes.subarray(0,8))
+          terminate()
+          return
+        }
+        appendFileSync('output',bytes)
+      },close:terminate
     }))
   `],{cwd:dir,timeout:5000})
   assertForcedTermination(result,readEvidence(dir+'/forced-termination','utf8'))
@@ -374,9 +385,10 @@ test('process death mid-write retains the attempt and fences the next ticket',as
   await assert.rejects(db.stop(()=>assert.fail(),'a',id),/Review/)
   for(const target of [id,randomUUID()])
     await assert.rejects(db.send(()=>assert.fail(),'a',target,'printer',()=>assert.fail()),/UNIQUE/)
-  assert.deepEqual(readEvidence(dir+'/output'),render(job,'a').subarray(0,8))
+  const slip=render(job,'a')
+  assert.deepEqual(readEvidence(dir+'/output'),phase==='mid-write'?slip.subarray(0,8):slip)
   db.close()
-})
+}
 
 test('retained anchor refuses simultaneous rollback of both printer files',async t=>{
   const dir=mkdtempSync(tmpdir()+'/restore-')
