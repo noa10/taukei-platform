@@ -5,9 +5,11 @@ import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { existsSync, readFileSync, realpathSync } from "node:fs"
 import { createServer as createHttpsServer, request as httpsRequest } from "node:https"
+import { connect as connectTcp } from "node:net"
 import { userInfo } from "node:os"
 import { join } from "node:path"
 import { cleanupResources } from "../scripts/cleanup-resources.mjs"
+import { createKitchenEventStreamParser } from "../scripts/kitchen-stream-parser.mjs"
 import { startBoundedProcess } from "../scripts/worker-lifecycle.mjs"
 
 const [dir, port, orderId] = process.argv.slice(2)
@@ -126,7 +128,7 @@ function request(path, {
 
 function subscribe({ auth, cookie, endpointPort = port } = {}) {
   const frames = []
-  let buffer = ""
+  const parser = createKitchenEventStreamParser()
   let waiter
   let ended = false
   let failure
@@ -154,21 +156,8 @@ function subscribe({ auth, cookie, endpointPort = port } = {}) {
     if (failure) return
     failure = error
     frames.length = 0
-    buffer = ""
+    parser.reset()
     settle()
-  }
-  const parse = () => {
-    for (;;) {
-      const boundary = buffer.indexOf("\n\n")
-      if (boundary < 0) return
-      const frame = buffer.slice(0, boundary)
-      buffer = buffer.slice(boundary + 2)
-      if (frame.startsWith(":")) continue
-      const event = /^event: (.*)$/m.exec(frame)?.[1]
-      const id = /^id: (.*)$/m.exec(frame)?.[1]
-      const data = /^data: (.*)$/m.exec(frame)?.[1]
-      if (event && data) frames.push({ event, ...(id ? { id } : {}), data: JSON.parse(data) })
-    }
   }
 
   const req = httpsRequest({
@@ -200,8 +189,7 @@ function subscribe({ auth, cookie, endpointPort = port } = {}) {
     response.on("data", chunk => {
       if (failure) return
       try {
-        buffer += chunk.toString("utf8")
-        parse()
+        frames.push(...parser.push(chunk.toString("utf8")))
       } catch (error) {
         fail(error)
         response.resume()
@@ -308,25 +296,94 @@ function createKitchenGrantLease(sql, { loseDeleteResponse = false } = {}) {
 }
 
 async function withTestKitchenStream({
-  payload, held = false, contentType = "text/event-stream",
+  payload, fragments, fragmentDelayMs = 50, held = false, contentType = "text/event-stream",
+  stalledHandshake = false,
 }, check) {
-  let heldResponse
+  const parts = fragments ?? [payload]
+  assert.ok(parts.length > 0 && parts.every(part => typeof part === "string"))
+  const sockets = new Set()
+  const responseTimers = new Set()
   const server = createHttpsServer({
     key: readFileSync(join(dir, "server.key")),
     cert: readFileSync(join(dir, "server.crt")),
   }, (_req, response) => {
     response.writeHead(200, { "Content-Type": contentType })
-    response.write(payload)
-    if (held) heldResponse = response
-    else response.end()
+    if (held) {
+      response.write(parts[0])
+      return
+    }
+    const finish = () => response.end(parts.at(-1))
+    if (parts.length === 1) finish()
+    else {
+      response.write(parts.slice(0, -1).join(""))
+      const timer = setTimeout(() => {
+        responseTimers.delete(timer)
+        if (!response.destroyed) finish()
+      }, fragmentDelayMs)
+      responseTimers.add(timer)
+    }
   })
-  await new Promise((resolve, reject) => {
-    server.once("error", reject)
-    server.listen(0, "127.0.0.1", resolve)
+  server.on("connection", socket => {
+    sockets.add(socket)
+    socket.once("close", () => sockets.delete(socket))
   })
+  const startupDeadlineMs = 1000
+  async function boundedStartup() {
+    let timer
+    try {
+      await Promise.race([
+        new Promise((resolve, reject) => {
+          const onError = error => {
+            server.off("listening", onListening)
+            reject(error)
+          }
+          const onListening = () => {
+            server.off("error", onError)
+            resolve()
+          }
+          server.once("error", onError)
+          server.once("listening", onListening)
+          server.listen(0, "127.0.0.1")
+        }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("timed out starting test kitchen server")),
+            startupDeadlineMs)
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  async function boundedShutdown() {
+    let timer
+    try {
+      await Promise.race([
+        new Promise((resolve, reject) => {
+          server.close(error => error ? reject(error) : resolve())
+        }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("timed out closing test kitchen server")),
+            startupDeadlineMs)
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
   let testStream
   let checkError
   try {
+    await boundedStartup()
+    if (stalledHandshake) {
+      const stalled = connectTcp({ host: "127.0.0.1", port: server.address().port })
+      stalled.on("error", () => {})
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("stalled TLS handshake did not connect")),
+          startupDeadlineMs)
+        stalled.once("connect", () => { clearTimeout(timer); resolve() })
+      })
+      await waitFor(() => sockets.size > 0, startupDeadlineMs, "stalled handshake acceptance")
+    }
     testStream = subscribe({
       cookie: "taukei_session_synthetic=stream-regression",
       endpointPort: server.address().port,
@@ -337,10 +394,9 @@ async function withTestKitchenStream({
   }
   await cleanupResources([
     () => { testStream?.close() },
-    () => new Promise((resolve, reject) => {
-      server.close(error => { if (error) reject(error); else resolve() })
-      server.closeAllConnections?.()
-    }),
+    () => { for (const timer of responseTimers) clearTimeout(timer) },
+    () => { for (const socket of sockets) socket.destroy() },
+    () => server.listening ? boundedShutdown() : undefined,
   ], checkError)
 }
 
@@ -546,6 +602,7 @@ assert.deepEqual(readKitchenGrant(sql), {
 const stepsAfterBadStream = []
 await withTestKitchenStream({
   payload: "not an event stream\n", held: true, contentType: "text/plain",
+  stalledHandshake: true,
 }, async badStream => {
   let streamError
   try {
@@ -565,8 +622,9 @@ await withTestKitchenStream({
   assert.deepEqual(stepsAfterBadStream, ["cleanup-after-stream-error"])
 })
 
-// A valid frame in the same chunk as malformed JSON must not escape. The
-// parse failure stays sticky and discards the valid frame already buffered.
+// Network delivery may split or coalesce the valid and malformed frames. Either
+// way the malformed frame must fail the stream and keep that failure sticky.
+// The deterministic parser tests cover both cases without transport timing.
 const mixedFrameChunk = [
   "event: ready",
   'data: {"installationId":"central","outletId":"outlet-central"}',
@@ -576,9 +634,27 @@ const mixedFrameChunk = [
   "",
   "",
 ].join("\n")
-await withTestKitchenStream({ payload: mixedFrameChunk }, async badStream => {
-  await assert.rejects(badStream.nextEvent("ready", 1500), SyntaxError)
-  await assert.rejects(badStream.next(), SyntaxError)
+const split = mixedFrameChunk.indexOf("event: heartbeat")
+await withTestKitchenStream({
+  fragments: [mixedFrameChunk.slice(0, split), mixedFrameChunk.slice(split)],
+}, async badStream => {
+  let readyFrames = 0
+  let failure
+  const deadline = Date.now() + 1500
+  while (!failure && Date.now() < deadline) {
+    try {
+      const frame = await badStream.next(deadline - Date.now())
+      assert.deepEqual(frame, {
+        event: "ready", data: { installationId: "central", outletId: "outlet-central" },
+      })
+      readyFrames++
+    } catch (error) {
+      failure = error
+    }
+  }
+  assert.ok(readyFrames <= 1, "the stream must not replay a valid frame")
+  assert.ok(failure instanceof SyntaxError, "malformed frame must reject before the deadline")
+  await assert.rejects(badStream.next(), error => error === failure)
 })
 
 console.log("Synthetic TLS kitchen profile, projection, stale advance, grant and stream fault recovery passed")
