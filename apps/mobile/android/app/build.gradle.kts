@@ -4,7 +4,18 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val tailnetIp = providers.environmentVariable("TAUKEI_TAILNET_IPV4").orElse("").get()
+if (tailnetIp.isNotEmpty()) {
+    val parts = tailnetIp.split('.')
+    require(parts.size == 4 && parts.first() == "100" &&
+        parts.all { it.toIntOrNull() in 0..255 && it.toInt().toString() == it } &&
+        parts[1].toInt() in 64..127) {
+        "TAUKEI_TAILNET_IPV4 must be a canonical IPv4 address in 100.64.0.0/10"
+    }
+}
+
 android {
+    buildFeatures { buildConfig = true }
     namespace = "com.taukei.tauke_merchant"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
@@ -16,6 +27,7 @@ android {
 
     defaultConfig {
         applicationId = "com.taukei.tauke_merchant"
+        buildConfigField("String", "TAILNET_IPV4", "\"$tailnetIp\"")
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion

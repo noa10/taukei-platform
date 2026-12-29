@@ -50,7 +50,8 @@ internal object StationTransport {
         }
         requireFresh()
         return Socket().use { raw ->
-            raw.connect(InetSocketAddress(host,443),5000)
+            val destination = BuildConfig.TAILNET_IPV4.ifEmpty { host }
+            raw.connect(InetSocketAddress(destination, 443), 5000)
             (ctx.socketFactory.createSocket(raw,host,443,true) as SSLSocket).use { socket ->
                 val deadline = System.nanoTime() + 8_000_000_000L
                 socket.soTimeout = 8000
