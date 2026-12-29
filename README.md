@@ -323,6 +323,15 @@ node tests/drill-alert.mjs list a
 node tests/drill-alert.mjs list b
 ```
 
+For optional Telegram test notifications, start a private chat with a dedicated
+bot. Store its token and numeric chat ID as JSON strings in fields `token` and
+`chatId` in an owner-only file (mode 0600) outside the checkout. Set
+`TAUKEI_DRILL_TELEGRAM_FILE` to its absolute path in the drill shell before
+starting. Each recorded failure triggers one marked message with site, phase
+and run ID. Check Telegram before retrying an uncertain delivery. Keep the
+signed acknowledgement workflow. A host outage requires an independent monitor
+because the cleanup hook runs on the drill host.
+
 The first restored cluster runs the prior API and worker. The return cluster runs
 the current pair and replays the sale committed by the prior API. Do not use
 3d45a51 for the current kitchen client. Its stream lacks authenticated heartbeat
