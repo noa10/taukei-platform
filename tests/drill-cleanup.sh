@@ -172,6 +172,10 @@ cleanup_drill() {
     if ! node tests/drill-alert.mjs finish "${SITE:-a}" "$alert_id" "$alert_phase" "$rc"; then
       echo "ALERT cannot persist drill result $alert_id" >&2
       case "$rc" in 0|130|143) rc=1 ;; esac
+    elif [[ $rc != 0 && -n ${TAUKEI_DRILL_TELEGRAM_FILE:-} ]]; then
+      if ! node scripts/telegram-drill.mjs "${SITE:-a}" "$alert_id"; then
+        echo "ALERT Telegram delivery unconfirmed for $alert_id. Inspect before retry." >&2
+      fi
     fi
   fi
   exit "$rc"

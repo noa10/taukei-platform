@@ -8,6 +8,44 @@ import {mkdtempSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import test from 'node:test'
+import {notifyDrill} from '../scripts/telegram-drill.mjs'
+
+test('Telegram sends only a persisted failed drill and checks the destination',{
+  skip:process.platform==='win32' && 'Telegram drill alerts require POSIX file permissions'
+},async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'telegram-drill-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const env={DRILL_ALERT_DB:join(dir,'db'),TAUKEI_DRILL_TELEGRAM_FILE:join(dir,'config')}
+  const token='123:synthetic_test_token_only'
+  writeFileSync(env.TAUKEI_DRILL_TELEGRAM_FILE,JSON.stringify({token,chatId:'123'}),{mode:0o600})
+  const id=randomUUID()
+  const db=new DatabaseSync(env.DRILL_ALERT_DB)
+  db.exec('CREATE TABLE drills(site,id,phase,finished,status)')
+  const insert=db.prepare("INSERT INTO drills VALUES('a',?,'cut-backup',CURRENT_TIMESTAMP,?)")
+  insert.run(id,1)
+  const success=randomUUID()
+  insert.run(success,0)
+  db.close()
+  let calls=0
+  const send=async(url,options)=>{
+    calls++
+    assert.equal(url,`https://api.telegram.org/bot${token}/sendMessage`)
+    assert.equal(options.redirect,'error')
+    const body=JSON.parse(options.body)
+    assert.equal(body.chat_id,'123')
+    assert.match(body.text,/TAUKEI TEST.*cut-backup/)
+    assert.ok(body.text.includes(id))
+    assert.ok(!body.text.includes(token))
+    return Response.json({ok:true,result:{chat:{id:123},message_id:42}})
+  }
+  await assert.rejects(notifyDrill('b',id,env,send),/failure required/)
+  await assert.rejects(notifyDrill('a',success,env,send),/failure required/)
+  assert.equal(await notifyDrill('a',id,env,send),42)
+  assert.equal(calls,1)
+  await assert.rejects(notifyDrill('a',id,env,async()=>Response.json({
+    ok:true,result:{chat:{id:321},message_id:42}
+  })),/unconfirmed/)
+})
 
 test('local drill evidence survives restart and acknowledgement is scoped and single use', async t=>{
   const dir=mkdtempSync(join(tmpdir(),'drill-alert-'))
