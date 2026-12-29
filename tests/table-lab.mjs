@@ -118,7 +118,14 @@ await call('manager','stop',{target,requestId:randomUUID()},409)
 const stopped=await call('manager','stop',{target,requestId})
 assert.deepEqual(await call('manager','stop',{target,requestId}),stopped)
 await call('manager','stop',{target},409)
-const first=await call('manager','reprint',copy)
+const paymentsBeforeCopy=(await call('cashier','bills')).payments
+const [first,replayed]=await Promise.all([
+  call('manager','reprint',copy),
+  call('manager','reprint',copy)
+])
+assert.deepEqual(replayed,first)
+assert.equal(first.id,copy.requestId)
+assert.equal(first.reason,copy.reason)
 await call('manager','reprint',{...copy,requestId:randomUUID()},409)
 assert.equal(first.actor,'staff-manager-a')
 assert.equal(first.original,target)
@@ -212,6 +219,17 @@ try {
   assert.equal(copyBytes.length,1)
   assert.deepEqual(copyBytes[0],render(first,SITE))
   assert.match(copyBytes[0].toString(),/REPRINT/)
+  assert.ok(copyBytes[0].toString().includes('END '+target.slice(-12)+'\n'))
+  await call('manager','reprint',{...copy,target:first.id,requestId:randomUUID()},409)
+  const copies=(await call('manager','jobs')).filter(job=>job.original===target)
+  assert.equal(copies.length,1)
+  const [audit]=copies
+  assert.equal(audit.id,copy.requestId)
+  assert.equal(audit.reason,copy.reason)
+  assert.equal(audit.actor,first.actor)
+  assert.ok(audit.stopped_at)
+  assert.deepEqual((await call('cashier','bills')).payments,paymentsBeforeCopy)
+  console.log(SITE,'concurrent reprint retries produced one audited copy and preserved payments')
   await call('manager','claim',{target:first.id},409)
   await call('manager','claim',{target:counter.id},409)
   const uncertain=jobs.find(j=>j.id!==target && j.id!==counter.id).id
