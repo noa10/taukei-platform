@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import 'release_profile.dart';
 import 'station.dart';
+import 'practice_counter.dart';
 
 enum StepView { checking, key, certificate, login, enroll, menu }
 
@@ -31,7 +32,8 @@ class _AccessState extends State<StationAccess> with WidgetsBindingObserver {
   String message = '';
   bool busy = false;
   int generation = 0;
-  List<({String name, int price})> products = [];
+  List<MenuProduct> products = [];
+  String staff = '';
   Map<String, String> get site => {'site': widget.profile.installation};
 
   @override
@@ -60,6 +62,7 @@ class _AccessState extends State<StationAccess> with WidgetsBindingObserver {
     token.clear();
     input.clear();
     products = [];
+    staff = '';
     busy = false;
     view = StepView.checking;
     run(check);
@@ -137,8 +140,9 @@ class _AccessState extends State<StationAccess> with WidgetsBindingObserver {
           message = 'Enter your staff token.';
           return;
         }
-        final menu = await station.catalog(bearer);
+        final menu = await station.menu(bearer);
         if (current(id)) {
+          if (practiceEnabled) staff = bearer;
           products = menu;
           view = StepView.menu;
         }
@@ -199,7 +203,10 @@ class _AccessState extends State<StationAccess> with WidgetsBindingObserver {
         'Use your staff token to check the outlet menu.',
         'View menu',
       ),
-      StepView.menu => ('Outlet menu', 'Read only · Prices in MYR', 'Sign out'),
+      StepView.menu =>
+        practiceEnabled
+            ? ('Practice sale', 'Play money only · MYR', 'Sign out')
+            : ('Outlet menu', 'Read only · Prices in MYR', 'Sign out'),
     };
     return MaterialApp(
       debugShowCheckedModeBanner: false,
@@ -315,16 +322,19 @@ class _AccessState extends State<StationAccess> with WidgetsBindingObserver {
                             : 'Already enrolled? Sign in',
                       ),
                     ),
-                  if (view == StepView.menu && products.isEmpty)
+                  if (view == StepView.menu && practiceEnabled)
+                    PracticeCounter(station, staff, products)
+                  else if (view == StepView.menu && products.isEmpty)
                     const Text('No items available'),
-                  for (final item in products)
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(item.name),
-                      trailing: Text(
-                        'RM ${(item.price / 100).toStringAsFixed(2)}',
+                  if (!practiceEnabled)
+                    for (final product in products)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(product.item.name),
+                        trailing: Text(
+                          'RM ${(product.item.price / 100).toStringAsFixed(2)}',
+                        ),
                       ),
-                    ),
                 ],
               ),
             ),

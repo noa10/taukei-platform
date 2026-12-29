@@ -1,4 +1,3 @@
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -32,7 +31,7 @@ void main() {
         throw PlatformException(code: 'LOCKED');
       }
       expect(call.arguments['op'], 'catalog');
-      return '{"installationId":"central","outletId":"outlet-${wrong ? 'other' : 'central'}","products":[{"name":"Rice","priceSen":500}]}';
+      return '{"installationId":"central","outletId":"outlet-${wrong ? 'other' : 'central'}","products":[{"name":"Rice","priceSen":500,"id":"rice","modifiers":[]}]}';
     });
     await tester.pumpWidget(
       StationAccess(

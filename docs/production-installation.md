@@ -8,6 +8,10 @@ Plan for the Singapore 2 vCPU, 4 GB, 60 GB Starter configuration. The supplied 2
 
 ## Disposable enrollment
 
+For the disposable Android counter only, compile with `--dart-define=TAUKEI_CASH_LAB=synthetic` and use the synthetic cash API fixture. The default Android build keeps the catalog read-only. Run `flutter test --dart-define=TAUKEI_CASH_LAB=synthetic test/practice_counter_test.dart` from apps/mobile to exercise the SQLite hold and receipt lookup.
+
+Enter the assigned open shift ID. Modifiers apply to every unit of that product. Verify the shift and total before entering play cash. If the reply is lost, sign back in on the same till and check the receipt. Never collect again. Check the original paper and confirm Close if unpaid only after reviewing the ticket. Closure permanently blocks a delayed sale on that request. Choose Next ticket after checking the paid receipt or confirmed closure.
+
 Use a fresh dedicated PostgreSQL cluster. Run `bash tests/enroll.sh` from the repository root with PostgreSQL 18 tools on PATH. It creates a private socket, runs the bootstrap and destroys its own test cluster. Never use the Docker fixture seed for enrollment.
 
 The owner-only entry point is `db/bootstrap/outlet.sql`. Its psql inputs are site, host (staff DNS name only), merchant, outlet and operator_name. Site determines the merchant, outlet and owner identifiers. Existing runtime roles are refused. After migration 0004 later files commit separately. Discard a failed disposable cluster. Never retry on a partially enrolled database. The installation remains inactive and taukei_app has NOLOGIN. No initial password, session, shift, guest link, menu or device is issued.
