@@ -338,6 +338,14 @@ class _CounterState extends State<PracticeCounter>
   Widget build(BuildContext context) {
     super.build(context);
     if (busy) return const LinearProgressIndicator();
+    return Semantics(
+      container: true,
+      explicitChildNodes: true,
+      child: ticketControls(context),
+    );
+  }
+
+  Widget ticketControls(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [

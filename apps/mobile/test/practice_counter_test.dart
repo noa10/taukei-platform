@@ -128,6 +128,7 @@ void main() {
     await open();
     await tap(find.text('Check receipt'));
     expect(find.text('Paid · Change RM 7.00'), findsOneWidget);
+    expect(find.bySemanticsLabel('Paid · Change RM 7.00'), findsOneWidget);
     await tap(find.text('Next ticket'));
     expect(find.text('Rice'), findsOneWidget);
     expect(calls, ['quote', 'practice', 'receipt']);
