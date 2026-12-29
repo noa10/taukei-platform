@@ -4,7 +4,7 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { existsSync, readFileSync, realpathSync } from "node:fs"
-import { request as httpsRequest } from "node:https"
+import { createServer as createHttpsServer, request as httpsRequest } from "node:https"
 import { userInfo } from "node:os"
 import { join } from "node:path"
 import { cleanupResources } from "../scripts/cleanup-resources.mjs"
@@ -124,7 +124,7 @@ function request(path, {
   })
 }
 
-function subscribe({ auth, cookie } = {}) {
+function subscribe({ auth, cookie, endpointPort = port } = {}) {
   const frames = []
   let buffer = ""
   let waiter
@@ -133,16 +133,16 @@ function subscribe({ auth, cookie } = {}) {
 
   const settle = () => {
     if (!waiter) return
-    if (frames.length) {
-      const current = waiter
-      waiter = undefined
-      clearTimeout(current.timer)
-      current.resolve(frames.shift())
-    } else if (failure) {
+    if (failure) {
       const current = waiter
       waiter = undefined
       clearTimeout(current.timer)
       current.reject(failure)
+    } else if (frames.length) {
+      const current = waiter
+      waiter = undefined
+      clearTimeout(current.timer)
+      current.resolve(frames.shift())
     } else if (ended) {
       const current = waiter
       waiter = undefined
@@ -151,7 +151,10 @@ function subscribe({ auth, cookie } = {}) {
     }
   }
   const fail = error => {
-    if (!failure) failure = error
+    if (failure) return
+    failure = error
+    frames.length = 0
+    buffer = ""
     settle()
   }
   const parse = () => {
@@ -170,7 +173,7 @@ function subscribe({ auth, cookie } = {}) {
 
   const req = httpsRequest({
     hostname: "127.0.0.1",
-    port: Number(port),
+    port: Number(endpointPort),
     servername: "pos.example.org",
     path: "/api/v1/kitchen/stream",
     headers: {
@@ -184,15 +187,18 @@ function subscribe({ auth, cookie } = {}) {
     key: read("till.key"),
     rejectUnauthorized: true,
   }, response => {
+    response.on("error", fail)
     try {
       assert.equal(response.statusCode, 200, "kitchen stream must be accepted")
-      assert.match(response.headers["content-type"], /text\/event-stream/)
+      assert.match(response.headers["content-type"], /text\/event-stream/,
+        "kitchen stream must be accepted")
     } catch (error) {
       fail(error)
       response.resume()
       return
     }
     response.on("data", chunk => {
+      if (failure) return
       try {
         buffer += chunk.toString("utf8")
         parse()
@@ -207,19 +213,14 @@ function subscribe({ auth, cookie } = {}) {
       ended = true
       settle()
     })
-    response.on("error", error => {
-      fail(error)
-    })
   })
-  req.on("error", error => {
-    fail(error)
-  })
+  req.on("error", fail)
   req.end()
 
   return {
     next(milliseconds = 7000) {
-      if (frames.length) return Promise.resolve(frames.shift())
       if (failure) return Promise.reject(failure)
+      if (frames.length) return Promise.resolve(frames.shift())
       if (ended) return Promise.resolve(null)
       assert.equal(waiter, undefined, "stream reads must be sequential")
       return new Promise((resolve, reject) => {
@@ -227,8 +228,7 @@ function subscribe({ auth, cookie } = {}) {
           resolve,
           reject,
           timer: setTimeout(() => {
-            failure = new Error("timed out waiting for kitchen stream frame")
-            settle()
+            fail(new Error("timed out waiting for kitchen stream frame"))
           }, milliseconds),
         }
       })
@@ -262,6 +262,88 @@ const owner = authorization("reviewer")
 const ticketSql = orderId => `SELECT stage||'|'||revision FROM kitchen_tickets
   WHERE order_id='${orderId}'`
 
+function readKitchenGrant(sql) {
+  const encoded = sql(`SELECT jsonb_build_object(
+    'installation_id',installation_id,'merchant_id',merchant_id,
+    'outlet_id',outlet_id,'staff_id',staff_id
+  ) FROM kitchen_access WHERE installation_id='central' AND staff_id='clerk'`)
+  assert.notEqual(encoded, "", "the probe must begin with its exact synthetic kitchen grant")
+  return JSON.parse(encoded)
+}
+
+function createKitchenGrantLease(sql, { loseDeleteResponse = false } = {}) {
+  let originalGrant
+  let restorationRequired = false
+  const literal = value => `'${value.replaceAll("'", "''")}'`
+  return {
+    revoke() {
+      originalGrant = readKitchenGrant(sql)
+      // Establish the restoration obligation before asking PostgreSQL to delete.
+      // A client timeout or lost reply cannot tell us whether that DELETE committed.
+      restorationRequired = true
+      const removed = sql(`WITH removed AS (
+          DELETE FROM kitchen_access
+          WHERE installation_id='central' AND staff_id='clerk' RETURNING staff_id
+        ) SELECT count(*) FROM removed`)
+      if (loseDeleteResponse) {
+        throw new Error("simulated lost response after committed kitchen grant deletion")
+      }
+      assert.equal(removed, "1", "the probe must revoke exactly one synthetic kitchen grant")
+    },
+    restore() {
+      if (!restorationRequired) return
+      const values = ["installation_id", "merchant_id", "outlet_id", "staff_id"]
+        .map(field => literal(originalGrant[field]))
+      sql(`INSERT INTO kitchen_access (installation_id,merchant_id,outlet_id,staff_id)
+        VALUES (${values.join(",")})
+        ON CONFLICT (installation_id,staff_id) DO UPDATE SET
+          merchant_id=EXCLUDED.merchant_id,outlet_id=EXCLUDED.outlet_id`)
+      const restored = readKitchenGrant(sql)
+      assert.deepEqual(restored, originalGrant,
+        "cleanup must restore the exact original synthetic kitchen grant")
+      restorationRequired = false
+    },
+    isRestorationRequired() { return restorationRequired },
+  }
+}
+
+async function withTestKitchenStream({
+  payload, held = false, contentType = "text/event-stream",
+}, check) {
+  let heldResponse
+  const server = createHttpsServer({
+    key: readFileSync(join(dir, "server.key")),
+    cert: readFileSync(join(dir, "server.crt")),
+  }, (_req, response) => {
+    response.writeHead(200, { "Content-Type": contentType })
+    response.write(payload)
+    if (held) heldResponse = response
+    else response.end()
+  })
+  await new Promise((resolve, reject) => {
+    server.once("error", reject)
+    server.listen(0, "127.0.0.1", resolve)
+  })
+  let testStream
+  let checkError
+  try {
+    testStream = subscribe({
+      cookie: "taukei_session_synthetic=stream-regression",
+      endpointPort: server.address().port,
+    })
+    await check(testStream)
+  } catch (error) {
+    checkError = error
+  }
+  await cleanupResources([
+    () => { testStream?.close() },
+    () => new Promise((resolve, reject) => {
+      server.close(error => { if (error) reject(error); else resolve() })
+      server.closeAllConnections?.()
+    }),
+  ], checkError)
+}
+
 function workerPublished(worker, { eventId, orderId, revision }) {
   return worker.output().split("\n").some(line => {
     try {
@@ -293,7 +375,7 @@ assert.deepEqual(JSON.parse(sql(`SELECT jsonb_build_object(
 const workerHeartbeat = join(dir, "practice-kitchen-worker.poll")
 const worker = startWorker(workerHeartbeat)
 let stream
-let grantRemoved = false
+let grantLease
 let projected
 let primaryError
 try {
@@ -410,11 +492,8 @@ try {
   assert.equal(stale.status, 409)
   assert.equal(stale.json.code, "TICKET_REVISION_CONFLICT")
 
-  grantRemoved = sql(`WITH removed AS (
-      DELETE FROM kitchen_access
-      WHERE installation_id='central' AND staff_id='clerk' RETURNING staff_id
-    ) SELECT count(*) FROM removed`) === "1"
-  assert.equal(grantRemoved, true)
+  grantLease = createKitchenGrantLease(sql)
+  grantLease.revoke()
   sql("NOTIFY taukei_order_updated")
   assert.deepEqual(await stream.nextEvent("access-ended", 6000), {})
   assert.equal(await stream.next(), null)
@@ -431,17 +510,7 @@ try {
         throw error
       }
     },
-    () => {
-      if (grantRemoved) {
-        sql(`INSERT INTO kitchen_access
-          VALUES ('central','merchant-central','outlet-central','clerk')
-          ON CONFLICT DO NOTHING`)
-        assert.equal(sql(`SELECT count(*) FROM kitchen_access
-          WHERE installation_id='central' AND staff_id='clerk'`), "1",
-        "the kitchen grant must be restored before the probe exits")
-        grantRemoved = false
-      }
-    },
+    () => { grantLease?.restore() },
   ], primaryError)
 }
 
@@ -449,4 +518,67 @@ const finalSnapshot = await request("/kitchen/tickets", { auth: clerk })
 assert.equal(finalSnapshot.status, 200)
 assert.deepEqual(finalSnapshot.json.tickets.find(ticket => ticket.orderId === orderId), projected)
 assert.equal(sql(ticketSql(orderId)), "preparing|2")
-console.log("Synthetic TLS kitchen profile, projection, stale advance and grant revocation passed")
+
+// Once revocation is requested, an ambiguous client result must still restore
+// the recorded original grant. Inject the lost reply after DELETE commits.
+const lostResponseLease = createKitchenGrantLease(sql, { loseDeleteResponse: true })
+let lostResponseError
+try {
+  assert.throws(() => lostResponseLease.revoke(), /simulated lost response after committed kitchen grant deletion/)
+  assert.equal(lostResponseLease.isRestorationRequired(), true)
+  assert.equal(sql(`SELECT count(*) FROM kitchen_access
+    WHERE installation_id='central' AND staff_id='clerk'`), "0",
+  "the fault injection must occur after the synthetic grant deletion commits")
+} catch (error) {
+  lostResponseError = error
+}
+await cleanupResources([() => lostResponseLease.restore()], lostResponseError)
+assert.equal(lostResponseLease.isRestorationRequired(), false)
+assert.deepEqual(readKitchenGrant(sql), {
+  installation_id: "central",
+  merchant_id: "merchant-central",
+  outlet_id: "outlet-central",
+  staff_id: "clerk",
+})
+
+// A wrong content type on a response the peer holds open must reject the
+// waiter, survive the reset from closing it, and let later cleanup steps run.
+const stepsAfterBadStream = []
+await withTestKitchenStream({
+  payload: "not an event stream\n", held: true, contentType: "text/plain",
+}, async badStream => {
+  let streamError
+  try {
+    await badStream.nextEvent("ready", 1500)
+  } catch (error) {
+    streamError = error
+  }
+  try {
+    await cleanupResources([
+      () => { badStream.close() },
+      () => { stepsAfterBadStream.push("cleanup-after-stream-error") },
+    ], streamError)
+  } catch (error) {
+    streamError = error
+  }
+  assert.match(streamError?.message ?? "", /kitchen stream must be accepted/)
+  assert.deepEqual(stepsAfterBadStream, ["cleanup-after-stream-error"])
+})
+
+// A valid frame in the same chunk as malformed JSON must not escape. The
+// parse failure stays sticky and discards the valid frame already buffered.
+const mixedFrameChunk = [
+  "event: ready",
+  'data: {"installationId":"central","outletId":"outlet-central"}',
+  "",
+  "event: heartbeat",
+  "data: {malformed",
+  "",
+  "",
+].join("\n")
+await withTestKitchenStream({ payload: mixedFrameChunk }, async badStream => {
+  await assert.rejects(badStream.nextEvent("ready", 1500), SyntaxError)
+  await assert.rejects(badStream.next(), SyntaxError)
+})
+
+console.log("Synthetic TLS kitchen profile, projection, stale advance, grant and stream fault recovery passed")
