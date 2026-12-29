@@ -10,10 +10,20 @@ import {createUpstreamRelay} from '../scripts/station-upstream.mjs'
 const directory=mkdtempSync(join(tmpdir(),'taukei-station-relay-'))
 const key=join(directory,'key.pem'),certificate=join(directory,'cert.pem')
 process.on('exit',()=>rmSync(directory,{recursive:true,force:true}))
-execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-keyout',key,
-  '-out',certificate,'-subj','/CN=pos.example.org','-addext','subjectAltName=DNS:pos.example.org',
-  '-days','1'],{stdio:'ignore'})
-const cert=readFileSync(certificate),privateKey=readFileSync(key)
+let cert,privateKey
+const tlsOptions={}
+try {
+  execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-keyout',key,
+    '-out',certificate,'-subj','/CN=pos.example.org','-addext','subjectAltName=DNS:pos.example.org',
+    '-days','1'],{stdio:'ignore'})
+} catch(error) {
+  if(error.code!=='ENOENT')throw error
+  tlsOptions.skip='TLS relay tests require openssl on PATH'
+}
+if(!tlsOptions.skip){
+  cert=readFileSync(certificate)
+  privateKey=readFileSync(key)
+}
 const request={method:'POST',pathname:'/api/v1/catalog/practice',targetHost:'pos.example.org',
   authorization:'test-session',body:'{}'}
 
@@ -27,7 +37,7 @@ const serve=async handler=>{
   })}
 }
 
-test('relay returns a normal reply',async()=>{
+test('relay returns a normal reply',tlsOptions,async()=>{
   const fixture=await serve((req,res)=>{
     assert.equal(req.headers.authorization,'test-session')
     res.writeHead(200,{'content-type':'application/json'})
@@ -42,7 +52,7 @@ test('relay returns a normal reply',async()=>{
   }
 })
 
-test('a stalled upstream reply rejects at the deadline and closes its socket',async()=>{
+test('a stalled upstream reply rejects at the deadline and closes its socket',tlsOptions,async()=>{
   let requested,closed
   const received=new Promise(resolve=>requested=resolve),socketClosed=new Promise(resolve=>closed=resolve)
   const fixture=await serve(req=>{
@@ -63,7 +73,7 @@ test('a stalled upstream reply rejects at the deadline and closes its socket',as
   }
 })
 
-test('cleanup cancels an active upstream request without leaving a socket',async()=>{
+test('cleanup cancels an active upstream request without leaving a socket',tlsOptions,async()=>{
   let requested,closed
   const received=new Promise(resolve=>requested=resolve),socketClosed=new Promise(resolve=>closed=resolve)
   const fixture=await serve(req=>{
@@ -86,7 +96,7 @@ test('cleanup cancels an active upstream request without leaving a socket',async
 })
 
 test('an early assertion releases a gated request without forwarding it',async()=>{
-  const relay=createUpstreamRelay({ca:cert,cert,key:privateKey,port:1})
+  const relay=createUpstreamRelay({port:1})
   let forwarded=0
   const held=(async()=>{
     await relay.waitForRelease()
@@ -102,7 +112,7 @@ test('an early assertion releases a gated request without forwarding it',async()
 })
 
 test('a release is retained when the gated request registers afterwards',async()=>{
-  const relay=createUpstreamRelay({ca:cert,cert,key:privateKey,port:1})
+  const relay=createUpstreamRelay({port:1})
   relay.release()
   let timer
   try {
