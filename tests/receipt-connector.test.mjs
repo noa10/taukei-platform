@@ -1,9 +1,61 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
+import childProcess from 'node:child_process'
+import {syncBuiltinESMExports} from 'node:module'
+import {connectedMacPort} from '../scripts/mac-printer.mjs'
 import {deliver,render,testPrinter} from '../scripts/receipt-connector.mjs'
 
 const id=randomUUID()
+test('macOS connected transport checks the exact destination before one write',{skip:process.platform!=='darwin'},async context=>{
+  const spawn=childProcess.spawn
+  let banner='Connection refused'
+  const sent=[]
+  context.mock.method(childProcess,'spawn',(command,args,options)=>{
+    assert.equal(command,'/usr/bin/nc')
+    assert.deepEqual(args,['-nv','-w','3','192.168.0.99','9100'])
+    const child=spawn(process.execPath,['-e','console.error(process.argv[1]);process.stdin.pipe(process.stdout)',banner],
+      {...options,stdio:'pipe'})
+    child.stdout.on('data',chunk=>sent.push(chunk))
+    return child
+  })
+  syncBuiltinESMExports()
+  try{
+    const dir=mkdtempSync(tmpdir()+'/mac-printer-')
+    context.after(()=>rmSync(dir,{recursive:true}))
+    const open=create=>lanStation(dir+'/station.db','a','192.168.0.99',{create,transport:'mac-connected'})
+    const station=open(true)
+    try{
+      await assert.rejects(station.send(async op=>{
+        assert.equal(op,'claim')
+        return job
+      },id),/unverified/)
+    }finally{station.close()}
+    banner='Connection to 192.168.0.99 port 9100 [tcp/*] succeeded!'
+    const reopened=open(false)
+    try{
+      const unexpected=()=>assert.fail('unexpected dispatch')
+      assert.equal(await reopened.recover(unexpected,id),'writing')
+      await assert.rejects(reopened.send(unexpected,id),/UNIQUE/)
+      await assert.rejects(reopened.send(unexpected,randomUUID(),'kitchen'),/UNIQUE/)
+    }finally{reopened.close()}
+    const unused=await connectedMacPort('192.168.0.99')
+    const record={attempt:job.attempt,target:id,kind:'receipt'}
+    const denied=fencedPort(unused,async()=>{throw Error('denied')},record)
+    await assert.rejects(denied.write(render(job,'a')),/denied/)
+    await unused.close()
+    assert.equal(sent.length,0)
+    const port=await connectedMacPort('192.168.0.99')
+    const bytes=render(job,'a')
+    await port.write(bytes)
+    await assert.rejects(port.write(bytes),/unavailable/)
+    await port.close()
+    assert.deepEqual(Buffer.concat(sent),bytes)
+  }finally{
+    context.mock.restoreAll()
+    syncBuiltinESMExports()
+  }
+})
 const job={claimed_by:'manager',site:'a',id,attempt:randomUUID(),document:{channel:'counter',amountSen:1500,receipt:id}}
 test('short test slip ends in a matching reference and feed with fixed cutter trailer',()=>{
   const bytes=render(job,'a')
