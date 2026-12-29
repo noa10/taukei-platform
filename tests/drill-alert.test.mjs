@@ -10,7 +10,9 @@ import {join} from 'node:path'
 import test from 'node:test'
 import {notifyDrill} from '../scripts/telegram-drill.mjs'
 
-test('Telegram sends only a persisted failed drill and checks the destination',async t=>{
+test('Telegram sends only a persisted failed drill and checks the destination',{
+  skip:process.platform==='win32' && 'Telegram drill alerts require POSIX file permissions'
+},async t=>{
   const dir=mkdtempSync(join(tmpdir(),'telegram-drill-'))
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
   const env={DRILL_ALERT_DB:join(dir,'db'),TAUKEI_DRILL_TELEGRAM_FILE:join(dir,'config')}

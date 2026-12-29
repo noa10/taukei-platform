@@ -323,7 +323,10 @@ node tests/drill-alert.mjs list a
 node tests/drill-alert.mjs list b
 ```
 
-For optional Telegram test notifications, start a private chat with a dedicated
+Optional Telegram test notifications require POSIX file permissions. Use
+macOS or Linux, including a WSL Linux filesystem with the Linux Node runtime.
+Native Windows Node cannot validate these mode bits and rejects the hook.
+Start a private chat with a dedicated
 bot. Store its token and numeric chat ID as JSON strings in fields `token` and
 `chatId` in an owner-only file (mode 0600) outside the checkout. Set
 `TAUKEI_DRILL_TELEGRAM_FILE` to its absolute path in the drill shell before

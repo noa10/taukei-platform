@@ -4,6 +4,7 @@ import {isAbsolute} from 'node:path'
 import {pathToFileURL} from 'node:url'
 
 export async function notifyDrill(site,id,env,send=fetch){
+  if(process.platform==='win32')throw Error('Telegram drill alerts require POSIX file permissions')
   const file=env.TAUKEI_DRILL_TELEGRAM_FILE
   if(!isAbsolute(file)||!isAbsolute(env.DRILL_ALERT_DB))throw Error('Absolute paths required')
   const info=statSync(file)
