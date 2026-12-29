@@ -1,9 +1,61 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
+import childProcess from 'node:child_process'
+import {syncBuiltinESMExports} from 'node:module'
+import {connectedMacPort} from '../scripts/mac-printer.mjs'
 import {deliver,render,testPrinter} from '../scripts/receipt-connector.mjs'
 
 const id=randomUUID()
+test('macOS connected transport checks the exact destination before one write',{skip:process.platform!=='darwin'},async context=>{
+  const spawn=childProcess.spawn
+  let banner='Connection refused'
+  const sent=[]
+  context.mock.method(childProcess,'spawn',(command,args,options)=>{
+    assert.equal(command,'/usr/bin/nc')
+    assert.deepEqual(args,['-nv','-w','3','192.168.0.99','9100'])
+    const child=spawn(process.execPath,['-e','console.error(process.argv[1]);process.stdin.pipe(process.stdout)',banner],
+      {...options,stdio:'pipe'})
+    child.stdout.on('data',chunk=>sent.push(chunk))
+    return child
+  })
+  syncBuiltinESMExports()
+  try{
+    const dir=mkdtempSync(tmpdir()+'/mac-printer-')
+    context.after(()=>rmSync(dir,{recursive:true}))
+    const open=create=>lanStation(dir+'/station.db','a','192.168.0.99',{create,transport:'mac-connected'})
+    const station=open(true)
+    try{
+      await assert.rejects(station.send(async op=>{
+        assert.equal(op,'claim')
+        return job
+      },id),/unverified/)
+    }finally{station.close()}
+    banner='Connection to 192.168.0.99 port 9100 [tcp/*] succeeded!'
+    const reopened=open(false)
+    try{
+      const unexpected=()=>assert.fail('unexpected dispatch')
+      assert.equal(await reopened.recover(unexpected,id),'writing')
+      await assert.rejects(reopened.send(unexpected,id),/UNIQUE/)
+      await assert.rejects(reopened.send(unexpected,randomUUID(),'kitchen'),/UNIQUE/)
+    }finally{reopened.close()}
+    const unused=await connectedMacPort('192.168.0.99')
+    const record={attempt:job.attempt,target:id,kind:'receipt'}
+    const denied=fencedPort(unused,async()=>{throw Error('denied')},record)
+    await assert.rejects(denied.write(render(job,'a')),/denied/)
+    await unused.close()
+    assert.equal(sent.length,0)
+    const port=await connectedMacPort('192.168.0.99')
+    const bytes=render(job,'a')
+    await port.write(bytes)
+    await assert.rejects(port.write(bytes),/unavailable/)
+    await port.close()
+    assert.deepEqual(Buffer.concat(sent),bytes)
+  }finally{
+    context.mock.restoreAll()
+    syncBuiltinESMExports()
+  }
+})
 const job={claimed_by:'manager',site:'a',id,attempt:randomUUID(),document:{channel:'counter',amountSen:1500,receipt:id}}
 test('short test slip ends in a matching reference and feed with fixed cutter trailer',()=>{
   const bytes=render(job,'a')
@@ -299,7 +351,11 @@ test('forced termination requires its platform result, marker and no uncaught er
   assert.equal(isWindowsOpenFileRefusal(Object.assign(Error('missing'),{code:'ENOENT'}),'win32'),false)
   assert.equal(isWindowsOpenFileRefusal(Object.assign(Error('locked'),{code:'EPERM'}),'darwin'),false)
 })
-test('process death mid-write retains the attempt and fences the next ticket',async t=>{
+for(const phase of ['mid-write','during close']){
+  test('process death '+phase+' retains the attempt and fences the next ticket',
+    t=>verifyInterruptedPrint(t,phase))
+}
+async function verifyInterruptedPrint(t,phase){
   const dir=mkdtempSync(tmpdir()+'/killed-')
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
   const file=dir+'/primary',witness=dir+'/witness'
@@ -307,12 +363,19 @@ test('process death mid-write retains the attempt and fences the next ticket',as
     import {journal} from '${new URL('../scripts/receipt-journal.mjs',import.meta.url)}'
     import {appendFileSync,writeFileSync} from 'node:fs'
     const db=journal('primary',{create:true,witness:'witness'})
+    function terminate(){
+      writeFileSync('forced-termination','SIGKILL')
+      process.kill(process.pid,'SIGKILL')
+    }
     await db.send(()=>${JSON.stringify([job])}[0],'a','${id}','printer',()=>({
       write(bytes){
-        appendFileSync('output',bytes.subarray(0,8))
-        writeFileSync('forced-termination','SIGKILL')
-        process.kill(process.pid,'SIGKILL')
-      },close(){}
+        if('${phase}'==='mid-write'){
+          appendFileSync('output',bytes.subarray(0,8))
+          terminate()
+          return
+        }
+        appendFileSync('output',bytes)
+      },close:terminate
     }))
   `],{cwd:dir,timeout:5000})
   assertForcedTermination(result,readEvidence(dir+'/forced-termination','utf8'))
@@ -322,9 +385,10 @@ test('process death mid-write retains the attempt and fences the next ticket',as
   await assert.rejects(db.stop(()=>assert.fail(),'a',id),/Review/)
   for(const target of [id,randomUUID()])
     await assert.rejects(db.send(()=>assert.fail(),'a',target,'printer',()=>assert.fail()),/UNIQUE/)
-  assert.deepEqual(readEvidence(dir+'/output'),render(job,'a').subarray(0,8))
+  const slip=render(job,'a')
+  assert.deepEqual(readEvidence(dir+'/output'),phase==='mid-write'?slip.subarray(0,8):slip)
   db.close()
-})
+}
 
 test('retained anchor refuses simultaneous rollback of both printer files',async t=>{
   const dir=mkdtempSync(tmpdir()+'/restore-')

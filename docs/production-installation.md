@@ -103,6 +103,8 @@ StationClient.hardware uses the Android station channel with a pre-provisioned n
 
 For synthetic printer checks use scripts/lan-station.mjs with a fixed site, LAN IP and one persistent local journal per printer. Create the journal only at initial setup. Paired practice requires a connected TCP socket before authorization. For standalone checks only, the explicit macOS mac-nc transport uses /usr/bin/nc on port 9100. Never switch transport automatically after an error. Reopen the same journal and call recover with the original target. Only a closed write can retry the stop acknowledgement. Claiming or writing requires manual inspection. Confirm paper only after checking the full reference and cut. Never remove the journal to bypass an unresolved attempt.
 
+For synthetic macOS paired practice, explicitly select `transport: 'mac-connected'` when direct Node TCP is unavailable. This opens a single /usr/bin/nc connection to the fixed printer on port 9100 and requires its exact success message before reservation. A changed message blocks printing. Keep the existing journal and inspect interrupted attempts before further dispatch.
+
 ### Phase 2 practice dispatch
 
 With the browser cash fixture enabled, tests/enroll.sh recovers the first receipt by authenticated POST after the queued event publishes. A separate read-only fixture query checks the sale against the current enrollment, shift, payment, allocation, receipt and outbox event. The practice adapter accepts this trusted snapshot and the kitchen projection together. It refuses mismatched identities, totals, quantities, stages and modifier names before generating either output.
