@@ -6,6 +6,9 @@ export const staffCatalogEnabled = process.env.TAUKEI_STAFF_CATALOG === "enabled
 export const practiceCashEnabled = staffCatalogEnabled &&
   process.env.NODE_ENV === "test" && process.env.TAUKEI_CASH_LAB === "synthetic";
 
+export const practiceKitchenEnabled = practiceCashEnabled &&
+  process.env.TAUKEI_PRACTICE_KITCHEN === "enabled";
+
 export interface AppConfig {
   nodeEnv: string;
   port: number;
@@ -119,6 +122,11 @@ export function validStationAddress(site: string, host: string): boolean {
 
 // Enforce at bootstrap, including production workers that have no HTTP listener.
 export function checkProduction(env: NodeJS.ProcessEnv, worker = false): void {
+  if (env.TAUKEI_PRACTICE_KITCHEN !== undefined &&
+      (env.TAUKEI_PRACTICE_KITCHEN !== "enabled" || env.NODE_ENV !== "test" ||
+       env.TAUKEI_STAFF_CATALOG !== "enabled" || env.TAUKEI_CASH_LAB !== "synthetic" ||
+       !env.TAUKEI_MTLS_PINS?.trim() || env.AUTH_COOKIE_SECURE !== "true" || worker))
+    throw Error("Practice kitchen requires a synthetic station API with device TLS and secure cookies");
   const nodeEnv = normalizedNodeEnv(env);
   if (env.TAUKEI_CASH_LAB && nodeEnv !== "test")
     throw Error("Practice cash requires test mode");

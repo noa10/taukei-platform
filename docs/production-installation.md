@@ -90,6 +90,8 @@ If receipt lookup cannot confirm a sale, the practice screen offers **Close if u
 
 After a lost closure response, sign in again in the same tab. Ordinary receipt lookup recovers the confirmed closure and shows **Unpaid practice ticket closed**. The tab keeps the pending reference until Next so the operator can inspect the outcome. Closure works only in the disposable synthetic cash build. Production endpoints do not mount the practice or reconciliation routes.
 
+For an isolated practice kitchen screen, start a separate API process with `NODE_ENV=test`, `TAUKEI_STAFF_CATALOG=enabled`, `TAUKEI_CASH_LAB=synthetic` and `TAUKEI_PRACTICE_KITCHEN=enabled`, together with the same device TLS and secure-cookie settings. That process mounts only the kitchen, authentication and health routes. Grant `kitchen_access` to a dedicated staff identity and issue its bearer token only for the synthetic host. It does not mount the cashier catalog, sales, table or reporting routes. Never expose this profile on public DNS or use it with live money.
+
 ### Owner price editor
 
 Serve prices.html only on the staff origin. The API requires TAUKEI_OWNER_PRICES=enabled and a provisioning administrator must enable station_devices.price_editor for the specific owner-enrolled certificate. Both are off by default. An owner token alone cannot edit prices. Test with PRICE_BROWSER_TEST=yes alongside the station checks.

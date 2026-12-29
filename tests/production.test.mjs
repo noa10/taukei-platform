@@ -1,5 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
+import {spawnSync} from 'node:child_process'
 import {checkGuestProduction,checkProduction,normalizedNodeEnv,parseAllowedHosts} from '../apps/api/dist/config.js'
 
 const valid = {
@@ -7,6 +8,43 @@ const valid = {
   API_ALLOWED_HOSTS:'pos.example.org', TAUKEI_MTLS_PINS:'validated by deviceGate',
   AUTH_ISSUER:'central-auth', AUTH_AUDIENCE:'central-api'
 }
+test('practice kitchen requires an isolated synthetic API', () => {
+  const kitchen = {...valid, NODE_ENV:'test', TAUKEI_STAFF_CATALOG:'enabled',
+    TAUKEI_CASH_LAB:'synthetic', AUTH_COOKIE_SECURE:'true', TAUKEI_PRACTICE_KITCHEN:'enabled'}
+  checkProduction(kitchen)
+  assert.throws(()=>checkProduction(kitchen,true), /Practice kitchen/)
+  for (const key of ['NODE_ENV','TAUKEI_STAFF_CATALOG','TAUKEI_CASH_LAB','AUTH_COOKIE_SECURE','TAUKEI_MTLS_PINS'])
+    assert.throws(()=>checkProduction({...kitchen,[key]:undefined}), /Practice kitchen/)
+  assert.throws(()=>checkProduction({...kitchen,NODE_ENV:'production'}), /Practice kitchen/)
+})
+
+test('practice kitchen mounts only kitchen, auth and health', () => {
+  const script = `
+    import "reflect-metadata";
+    const {AppModule}=await import("./dist/app.module.js");
+    console.log(JSON.stringify({
+      controllers:Reflect.getMetadata("controllers",AppModule).map(route=>route.name),
+      providers:Reflect.getMetadata("providers",AppModule).map(provider=>typeof provider==="function"?provider.name:""),
+    }))
+  `
+  const metadata = env => {
+    const result = spawnSync(process.execPath, ["--input-type=module", "--eval", script], {
+      cwd:new URL("../apps/api/", import.meta.url),
+      env:{...process.env, NODE_ENV:"test", TAUKEI_STAFF_CATALOG:"enabled",
+        TAUKEI_CASH_LAB:"synthetic", TAUKEI_PRACTICE_KITCHEN:env},
+      encoding:"utf8",
+    })
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(result.stdout)
+  }
+  const kitchen = metadata("enabled")
+  assert.deepEqual(kitchen.controllers, ["KitchenController","AuthController","HealthController"])
+  assert.ok(kitchen.providers.includes("KitchenFeed"))
+  assert.ok(!kitchen.providers.includes("ReportsService"))
+  assert.ok(!kitchen.providers.includes("SalesService"))
+  assert.deepEqual(metadata(undefined).controllers, ["CatalogController","HealthController"])
+})
+
 test('production configuration preflight', () => {
   checkProduction(valid)
   checkProduction({...valid,TAUKEI_MTLS_PINS:undefined},true)

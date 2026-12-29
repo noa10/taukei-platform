@@ -48,7 +48,7 @@ DECLARE
   q station_quotes%ROWTYPE;
   ticket jsonb; basket jsonb; sale jsonb; expected jsonb; fp text;
 BEGIN
-  IF site IS DISTINCT FROM 'central' OR hostname IS DISTINCT FROM 'pos.example.org'
+  IF site IS DISTINCT FROM 'central'
      OR op IS NULL OR op NOT IN ('practice','receipt','reconcile','dispatch','inspection','consume')
      OR (op<>'inspection' AND actor IS DISTINCT FROM 'clerk') THEN
     RAISE EXCEPTION 'STAFF_FORBIDDEN';
