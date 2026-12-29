@@ -668,15 +668,15 @@ JS
   echo "Practice concurrency, cleanup failure, late denial and settled receipt readback verified without control changes"
 
   if [[ ${KITCHEN_API_TEST:-} == yes ]]; then
-    kitchen_order=$(psql -XAtc "SELECT (result->>'orderId')::uuid FROM practice_receipts WHERE request_id='$paid_request'")
+    kitchen_order=$(psql -XAtc "SELECT (pr.result->>'orderId')::uuid FROM practice_receipts pr JOIN outbox_events e ON e.order_id=(pr.result->>'orderId')::uuid AND e.revision=1 AND e.status='pending' JOIN kitchen_tickets k ON k.order_id=e.order_id AND k.revision=0 AND k.stage IS NULL WHERE pr.request_id='$paid_request'")
     [[ -n $kitchen_order ]]
-    [[ $(psql -XAtc "SELECT stage||'|'||revision FROM kitchen_tickets WHERE order_id='$kitchen_order'") == queued\|1 ]]
+    psql -XAt -v ON_ERROR_STOP=1 -c "SELECT jsonb_build_object('stage',stage,'revision',revision,'eventId',event_id) FROM kitchen_tickets WHERE order_id='$kitchen_order'" | jq -e '.stage==null and .revision==0 and .eventId==null' >/dev/null
     stop_child "$api"
     api=
     start_child api env NODE_ENV=test TAUKEI_CASH_LAB=synthetic TAUKEI_PRACTICE_KITCHEN=enabled AUTH_COOKIE_SECURE=true node apps/api/dist/main.js >"$dir/kitchen.log" 2>&1
     for i in {1..50}; do grep -q api_started "$dir/kitchen.log" && break; sleep .1; done
     grep -q api_started "$dir/kitchen.log"
-    timeout -k 5 30 node tests/practice-kitchen.mjs "$dir" "$PORT" "$kitchen_order"
+    DATABASE_URL='postgresql://wrong@localhost/wrong?host=/nonexistent' INSTALLATION_ID=wrong TAUKEI_STAFF_CATALOG=disabled timeout -k 5 30 node tests/practice-kitchen.mjs "$dir" "$PORT" "$kitchen_order"
     echo "Synthetic TLS kitchen profile and event stream verified"
   fi
 fi

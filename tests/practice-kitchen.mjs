@@ -1,12 +1,14 @@
 // Integration probe for the TLS-only synthetic kitchen profile. It runs only
 // against the disposable cluster and credentials created by tests/enroll.sh.
 import assert from "node:assert/strict"
-import { execFileSync, spawn } from "node:child_process"
+import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { existsSync, readFileSync, realpathSync } from "node:fs"
 import { request as httpsRequest } from "node:https"
 import { userInfo } from "node:os"
 import { join } from "node:path"
+import { cleanupResources } from "../scripts/cleanup-resources.mjs"
+import { startBoundedProcess } from "../scripts/worker-lifecycle.mjs"
 
 const [dir, port, orderId] = process.argv.slice(2)
 assert.ok(dir && /^\d+$/.test(port) && /^[0-9a-f-]{36}$/.test(orderId))
@@ -23,6 +25,7 @@ databaseEnvironment.PGHOST = dir
 databaseEnvironment.PGPORT = "5432"
 databaseEnvironment.PGDATABASE = "postgres"
 databaseEnvironment.PGUSER = userInfo().username
+const verifiedDatabaseUrl = `postgresql://taukei_app@localhost/postgres?host=${encodeURIComponent(dir)}`
 const sql = statement => execFileSync("psql", [
   "-X", "-v", "ON_ERROR_STOP=1", "-At", "-c", statement,
 ], { encoding: "utf8", env: databaseEnvironment }).trim()
@@ -47,35 +50,28 @@ async function waitFor(check, milliseconds, label) {
 function startWorker(heartbeat) {
   const environment = {
     ...process.env,
+    DATABASE_URL: verifiedDatabaseUrl,
+    INSTALLATION_ID: "central",
     NODE_ENV: "test",
+    TAUKEI_STAFF_CATALOG: "enabled",
     TAUKEI_CASH_LAB: "synthetic",
     WORKER_ID: "practice-kitchen-test",
     WORKER_HEARTBEAT: heartbeat,
     WORKER_POLL_MS: "50",
   }
   delete environment.TAUKEI_PRACTICE_KITCHEN
-  const child = spawn(process.execPath, ["apps/api/dist/worker.js"], {
+  for (const inherited of [
+    "PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE", "PGOPTIONS", "PGTARGETSESSIONATTRS",
+  ]) {
+    delete environment[inherited]
+  }
+  return startBoundedProcess({
+    command: process.execPath,
+    args: ["apps/api/dist/worker.js"],
     cwd: repositoryRoot,
     env: environment,
-    stdio: ["ignore", "pipe", "pipe"],
+    label: "outbox worker",
   })
-  let log = ""
-  child.stdout.on("data", chunk => { log += chunk })
-  child.stderr.on("data", chunk => { log += chunk })
-  return {
-    child,
-    output: () => log,
-    async stop() {
-      if (child.exitCode !== null) return
-      child.kill("SIGTERM")
-      try {
-        await waitFor(() => child.exitCode !== null, 5000, "worker shutdown")
-      } catch (error) {
-        child.kill("SIGKILL")
-        throw error
-      }
-    },
-  }
 }
 
 function request(path, {
@@ -227,6 +223,7 @@ function subscribe({ auth, cookie } = {}) {
           assert.deepEqual(frame.data, {
             installationId: "central", outletId: "outlet-central",
           })
+          if (type === "heartbeat") return frame.data
           continue
         }
         assert.equal(frame.event, type)
@@ -244,65 +241,99 @@ const owner = authorization("reviewer")
 const ticketSql = orderId => `SELECT stage||'|'||revision FROM kitchen_tickets
   WHERE order_id='${orderId}'`
 
-// Publish the queued sales created by the preceding concurrency cases before
-// opening the stream. This keeps the stream assertion limited to our advance.
-sql(`SELECT worker_complete_event(id,'test') FROM worker_claim_events('central','test',100)`)
-assert.equal(sql("SELECT count(*) FROM outbox_events WHERE status IN ('pending','publishing')"), "0")
-assert.equal(sql(ticketSql(orderId)), "queued|1")
-
-const health = await request("/health/ready", { auth: clerk })
-assert.equal(health.status, 200)
-assert.equal((await request("/kitchen/tickets", {
-  host: "wrong.example.org", auth: clerk,
-})).status, 421)
-assert.equal((await request("/kitchen/tickets", { cert: "other", auth: clerk })).status, 403)
-const ownerDenied = await request("/kitchen/tickets", { auth: owner })
-assert.equal(ownerDenied.status, 403)
-assert.equal(ownerDenied.json.code, "ROLE_FORBIDDEN")
-const quoteRequest = randomUUID()
-const isolatedState = completeState()
-assert.equal((await request("/catalog", { auth: clerk })).status, 404)
-assert.equal((await request("/catalog/quote", {
-  method: "POST",
-  auth: clerk,
-  body: {
-    requestId: quoteRequest,
-    shiftId: "morning",
-    items: [{ productId: "rice", quantity: 1, modifiers: ["egg"] }],
-  },
-})).status, 404)
-assert.equal(sql(`SELECT count(*) FROM station_quotes WHERE request_id='${quoteRequest}'`), "0")
-assert.equal(completeState(), isolatedState)
-
-const snapshot = await request("/kitchen/tickets", { auth: clerk })
-assert.equal(snapshot.status, 200)
-assert.equal(snapshot.json.installationId, "central")
-assert.equal(snapshot.json.outletId, "outlet-central")
-assert.ok(snapshot.json.tickets.some(ticket => ticket.orderId === orderId &&
-  ticket.stage === "queued" && ticket.revision === 1))
-for (const ticket of snapshot.json.tickets) {
-  for (const privateField of ["saleId", "checkoutId", "totalSen"]) {
-    assert.equal(privateField in ticket, false)
-  }
+function workerPublished(worker, { eventId, orderId, revision }) {
+  return worker.output().split("\n").some(line => {
+    try {
+      const entry = JSON.parse(line)
+      return entry.event === "order.updated" &&
+        entry.installationId === "central" &&
+        entry.jobId === `order.updated:${orderId}:${revision}` &&
+        entry.payload?.eventId === eventId &&
+        entry.payload?.orderId === orderId &&
+        entry.payload?.revision === revision
+    } catch {
+      return false
+    }
+  })
 }
 
-const login = await request("/auth/session", { method: "POST", auth: clerk })
-assert.equal(login.status, 201)
-assert.match(login.headers["set-cookie"]?.[0] ?? "", /;\s*Secure\b/i)
-assert.match(login.headers["set-cookie"]?.[0] ?? "", /;\s*HttpOnly\b/i)
-assert.match(login.headers["set-cookie"]?.[0] ?? "", /;\s*SameSite=Strict\b/i)
-assert.match(login.json.csrfToken ?? "", /^[A-Za-z0-9_-]+$/)
-const sessionCookie = login.headers["set-cookie"]?.[0]?.split(";", 1)[0]
-assert.match(sessionCookie ?? "", /^taukei_session_[A-Za-z0-9_-]+=/)
-const cookieOnly = await request("/kitchen/tickets", { cookie: sessionCookie })
-assert.equal(cookieOnly.status, 200)
-
-const stream = subscribe({ cookie: sessionCookie })
+const queuedEventId = sql(`SELECT id FROM outbox_events
+  WHERE order_id='${orderId}' AND revision=1 AND status='pending'`)
+assert.match(queuedEventId, /^[0-9a-f-]{36}$/)
+assert.deepEqual(JSON.parse(sql(`SELECT jsonb_build_object(
+  'stage',stage,'revision',revision,'eventId',event_id)
+  FROM kitchen_tickets WHERE order_id='${orderId}'`)), {
+  stage: null, revision: 0, eventId: null,
+})
+const workerHeartbeat = join(dir, "practice-kitchen-worker.poll")
+const worker = startWorker(workerHeartbeat)
+let stream
 let grantRemoved = false
 let projected
-let worker
+let primaryError
 try {
+  await waitFor(() => existsSync(workerHeartbeat), 5000, "worker heartbeat")
+  await waitFor(() => sql(`SELECT status FROM outbox_events
+    WHERE id='${queuedEventId}'`) === "published", 7000, "queued worker publication")
+  await waitFor(() => workerPublished(worker, {
+    eventId: queuedEventId, orderId, revision: 1,
+  }), 2000, "queued worker publication log")
+  worker.assertRunning("queued publication")
+  assert.equal(sql("SELECT count(*) FROM outbox_events WHERE status IN ('pending','publishing')"), "0")
+  assert.equal(sql(ticketSql(orderId)), "queued|1")
+
+  const health = await request("/health/ready", { auth: clerk })
+  assert.equal(health.status, 200)
+  assert.equal((await request("/kitchen/tickets", {
+    host: "wrong.example.org", auth: clerk,
+  })).status, 421)
+  assert.equal((await request("/kitchen/tickets", { cert: "other", auth: clerk })).status, 403)
+  const ownerDenied = await request("/kitchen/tickets", { auth: owner })
+  assert.equal(ownerDenied.status, 403)
+  assert.equal(ownerDenied.json.code, "ROLE_FORBIDDEN")
+  const quoteRequest = randomUUID()
+  const isolatedState = completeState()
+  assert.equal((await request("/catalog", { auth: clerk })).status, 404)
+  assert.equal((await request("/catalog/quote", {
+    method: "POST",
+    auth: clerk,
+    body: {
+      requestId: quoteRequest,
+      shiftId: "morning",
+      items: [{ productId: "rice", quantity: 1, modifiers: ["egg"] }],
+    },
+  })).status, 404)
+  assert.equal(sql(`SELECT count(*) FROM station_quotes WHERE request_id='${quoteRequest}'`), "0")
+  assert.equal(completeState(), isolatedState)
+
+  const snapshot = await request("/kitchen/tickets", { auth: clerk })
+  assert.equal(snapshot.status, 200)
+  assert.equal(snapshot.json.installationId, "central")
+  assert.equal(snapshot.json.outletId, "outlet-central")
+  assert.ok(snapshot.json.tickets.some(ticket => ticket.orderId === orderId &&
+    ticket.stage === "queued" && ticket.revision === 1))
+  for (const ticket of snapshot.json.tickets) {
+    for (const privateField of ["saleId", "checkoutId", "totalSen"]) {
+      assert.equal(privateField in ticket, false)
+    }
+  }
+
+  const login = await request("/auth/session", { method: "POST", auth: clerk })
+  assert.equal(login.status, 201)
+  assert.match(login.headers["set-cookie"]?.[0] ?? "", /;\s*Secure\b/i)
+  assert.match(login.headers["set-cookie"]?.[0] ?? "", /;\s*HttpOnly\b/i)
+  assert.match(login.headers["set-cookie"]?.[0] ?? "", /;\s*SameSite=Strict\b/i)
+  assert.match(login.json.csrfToken ?? "", /^[A-Za-z0-9_-]+$/)
+  const sessionCookie = login.headers["set-cookie"]?.[0]?.split(";", 1)[0]
+  assert.match(sessionCookie ?? "", /^taukei_session_[A-Za-z0-9_-]+=/)
+  const cookieOnly = await request("/kitchen/tickets", { cookie: sessionCookie })
+  assert.equal(cookieOnly.status, 200)
+
+  stream = subscribe({ cookie: sessionCookie })
   assert.deepEqual(await stream.nextEvent("ready"), {
+    installationId: "central", outletId: "outlet-central",
+  })
+  assert.deepEqual(await stream.nextEvent("heartbeat", 3000), {
     installationId: "central", outletId: "outlet-central",
   })
   const missingCsrf = await request(`/kitchen/tickets/${orderId}/advance`, {
@@ -319,9 +350,6 @@ try {
   assert.equal(invalidCsrf.json.code, "CSRF_INVALID")
   assert.equal(sql(ticketSql(orderId)), "queued|1")
   assert.equal(sql("SELECT count(*) FROM outbox_events WHERE status='pending'"), "0")
-  const workerHeartbeat = join(dir, "practice-kitchen-worker.poll")
-  worker = startWorker(workerHeartbeat)
-  await waitFor(() => existsSync(workerHeartbeat), 5000, "worker heartbeat")
   const advanced = await request(`/kitchen/tickets/${orderId}/advance`, {
     method: "POST", cookie: sessionCookie, csrf: login.json.csrfToken, body: { revision: 1 },
   })
@@ -331,7 +359,10 @@ try {
     WHERE id='${advanced.json.eventId}'`), `${orderId}|2`)
   await waitFor(() => sql(`SELECT status FROM outbox_events
     WHERE id='${advanced.json.eventId}'`) === "published", 7000, "real worker publication")
-  await waitFor(() => /"event":"order\.updated"/.test(worker.output()), 2000, "worker publication log")
+  await waitFor(() => workerPublished(worker, {
+    eventId: advanced.json.eventId, orderId, revision: 2,
+  }), 2000, "advanced worker publication log")
+  worker.assertRunning("advanced publication")
   projected = await stream.nextEvent("order.updated", 7000, advanced.json.eventId)
   assert.equal(projected.eventId, advanced.json.eventId)
   assert.equal(projected.orderId, orderId)
@@ -351,21 +382,27 @@ try {
   sql("NOTIFY taukei_order_updated")
   assert.deepEqual(await stream.nextEvent("access-ended", 6000), {})
   assert.equal(await stream.next(), null)
+} catch (error) {
+  primaryError = error
 } finally {
-  stream.close()
-  if (worker) {
-    try {
-      await worker.stop()
-    } catch (error) {
-      console.error(worker.output())
-      throw error
-    }
-  }
-  if (grantRemoved) {
-    sql(`INSERT INTO kitchen_access
-      VALUES ('central','merchant-central','outlet-central','clerk')
-      ON CONFLICT DO NOTHING`)
-  }
+  await cleanupResources([
+    () => { stream?.close() },
+    async () => {
+      try {
+        await worker.stop()
+      } catch (error) {
+        console.error(worker.output())
+        throw error
+      }
+    },
+    () => {
+      if (grantRemoved) {
+        sql(`INSERT INTO kitchen_access
+          VALUES ('central','merchant-central','outlet-central','clerk')
+          ON CONFLICT DO NOTHING`)
+      }
+    },
+  ], primaryError)
 }
 
 const finalSnapshot = await request("/kitchen/tickets", { auth: clerk })
