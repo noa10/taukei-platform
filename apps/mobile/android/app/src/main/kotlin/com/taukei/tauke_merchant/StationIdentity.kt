@@ -1,6 +1,9 @@
 package com.taukei.tauke_merchant
 
 import android.os.Build
+import java.io.File
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
@@ -17,6 +20,44 @@ internal object StationIdentity {
     fun alias(site: String): String {
         require(site.matches(sitePattern) && !site.contains("synthetic"))
         return "station-v1-$site"
+    }
+
+    @Synchronized
+    fun publicKey(root: File, site: String): ByteArray {
+        val store = KeyStore.getInstance(provider).apply { load(null) }
+        if (store.containsAlias(alias(site))) return open(site).certificate.publicKey.encoded
+        check(!File(root, "station-$site").exists())
+        return provision(site)
+    }
+
+    @Synchronized
+    fun install(root: File, site: String, host: String, caBytes: ByteArray, leafBytes: ByteArray): Boolean {
+        fun certificate(bytes: ByteArray): X509Certificate {
+            require(bytes.size in 1..16384)
+            val cert = CertificateFactory.getInstance("X.509")
+                .generateCertificate(bytes.inputStream()) as X509Certificate
+            check(cert.encoded.contentEquals(bytes))
+            cert.checkValidity()
+            return cert
+        }
+        val ca = certificate(caBytes)
+        val leaf = certificate(leafBytes)
+        check(ca.basicConstraints >= 0 && leaf.basicConstraints < 0)
+        leaf.verify(ca.publicKey)
+        check(leaf.publicKey.encoded.contentEquals(open(site).certificate.publicKey.encoded))
+        val target = File(root, "station-$site")
+        check(!target.exists())
+        val staging = File(root, "setup-${java.util.UUID.randomUUID()}")
+        check(staging.mkdir())
+        try {
+            File(staging, "ca.crt").writeBytes(caBytes)
+            File(staging, "till.crt").writeBytes(leafBytes)
+            File(staging, "host").writeText(host)
+            check(staging.renameTo(target))
+        } finally {
+            staging.deleteRecursively()
+        }
+        return true
     }
 
     @Synchronized

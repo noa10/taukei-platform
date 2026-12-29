@@ -8,6 +8,10 @@ Plan for the Singapore 2 vCPU, 4 GB, 60 GB Starter configuration. The supplied 2
 
 ## Disposable enrollment
 
+For the disposable Android counter only, compile with `--dart-define=TAUKEI_CASH_LAB=synthetic` and use the synthetic cash API fixture. The default Android build keeps the catalog read-only. Run `flutter test --dart-define=TAUKEI_CASH_LAB=synthetic test/practice_counter_test.dart` from apps/mobile to exercise the SQLite hold and receipt lookup.
+
+Enter the assigned open shift ID. Modifiers apply to every unit of that product. Verify the shift and total before entering play cash. If the reply is lost, sign back in on the same till and check the receipt. Never collect again. Check the original paper and confirm Close if unpaid only after reviewing the ticket. Closure permanently blocks a delayed sale on that request. Choose Next ticket after checking the paid receipt or confirmed closure.
+
 Use a fresh dedicated PostgreSQL cluster. Run `bash tests/enroll.sh` from the repository root with PostgreSQL 18 tools on PATH. It creates a private socket, runs the bootstrap and destroys its own test cluster. Never use the Docker fixture seed for enrollment.
 
 The owner-only entry point is `db/bootstrap/outlet.sql`. Its psql inputs are site, host (staff DNS name only), merchant, outlet and operator_name. Site determines the merchant, outlet and owner identifiers. Existing runtime roles are refused. After migration 0004 later files commit separately. Discard a failed disposable cluster. Never retry on a partially enrolled database. The installation remains inactive and taukei_app has NOLOGIN. No initial password, session, shift, guest link, menu or device is issued.
@@ -17,7 +21,9 @@ The owner-only entry point is `db/bootstrap/outlet.sql`. Its psql inputs are sit
 * Staff web builds require VITE_TAUKEI_INSTALLATION_ID and VITE_TAUKEI_STAFF_HOST. Keep all staff HTML and API paths behind device authentication. The browser origin check only prevents accidental startup. Do not serve staff assets on guest DNS.
 * Keep API_HOST on loopback behind a TLS passthrough listener. API_ALLOWED_HOSTS must equal the enrolled host. Production requires the device certificate, key, CA and pins, a dedicated issuer and audience, secure cookies and a brand. Do not publish database or worker ports.
 * GET /api/v1/catalog requires a staff bearer and device TLS. TAUKEI_STAFF_CATALOG defaults off. The read model covers published products, modifiers and table labels. It cannot authorize settlement. No guest route is approved. Keep public routing denied until an isolated QR service can verify expiring, revocable table grants.
-* Android release defines TAUKEI_INSTALLATION, TAUKEI_STAFF_HOST and TAUKEI_TRANSPORT=mtls identify an intended destination only. Device proof, authenticated quotes and recovery against that destination remain outstanding. The test register remains debug only.
+* Android release builds use TAUKEI_INSTALLATION, TAUKEI_STAFF_HOST, TAUKEI_TRANSPORT=mtls and TAUKEI_CA_DER (single-line Base64 DER of the public station CA). Keep private keys, staff tokens and challenges out of build settings. Setup requires a hardware-backed Android key and TLS 1.3.
+* On the till choose Get device key. Verify the Base64 SPKI and outlet with the operator over a trusted channel before issuing the matching client certificate. Preauthorize its fingerprint for the owner and outlet. Paste only the Base64 DER client certificate into Link your device. Confirm the CA and host before provisioning. The app refuses to overwrite an existing station directory.
+* Complete device enrollment with the owner bearer and one-use challenge. After an interrupted reply, try staff sign-in first. A local certificate only enables the sign-in screen. The server verifies enrollment and staff access before returning the read-only menu. Sign out or background the app to clear it. Shift selection, authenticated checkout and payment recovery still require qualification.
 * Kitchen proof bytes target a 32-column ASCII fixture. Reject unsupported names. Never retry uncertain output automatically. Require separate receipt and kitchen paper, cut, failure, routing and operator checks before use.
 
 ## Supervised acceptance

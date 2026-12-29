@@ -8,6 +8,9 @@ import 'release_profile.dart';
 
 /// Original checkout values retained by the caller before submission.
 typedef PracticeAmounts = ({int totalSen, int tenderedSen});
+typedef MenuOption = ({String id, String name, int price});
+typedef MenuProduct = ({MenuOption item, List<MenuOption> options});
+typedef PracticeReceipt = ({String receiptId, int totalSen, int changeSen});
 
 /// Qualification only. No settlement or automatic retries.
 class StationClient {
@@ -56,13 +59,15 @@ class StationClient {
         throw const HttpException('Station unavailable');
       }
     } else {
-      final request = await client.postUrl(
-        profile.origin.resolve('/api/v1/catalog/$path'),
-      );
+      final request = path == 'catalog'
+          ? await client.getUrl(profile.origin.resolve('/api/v1/catalog'))
+          : await client.postUrl(
+              profile.origin.resolve('/api/v1/catalog/$path'),
+            );
       request.followRedirects = false;
       request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $bearer');
       request.headers.contentType = ContentType.json;
-      request.add(utf8.encode(jsonEncode(data)));
+      if (path != 'catalog') request.add(utf8.encode(jsonEncode(data)));
       final response = await request.close().timeout(
         const Duration(seconds: 8),
       );
@@ -80,6 +85,94 @@ class StationClient {
       throw const FormatException('Wrong installation');
     }
     return result;
+  }
+
+  Future<List<({String name, int price})>> catalog(String bearer) async => [
+    for (final product in await menu(bearer))
+      (name: product.item.name, price: product.item.price),
+  ];
+
+  Future<List<MenuProduct>> menu(String bearer) async {
+    final data = await _send(bearer, 'catalog', {});
+    if (data['outletId'] != 'outlet-${profile.installation}' ||
+        data['products'] is! List) {
+      throw const FormatException('Wrong outlet');
+    }
+    MenuOption parse(dynamic raw, Set<String> ids) {
+      if (raw
+          case {
+            'id': final String id,
+            'name': final String name,
+            'priceSen': final int price,
+          }
+          when _shift.hasMatch(id) &&
+              ids.add(id) &&
+              name.trim().isNotEmpty &&
+              _money(price)) {
+        return (id: id, name: name, price: price);
+      }
+      throw const FormatException('Invalid menu');
+    }
+
+    final ids = <String>{};
+    final products = <MenuProduct>[];
+    for (final raw in data['products'] as List) {
+      final item = parse(raw, ids);
+      final options = <String>{};
+      if (raw['modifiers'] is! List || item.price == 0) {
+        throw const FormatException('Invalid product');
+      }
+      products.add((
+        item: item,
+        options: [
+          for (final option in raw['modifiers'] as List) parse(option, options),
+        ],
+      ));
+    }
+    return products;
+  }
+
+  Future<PracticeReceipt> practice(
+    String bearer,
+    String requestId,
+    String shiftId,
+    PracticeAmounts amounts,
+  ) async {
+    if (const String.fromEnvironment('TAUKEI_CASH_LAB') != 'synthetic') {
+      throw const FormatException('Practice disabled');
+    }
+    final result = await _send(bearer, 'practice', {
+      'requestId': requestId,
+      'shiftId': shiftId,
+      'tenderedSen': amounts.tenderedSen,
+    });
+    return _verifyReceipt(result, requestId, shiftId, amounts);
+  }
+
+  Future<PracticeReceipt?> recoverPractice(
+    String bearer,
+    String requestId,
+    String shiftId,
+    PracticeAmounts amounts, {
+    required bool closeUnpaid,
+  }) async {
+    if (const String.fromEnvironment('TAUKEI_CASH_LAB') != 'synthetic') {
+      throw const FormatException('Practice disabled');
+    }
+    final result = await _send(bearer, closeUnpaid ? 'reconcile' : 'receipt', {
+      'requestId': requestId,
+      'shiftId': shiftId,
+    });
+    if (result['practice'] == true &&
+        result['status'] == 'abandoned' &&
+        result['outletId'] == 'outlet-${profile.installation}' &&
+        _isUuid(requestId) &&
+        _shift.hasMatch(shiftId) &&
+        result['requestId'] == requestId &&
+        result['shiftId'] == shiftId) {
+      return null;
+    }
+    return _verifyReceipt(result, requestId, shiftId, amounts);
   }
 
   Future<void> enroll(String ownerBearer, String challenge) async {
