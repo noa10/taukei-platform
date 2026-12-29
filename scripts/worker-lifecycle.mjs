@@ -30,10 +30,15 @@ export function startBoundedProcess({
   child.stderr.on("data", collect)
 
   let exited
+  const operationErrors = []
+  let resolveSpawnError
+  const spawnErrorPromise = new Promise(resolve => { resolveSpawnError = resolve })
   const exitPromise = new Promise(resolve => {
-    child.once("error", error => {
-      exited = { code: null, signal: null, error }
-      resolve(exited)
+    child.on("error", error => {
+      operationErrors.push(error)
+      if (child.pid === undefined) {
+        resolveSpawnError(error)
+      }
     })
     child.once("exit", (code, signal) => {
       exited = { code, signal }
@@ -41,36 +46,79 @@ export function startBoundedProcess({
     })
   })
 
-  const describe = result => result.error?.message ??
+  const describe = result =>
     `code ${result.code ?? "none"}, signal ${result.signal ?? "none"}`
+  const sendSignal = signal => {
+    try {
+      return child.kill(signal)
+    } catch (error) {
+      operationErrors.push(error)
+      return false
+    }
+  }
+  const errorDetails = () => operationErrors.length
+    ? `; process errors: ${operationErrors.map(error => error.message).join("; ")}`
+    : ""
 
   return {
     child,
     output: () => output,
     assertRunning(context) {
-      if (exited || child.exitCode !== null || child.signalCode !== null) {
-        throw new Error(`${label} exited before ${context}: ${exited ? describe(exited) : "unknown status"}`)
+      if (exited) {
+        throw new Error(`${label} exited before ${context}: ${describe(exited)}`)
+      }
+      if (child.pid === undefined) {
+        throw new Error(`${label} could not start before ${context}: ${
+          operationErrors.map(error => error.message).join("; ") || "no process id"
+        }`)
       }
     },
     async stop() {
       if (exited) {
         throw new Error(`${label} exited unexpectedly before shutdown: ${describe(exited)}`)
       }
-      if (!child.kill("SIGTERM")) {
-        throw new Error(`${label} could not receive SIGTERM`)
-      }
-      let result
-      try {
-        result = await within(exitPromise, shutdownMs, `${label} did not stop within ${shutdownMs}ms`)
-      } catch (error) {
-        if (!exited && !child.kill("SIGKILL")) {
-          throw new Error(`${label} did not stop and could not receive SIGKILL`, { cause: error })
+      if (child.pid === undefined) {
+        let error
+        try {
+          error = await within(spawnErrorPromise, shutdownMs, `${label} did not report spawn failure`)
+        } catch (timeoutError) {
+          throw new Error(`${label} could not start and did not report an error`, { cause: timeoutError })
         }
-        result = await within(exitPromise, killMs, `${label} did not exit after SIGKILL`)
-        throw new Error(`${label} required SIGKILL after ${shutdownMs}ms: ${describe(result)}`, { cause: error })
+        throw new Error(`${label} could not start: ${error.message}`, { cause: error })
+      }
+
+      let result = exited
+      let shutdownFailure
+      if (!sendSignal("SIGTERM")) {
+        shutdownFailure = new Error(`${label} could not receive SIGTERM`)
+      } else {
+        try {
+          result = await within(exitPromise, shutdownMs, `${label} did not stop within ${shutdownMs}ms`)
+        } catch (error) {
+          shutdownFailure = error
+        }
+      }
+
+      if (!result) {
+        let killFailure
+        if (!sendSignal("SIGKILL")) {
+          killFailure = new Error(`${label} could not receive SIGKILL`)
+        }
+        try {
+          result = await within(exitPromise, killMs, `${label} did not exit after SIGKILL`)
+        } catch (error) {
+          throw new Error(`${label} termination was not verified after ${describe({ code: null, signal: "SIGKILL" })}: ${
+            killFailure?.message ?? error.message
+          }; pid ${child.pid}${errorDetails()}`, { cause: shutdownFailure ?? error })
+        }
+        throw new Error(`${label} required SIGKILL after ${shutdownFailure?.message ?? "shutdown bound"}: ${
+          describe(result)
+        }${killFailure ? `; ${killFailure.message}` : ""}${errorDetails()}`, {
+          cause: shutdownFailure ?? killFailure,
+        })
       }
       if (result.code === 0 && result.signal === null) return result
-      throw new Error(`${label} exited unexpectedly during shutdown: ${describe(result)}`)
+      throw new Error(`${label} exited unexpectedly during shutdown: ${describe(result)}${errorDetails()}`)
     },
   }
 }

@@ -676,7 +676,7 @@ JS
     start_child api env NODE_ENV=test TAUKEI_CASH_LAB=synthetic TAUKEI_PRACTICE_KITCHEN=enabled AUTH_COOKIE_SECURE=true node apps/api/dist/main.js >"$dir/kitchen.log" 2>&1
     for i in {1..50}; do grep -q api_started "$dir/kitchen.log" && break; sleep .1; done
     grep -q api_started "$dir/kitchen.log"
-    DATABASE_URL='postgresql://wrong@localhost/wrong?host=/nonexistent' INSTALLATION_ID=wrong TAUKEI_STAFF_CATALOG=disabled timeout -k 5 30 node tests/practice-kitchen.mjs "$dir" "$PORT" "$kitchen_order"
+    DATABASE_URL='postgresql://wrong@localhost/wrong?host=/nonexistent' PGPORT=6543 INSTALLATION_ID=wrong TAUKEI_STAFF_CATALOG=disabled timeout -k 5 30 node tests/practice-kitchen.mjs "$dir" "$PORT" "$kitchen_order"
     echo "Synthetic TLS kitchen profile and event stream verified"
   fi
 fi

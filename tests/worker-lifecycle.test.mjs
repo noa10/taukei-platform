@@ -5,6 +5,8 @@ import { join } from "node:path"
 import test from "node:test"
 import { startBoundedProcess } from "../scripts/worker-lifecycle.mjs"
 
+const POSIX = process.platform !== "win32"
+
 function fixture(source) {
   const dir = mkdtempSync(join(tmpdir(), "taukei-worker-lifecycle-"))
   const file = join(dir, "fixture.mjs")
@@ -30,51 +32,129 @@ async function waitForOutput(child, text) {
   }
 }
 
-test("normal stop confirms process exit", async () => {
-  const f = fixture("")
-  try {
-    const child = worker(f.dir, "process.on('SIGTERM', () => process.exit(0)); console.log('ready'); setInterval(() => {}, 1000)")
-    await waitForOutput(child, "ready")
-    child.assertRunning("normal shutdown")
-    const result = await child.stop()
-    assert.equal(result.code, 0)
-    assert.equal(result.signal, null)
-  } finally {
-    f.cleanup()
+async function waitForExit(child) {
+  const deadline = Date.now() + 2000
+  while (child.child.exitCode === null && child.child.signalCode === null) {
+    if (Date.now() >= deadline) throw new Error("fixture did not exit")
+    await new Promise(resolve => setTimeout(resolve, 10))
   }
+}
+
+async function forceTerminate(child) {
+  if (!child.child.pid || child.child.exitCode !== null || child.child.signalCode !== null) return
+  const exit = new Promise(resolve => child.child.once("exit", resolve))
+  try {
+    process.kill(child.child.pid, "SIGKILL")
+  } catch (error) {
+    if (error.code !== "ESRCH") throw error
+  }
+  await Promise.race([
+    exit,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("fixture did not terminate")), 2000)),
+  ])
+}
+
+async function withWorker(source, run, options = {}) {
+  const f = fixture("")
+  const child = worker(f.dir, source, options)
+  let primaryError
+  try {
+    await waitForOutput(child, "ready")
+    await run(child)
+  } catch (error) {
+    primaryError = error
+  } finally {
+    try {
+      await forceTerminate(child)
+    } catch (error) {
+      primaryError = primaryError
+        ? new AggregateError([primaryError, error], "worker test and cleanup failed")
+        : error
+    } finally {
+      f.cleanup()
+    }
+  }
+  if (primaryError) throw primaryError
+}
+
+test("normal stop confirms process exit", { skip: POSIX ? false : "requires catchable POSIX SIGTERM" }, async () => {
+  await withWorker(
+    "process.on('SIGTERM', () => process.exit(0)); console.log('ready'); setInterval(() => {}, 1000)",
+    async child => {
+      child.assertRunning("normal shutdown")
+      const result = await child.stop()
+      assert.equal(result.code, 0)
+      assert.equal(result.signal, null)
+    },
+  )
 })
 
 test("unexpected prior exit is not accepted as a clean stop", async () => {
-  const f = fixture("")
-  try {
-    const child = worker(f.dir, "process.exit(7)")
-    await new Promise(resolve => setTimeout(resolve, 100))
-    await assert.rejects(child.stop(), /exited unexpectedly.*code 7/)
-  } finally {
-    f.cleanup()
-  }
+  await withWorker("console.log('ready'); setTimeout(() => process.exit(7), 25)", async child => {
+    await waitForExit(child)
+    assert.throws(() => child.assertRunning("prior exit"), /exited before prior exit: code 7/)
+    await assert.rejects(child.stop(), /exited unexpectedly before shutdown.*code 7/)
+  })
 })
 
-test("stalled shutdown is killed, awaited and reported", async () => {
-  const f = fixture("")
-  try {
-    const child = worker(f.dir, "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)")
-    await new Promise(resolve => setTimeout(resolve, 100))
-    await assert.rejects(child.stop(), /required SIGKILL.*signal SIGKILL/)
+test("stalled shutdown is killed, awaited and reported", {
+  skip: POSIX ? false : "requires catchable POSIX SIGTERM and SIGKILL",
+}, async () => {
+  await withWorker("process.on('SIGTERM', () => {}); console.log('ready'); setInterval(() => {}, 1000)", async child => {
+    await assert.rejects(child.stop(), /required SIGKILL after.*signal SIGKILL/)
     assert.notEqual(child.child.exitCode ?? child.child.signalCode, null)
-  } finally {
-    f.cleanup()
-  }
+  })
 })
 
 test("worker output is retained for exact publication evidence", async () => {
-  const f = fixture("")
+  await withWorker(
+    "console.log('ready'); console.log(JSON.stringify({event:'order.updated',id:'exact'})); setTimeout(() => process.exit(0), 25)",
+    async child => {
+      await waitForExit(child)
+      assert.equal(child.child.exitCode, 0)
+      assert.equal(child.child.signalCode, null)
+      assert.match(child.output(), /"id":"exact"/)
+    },
+  )
+})
+
+test("post-spawn signalling errors are not treated as exit and failed TERM escalates", {
+  skip: POSIX ? false : "requires POSIX signal and SIGKILL verification",
+}, async () => {
+  await withWorker("process.on('SIGTERM', () => process.exit(0)); console.log('ready'); setInterval(() => {}, 1000)", async child => {
+    const originalKill = child.child.kill.bind(child.child)
+    const attempts = []
+    child.child.kill = signal => {
+      attempts.push(signal)
+      if (signal === "SIGTERM") {
+        child.child.emit("error", new Error("simulated signalling failure"))
+        child.assertRunning("post-spawn signalling error")
+        return false
+      }
+      return originalKill(signal)
+    }
+    await assert.rejects(child.stop(), /required SIGKILL.*signal SIGKILL.*simulated signalling failure/)
+    assert.deepEqual(attempts, ["SIGTERM", "SIGKILL"])
+    assert.equal(child.child.signalCode, "SIGKILL")
+    assert.equal(child.child.exitCode, null)
+  })
+})
+
+test("failed spawn is reported rather than accepted as an exit", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "taukei-worker-lifecycle-"))
   try {
-    const child = worker(f.dir, "process.on('SIGTERM', () => process.exit(0)); console.log(JSON.stringify({event:'order.updated',id:'exact'})); setInterval(() => {}, 1000)")
-    await new Promise(resolve => setTimeout(resolve, 100))
-    assert.match(child.output(), /"id":"exact"/)
-    await child.stop()
+    const child = startBoundedProcess({
+      command: join(dir, "missing-worker"),
+      args: [],
+      cwd: dir,
+      env: process.env,
+      label: "missing worker",
+      shutdownMs: 500,
+      killMs: 500,
+    })
+    await assert.rejects(child.stop(), /missing worker could not start:.*ENOENT/)
+    assert.throws(() => child.assertRunning("startup"), /missing worker could not start/)
   } finally {
-    f.cleanup()
+    rmSync(dir, { recursive: true, force: true })
   }
 })

@@ -25,10 +25,21 @@ databaseEnvironment.PGHOST = dir
 databaseEnvironment.PGPORT = "5432"
 databaseEnvironment.PGDATABASE = "postgres"
 databaseEnvironment.PGUSER = userInfo().username
-const verifiedDatabaseUrl = `postgresql://taukei_app@localhost/postgres?host=${encodeURIComponent(dir)}`
+databaseEnvironment.PGCONNECT_TIMEOUT = "3"
+databaseEnvironment.PGOPTIONS = [
+  "-c statement_timeout=3000",
+  "-c lock_timeout=1000",
+  "-c idle_in_transaction_session_timeout=5000",
+].join(" ")
+const verifiedDatabaseUrl = `postgresql://taukei_app@localhost:5432/postgres?host=${encodeURIComponent(dir)}`
 const sql = statement => execFileSync("psql", [
   "-X", "-v", "ON_ERROR_STOP=1", "-At", "-c", statement,
-], { encoding: "utf8", env: databaseEnvironment }).trim()
+], {
+  encoding: "utf8",
+  env: databaseEnvironment,
+  timeout: 5000,
+  killSignal: "SIGKILL",
+}).trim()
 assert.equal(
   realpathSync(sql("SHOW data_directory")),
   realpathSync(join(dir, "db")),
@@ -52,6 +63,7 @@ function startWorker(heartbeat) {
     ...process.env,
     DATABASE_URL: verifiedDatabaseUrl,
     INSTALLATION_ID: "central",
+    PGPORT: "5432",
     NODE_ENV: "test",
     TAUKEI_STAFF_CATALOG: "enabled",
     TAUKEI_CASH_LAB: "synthetic",
@@ -138,6 +150,10 @@ function subscribe({ auth, cookie } = {}) {
       current.resolve(null)
     }
   }
+  const fail = error => {
+    if (!failure) failure = error
+    settle()
+  }
   const parse = () => {
     for (;;) {
       const boundary = buffer.indexOf("\n\n")
@@ -168,16 +184,23 @@ function subscribe({ auth, cookie } = {}) {
     key: read("till.key"),
     rejectUnauthorized: true,
   }, response => {
-    if (response.statusCode !== 200) {
-      failure = new Error(`kitchen stream returned ${response.statusCode}`)
+    try {
+      assert.equal(response.statusCode, 200, "kitchen stream must be accepted")
+      assert.match(response.headers["content-type"], /text\/event-stream/)
+    } catch (error) {
+      fail(error)
       response.resume()
-      settle()
       return
     }
-    assert.match(response.headers["content-type"], /text\/event-stream/)
     response.on("data", chunk => {
-      buffer += chunk.toString("utf8")
-      parse()
+      try {
+        buffer += chunk.toString("utf8")
+        parse()
+      } catch (error) {
+        fail(error)
+        response.resume()
+        return
+      }
       settle()
     })
     response.on("end", () => {
@@ -185,13 +208,11 @@ function subscribe({ auth, cookie } = {}) {
       settle()
     })
     response.on("error", error => {
-      failure = error
-      settle()
+      fail(error)
     })
   })
   req.on("error", error => {
-    failure = error
-    settle()
+    fail(error)
   })
   req.end()
 
@@ -260,6 +281,10 @@ function workerPublished(worker, { eventId, orderId, revision }) {
 const queuedEventId = sql(`SELECT id FROM outbox_events
   WHERE order_id='${orderId}' AND revision=1 AND status='pending'`)
 assert.match(queuedEventId, /^[0-9a-f-]{36}$/)
+const pendingBeforeWorker = JSON.parse(sql(`SELECT coalesce(jsonb_agg(id ORDER BY id),'[]'::jsonb)
+  FROM outbox_events WHERE status IN ('pending','publishing')`))
+assert.ok(pendingBeforeWorker.includes(queuedEventId), "the real worker must publish the selected queued event")
+const pendingBeforeWorkerSql = pendingBeforeWorker.map(id => `'${id}'`).join(",")
 assert.deepEqual(JSON.parse(sql(`SELECT jsonb_build_object(
   'stage',stage,'revision',revision,'eventId',event_id)
   FROM kitchen_tickets WHERE order_id='${orderId}'`)), {
@@ -279,8 +304,16 @@ try {
     eventId: queuedEventId, orderId, revision: 1,
   }), 2000, "queued worker publication log")
   worker.assertRunning("queued publication")
+  await waitFor(() => sql(`SELECT count(*) FROM outbox_events
+    WHERE id IN (${pendingBeforeWorkerSql}) AND status='published'`) === String(pendingBeforeWorker.length),
+  7000, "expected worker publication set")
   assert.equal(sql("SELECT count(*) FROM outbox_events WHERE status IN ('pending','publishing')"), "0")
   assert.equal(sql(ticketSql(orderId)), "queued|1")
+  assert.deepEqual(JSON.parse(sql(`SELECT jsonb_build_object(
+    'stage',stage,'revision',revision,'eventId',event_id)
+    FROM kitchen_tickets WHERE order_id='${orderId}'`)), {
+    stage: "queued", revision: 1, eventId: queuedEventId,
+  })
 
   const health = await request("/health/ready", { auth: clerk })
   assert.equal(health.status, 200)
@@ -310,8 +343,11 @@ try {
   assert.equal(snapshot.status, 200)
   assert.equal(snapshot.json.installationId, "central")
   assert.equal(snapshot.json.outletId, "outlet-central")
-  assert.ok(snapshot.json.tickets.some(ticket => ticket.orderId === orderId &&
-    ticket.stage === "queued" && ticket.revision === 1))
+  const queuedProjection = snapshot.json.tickets.filter(ticket => ticket.orderId === orderId)
+  assert.equal(queuedProjection.length, 1)
+  assert.equal(queuedProjection[0].stage, "queued")
+  assert.equal(queuedProjection[0].revision, 1)
+  assert.equal(queuedProjection[0].eventId, queuedEventId)
   for (const ticket of snapshot.json.tickets) {
     for (const privateField of ["saleId", "checkoutId", "totalSen"]) {
       assert.equal(privateField in ticket, false)
@@ -400,6 +436,10 @@ try {
         sql(`INSERT INTO kitchen_access
           VALUES ('central','merchant-central','outlet-central','clerk')
           ON CONFLICT DO NOTHING`)
+        assert.equal(sql(`SELECT count(*) FROM kitchen_access
+          WHERE installation_id='central' AND staff_id='clerk'`), "1",
+        "the kitchen grant must be restored before the probe exits")
+        grantRemoved = false
       }
     },
   ], primaryError)
