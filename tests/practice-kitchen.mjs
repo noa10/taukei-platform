@@ -1,9 +1,9 @@
 // Integration probe for the TLS-only synthetic kitchen profile. It runs only
 // against the disposable cluster and credentials created by tests/enroll.sh.
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { readFileSync, realpathSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync } from "node:fs"
 import { request as httpsRequest } from "node:https"
 import { userInfo } from "node:os"
 import { join } from "node:path"
@@ -33,6 +33,50 @@ assert.equal(
 )
 const practiceStateSql = readFileSync(new URL("./practice-state.sql", import.meta.url), "utf8")
 const completeState = () => sql(practiceStateSql)
+const repositoryRoot = new URL("..", import.meta.url)
+
+async function waitFor(check, milliseconds, label) {
+  const deadline = Date.now() + milliseconds
+  while (Date.now() < deadline) {
+    if (check()) return
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  throw new Error(`timed out waiting for ${label}`)
+}
+
+function startWorker(heartbeat) {
+  const environment = {
+    ...process.env,
+    NODE_ENV: "test",
+    TAUKEI_CASH_LAB: "synthetic",
+    WORKER_ID: "practice-kitchen-test",
+    WORKER_HEARTBEAT: heartbeat,
+    WORKER_POLL_MS: "50",
+  }
+  delete environment.TAUKEI_PRACTICE_KITCHEN
+  const child = spawn(process.execPath, ["apps/api/dist/worker.js"], {
+    cwd: repositoryRoot,
+    env: environment,
+    stdio: ["ignore", "pipe", "pipe"],
+  })
+  let log = ""
+  child.stdout.on("data", chunk => { log += chunk })
+  child.stderr.on("data", chunk => { log += chunk })
+  return {
+    child,
+    output: () => log,
+    async stop() {
+      if (child.exitCode !== null) return
+      child.kill("SIGTERM")
+      try {
+        await waitFor(() => child.exitCode !== null, 5000, "worker shutdown")
+      } catch (error) {
+        child.kill("SIGKILL")
+        throw error
+      }
+    },
+  }
+}
 
 function request(path, {
   method = "GET", host = "pos.example.org", cert = "till", auth, cookie, csrf, body,
@@ -256,6 +300,7 @@ assert.equal(cookieOnly.status, 200)
 const stream = subscribe({ cookie: sessionCookie })
 let grantRemoved = false
 let projected
+let worker
 try {
   assert.deepEqual(await stream.nextEvent("ready"), {
     installationId: "central", outletId: "outlet-central",
@@ -274,14 +319,19 @@ try {
   assert.equal(invalidCsrf.json.code, "CSRF_INVALID")
   assert.equal(sql(ticketSql(orderId)), "queued|1")
   assert.equal(sql("SELECT count(*) FROM outbox_events WHERE status='pending'"), "0")
+  const workerHeartbeat = join(dir, "practice-kitchen-worker.poll")
+  worker = startWorker(workerHeartbeat)
+  await waitFor(() => existsSync(workerHeartbeat), 5000, "worker heartbeat")
   const advanced = await request(`/kitchen/tickets/${orderId}/advance`, {
     method: "POST", cookie: sessionCookie, csrf: login.json.csrfToken, body: { revision: 1 },
   })
   assert.equal(advanced.status, 202)
   assert.match(advanced.json.eventId, /^[0-9a-f-]{36}$/)
-  assert.equal(sql("SELECT count(*) FROM outbox_events WHERE status='pending'"), "1")
-  assert.equal(sql("SELECT id FROM worker_claim_events('central','test',1)"), advanced.json.eventId)
-  assert.equal(sql(`SELECT worker_complete_event('${advanced.json.eventId}','test')`), "t")
+  assert.equal(sql(`SELECT order_id||'|'||revision FROM outbox_events
+    WHERE id='${advanced.json.eventId}'`), `${orderId}|2`)
+  await waitFor(() => sql(`SELECT status FROM outbox_events
+    WHERE id='${advanced.json.eventId}'`) === "published", 7000, "real worker publication")
+  await waitFor(() => /"event":"order\.updated"/.test(worker.output()), 2000, "worker publication log")
   projected = await stream.nextEvent("order.updated", 7000, advanced.json.eventId)
   assert.equal(projected.eventId, advanced.json.eventId)
   assert.equal(projected.orderId, orderId)
@@ -303,6 +353,14 @@ try {
   assert.equal(await stream.next(), null)
 } finally {
   stream.close()
+  if (worker) {
+    try {
+      await worker.stop()
+    } catch (error) {
+      console.error(worker.output())
+      throw error
+    }
+  }
   if (grantRemoved) {
     sql(`INSERT INTO kitchen_access
       VALUES ('central','merchant-central','outlet-central','clerk')
