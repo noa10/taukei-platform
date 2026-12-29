@@ -71,8 +71,12 @@ ROLLBACK;
 SQL
 
 # Optional integration check against this script's disposable cluster only.
+if [[ ${KITCHEN_API_TEST:-} == yes && ${CASH_BROWSER_TEST:-} != yes ]]; then
+  echo "CASH_BROWSER_TEST=yes is required when KITCHEN_API_TEST=yes" >&2
+  exit 2
+fi
 if [[ ${CATALOG_TLS_TEST:-} != yes ]]; then
-  for flag in PRICE_BROWSER_TEST CASH_BROWSER_TEST GUEST_BROWSER_TEST STATION_BROWSER_TEST STATION_FLUTTER_TEST; do
+  for flag in PRICE_BROWSER_TEST CASH_BROWSER_TEST GUEST_BROWSER_TEST STATION_BROWSER_TEST STATION_FLUTTER_TEST KITCHEN_API_TEST; do
     if [[ ${!flag:-} == yes ]]; then
       echo "CATALOG_TLS_TEST=yes is required when $flag=yes" >&2
       exit 2
@@ -583,6 +587,31 @@ JS
   cp "$dir/cashier" "$dir/h"
   echo "Practice shift closed once, new quotes refused, receipt retained"
 
+  # A cashier may advance the kitchen screen before manually dispatching its
+  # queued print pair. Claim must use the immutable first event, not the
+  # ticket's current preparing state.
+  psql -X -v ON_ERROR_STOP=1 -c "INSERT INTO shifts(id,staff_id,opened_at,opening_float_sen,outlet_id) VALUES('dispatch-late','clerk',clock_timestamp(),0,'outlet-central')"
+  endpoint=/quote
+  late_cart=${cart/000001/000059}
+  printf %s "${late_cart/morning/dispatch-late}" >"$dir/body"
+  expect_status 200 till pos.example.org
+  endpoint=/practice
+  printf '%s' '{"requestId":"00000000-0000-4000-8000-000000000059","shiftId":"dispatch-late","tenderedSen":2000}' >"$dir/body"
+  expect_status 200 till pos.example.org
+  [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT worker_complete_event(id,'test') FROM worker_claim_events('central','test',1)") == t ]]
+  late_receipt=$(psql -XAtc "SELECT result->>'receiptId' FROM practice_receipts WHERE request_id='00000000-0000-4000-8000-000000000059'")
+  late_order=$(psql -XAtc "SELECT (result->>'orderId')::uuid FROM practice_receipts WHERE request_id='00000000-0000-4000-8000-000000000059'")
+  late_number=$(psql -XAtc "SELECT order_number FROM orders WHERE id='$late_order'")
+  psql -X -v ON_ERROR_STOP=1 -c "SELECT api_advance_kitchen('central','pos.example.org','clerk',$clerkver,NULL,now(),order_id,revision) FROM kitchen_tickets WHERE order_id='$late_order'"
+  [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT worker_complete_event(id,'test') FROM worker_claim_events('central','test',1)") == t ]]
+  [[ $(psql -XAtc "SELECT stage||'|'||revision FROM kitchen_tickets WHERE order_id='$late_order'") == preparing\|2 ]]
+  endpoint=/dispatch
+  printf '{"requestId":"00000000-0000-4000-8000-000000000059","shiftId":"dispatch-late","receiptId":"%s"}' "$late_receipt" >"$dir/body"
+  expect_status 200 till pos.example.org
+  jq -e --arg receipt "$late_receipt" --arg number "$late_number" '.ticket.stage=="queued" and .ticket.revision==1 and .ticket.orderNumber==$number and .ticket.items[0].name=="Rice" and .sale.receiptId==$receipt and (.attempts|length)==2' "$dir/resp" >/dev/null
+  [[ $(psql -XAtc "SELECT count(claimed_at)||'|'||(SELECT count(*) FROM practice_attempts WHERE request_id='00000000-0000-4000-8000-000000000059') FROM station_print_pairs WHERE request_id='00000000-0000-4000-8000-000000000059'") == 1\|2 ]]
+  echo "Queued print pair claimed after kitchen advanced to preparing"
+
   # Keep a fresh shift open for two independent database sessions. The real
   # transaction lock must serialize a sale against explicit closure.
   psql -X -v ON_ERROR_STOP=1 -c "INSERT INTO shifts(id,staff_id,opened_at,opening_float_sen,outlet_id) VALUES('concurrency','clerk',clock_timestamp(),0,'outlet-central')"
@@ -627,4 +656,17 @@ JS
   [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT to_jsonb(a) FROM practice_abandonments a WHERE request_id='$late_abandoned'") == "$(cat "$dir/abandoned-record")" ]]
   [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT result FROM practice_receipts WHERE request_id='$paid_request'") == "$(cat "$dir/paid-record")" ]]
   echo "Practice concurrency, cleanup failure, late denial and settled receipt readback verified without control changes"
+
+  if [[ ${KITCHEN_API_TEST:-} == yes ]]; then
+    kitchen_order=$(psql -XAtc "SELECT (result->>'orderId')::uuid FROM practice_receipts WHERE request_id='$paid_request'")
+    [[ -n $kitchen_order ]]
+    [[ $(psql -XAtc "SELECT stage||'|'||revision FROM kitchen_tickets WHERE order_id='$kitchen_order'") == queued\|1 ]]
+    stop_child "$api"
+    api=
+    start_child api env NODE_ENV=test TAUKEI_CASH_LAB=synthetic TAUKEI_PRACTICE_KITCHEN=enabled AUTH_COOKIE_SECURE=true node apps/api/dist/main.js >"$dir/kitchen.log" 2>&1
+    for i in {1..50}; do grep -q api_started "$dir/kitchen.log" && break; sleep .1; done
+    grep -q api_started "$dir/kitchen.log"
+    timeout -k 5 30 node tests/practice-kitchen.mjs "$dir" "$PORT" "$kitchen_order"
+    echo "Synthetic TLS kitchen profile and event stream verified"
+  fi
 fi

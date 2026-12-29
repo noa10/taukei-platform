@@ -92,6 +92,8 @@ After a lost closure response, sign in again in the same tab. Ordinary receipt l
 
 For an isolated practice kitchen screen, start a separate API process with `NODE_ENV=test`, `TAUKEI_STAFF_CATALOG=enabled`, `TAUKEI_CASH_LAB=synthetic` and `TAUKEI_PRACTICE_KITCHEN=enabled`, together with the same device TLS and secure-cookie settings. That process mounts only the kitchen, authentication and health routes. Grant `kitchen_access` to a dedicated staff identity and issue its bearer token only for the synthetic host. It does not mount the cashier catalog, sales, table or reporting routes. Never expose this profile on public DNS or use it with live money.
 
+The kitchen profile rejects worker mode, so keep the normal outbox worker running as a separate process against the same synthetic database. The worker must publish the sale and each kitchen advance before the kitchen screen can project them. A persistent rehearsal database also needs the matching synthetic `practice_cash` function before switching API binaries, because readiness compares its normalized body with the digest compiled into that API. Apply the fixture update with `CREATE OR REPLACE FUNCTION`, restart the synthetic API, and require its health check before opening the kitchen screen. Do not apply this fixture or its transitions to an outlet database.
+
 ### Owner price editor
 
 Serve prices.html only on the staff origin. The API requires TAUKEI_OWNER_PRICES=enabled and a provisioning administrator must enable station_devices.price_editor for the specific owner-enrolled certificate. Both are off by default. An owner token alone cannot edit prices. Test with PRICE_BROWSER_TEST=yes alongside the station checks.

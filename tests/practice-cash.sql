@@ -125,18 +125,41 @@ BEGIN
     PERFORM FROM shifts WHERE id=q.shift_key AND staff_id=actor
       AND outlet_id=sale->>'outletId' AND closed_at IS NULL FOR SHARE;
     IF NOT FOUND THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
-    PERFORM FROM kitchen_tickets k JOIN outbox_events e ON e.id=k.event_id
-      JOIN station_print_pairs j ON j.event_id=e.id AND j.order_id=k.order_id
+    -- The pair owns the original queued event even after the kitchen advances
+    -- the live ticket. Claim the immutable initial print snapshot, not the
+    -- ticket's current preparing or ready state.
+    PERFORM FROM kitchen_tickets k
+      JOIN station_print_pairs j ON j.order_id=k.order_id
+      JOIN outbox_events e ON e.id=j.event_id
       WHERE j.site_id=site AND j.request_id=rid AND j.claimed_at IS NULL
         AND j.receipt_id::text=args->>'receiptId'
         AND j.receipt_id::text=sale->>'receiptId' AND k.order_id::text=sale->>'orderId'
         AND k.installation_id=site AND k.outlet_id=sale->>'outletId'
-        AND k.stage='queued' AND k.revision=1 AND e.status='published'
+        AND e.status='published' AND e.revision=1 AND e.topic='order.updated'
         AND e.order_id=k.order_id AND e.sale_id::text=sale->>'saleId'
       FOR SHARE OF k,e FOR UPDATE OF j;
     IF NOT FOUND THEN RAISE EXCEPTION 'REQUEST_INCOMPLETE'; END IF;
-    SELECT t INTO ticket FROM api_kitchen_tickets(site,hostname,actor,ver,NULL,clock_timestamp()) t
+    PERFORM FROM api_kitchen_tickets(site,hostname,actor,ver,NULL,clock_timestamp()) t
       WHERE t->>'orderId'=sale->>'orderId';
+    IF NOT FOUND THEN RAISE EXCEPTION 'REQUEST_INCOMPLETE'; END IF;
+    SELECT jsonb_build_object(
+      'schemaVersion',1,'type','order.updated','eventId',e.id,'orderId',k.order_id,
+      'revision',e.revision,'orderNumber',o.order_number::text,'stage','queued',
+      'createdAt',e.payload->>'createdAt',
+      'items',(SELECT jsonb_agg(jsonb_build_object(
+          'name',item.product_name,'quantity',item.quantity,
+          'modifiers',ARRAY(SELECT m->>'name' FROM jsonb_array_elements(item.modifiers) m)
+        ) ORDER BY item.line_number) FROM order_items item WHERE item.order_id=k.order_id)
+    ) INTO ticket
+      FROM station_print_pairs j JOIN outbox_events e ON e.id=j.event_id
+        JOIN kitchen_tickets k ON k.order_id=j.order_id
+        JOIN orders o ON o.id=k.order_id
+      WHERE j.site_id=site AND j.request_id=rid AND j.claimed_at IS NULL
+        AND j.receipt_id::text=args->>'receiptId'
+        AND k.installation_id=site AND k.outlet_id=sale->>'outletId'
+        AND e.status='published' AND e.revision=1 AND e.topic='order.updated'
+        AND e.order_id=k.order_id AND e.sale_id::text=sale->>'saleId'
+        AND o.sale_id=e.sale_id;
     IF NOT FOUND THEN RAISE EXCEPTION 'REQUEST_INCOMPLETE'; END IF;
     UPDATE station_print_pairs SET claimed_at=clock_timestamp()
       WHERE site_id=site AND request_id=rid AND claimed_at IS NULL;
