@@ -13,6 +13,7 @@ check_tree() {
 }
 [[ $head == "${1:?Supply the full candidate SHA}" ]] || { echo 'Wrong candidate' >&2; exit 1; }
 check_tree
+command -v openssl >/dev/null || { echo 'Candidate TLS checks require openssl on PATH' >&2; exit 1; }
 command -v timeout >/dev/null || { echo 'Requires timeout with -k support' >&2; exit 1; }
 os=$(uname -s)
 node_version=$(node -v)
