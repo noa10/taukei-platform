@@ -602,14 +602,24 @@ JS
   late_receipt=$(psql -XAtc "SELECT result->>'receiptId' FROM practice_receipts WHERE request_id='00000000-0000-4000-8000-000000000059'")
   late_order=$(psql -XAtc "SELECT (result->>'orderId')::uuid FROM practice_receipts WHERE request_id='00000000-0000-4000-8000-000000000059'")
   late_number=$(psql -XAtc "SELECT order_number FROM orders WHERE id='$late_order'")
+  mkdir -p "$dir/late"
+  psql -XAt -v ON_ERROR_STOP=1 -c "SELECT t FROM api_kitchen_tickets('central','pos.example.org','clerk',$clerkver,NULL,now()) t WHERE t->>'orderId'='$late_order'" >"$dir/late/ticket"
   psql -X -v ON_ERROR_STOP=1 -c "SELECT api_advance_kitchen('central','pos.example.org','clerk',$clerkver,NULL,now(),order_id,revision) FROM kitchen_tickets WHERE order_id='$late_order'"
   [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT worker_complete_event(id,'test') FROM worker_claim_events('central','test',1)") == t ]]
   [[ $(psql -XAtc "SELECT stage||'|'||revision FROM kitchen_tickets WHERE order_id='$late_order'") == preparing\|2 ]]
+  psql -XAt -v ON_ERROR_STOP=1 -v rid=00000000-0000-4000-8000-000000000059 -v pin="$TAUKEI_MTLS_PINS" -f tests/practice-authority.sql >"$dir/late/authority"
   endpoint=/dispatch
   printf '{"requestId":"00000000-0000-4000-8000-000000000059","shiftId":"dispatch-late","receiptId":"%s"}' "$late_receipt" >"$dir/body"
   expect_status 200 till pos.example.org
+  cp "$dir/resp" "$dir/late/claimed"
+  psql -XAt -v ON_ERROR_STOP=1 -c "SELECT jsonb_object_agg(kind,attempt) FROM practice_attempts WHERE request_id='00000000-0000-4000-8000-000000000059'" >"$dir/late/persisted-attempts"
+  node tests/practice-late.mjs "$dir/late"
   jq -e --arg receipt "$late_receipt" --arg number "$late_number" '.ticket.stage=="queued" and .ticket.revision==1 and .ticket.orderNumber==$number and .ticket.items[0].name=="Rice" and .sale.receiptId==$receipt and (.attempts|length)==2' "$dir/resp" >/dev/null
   [[ $(psql -XAtc "SELECT count(claimed_at)||'|'||(SELECT count(*) FROM practice_attempts WHERE request_id='00000000-0000-4000-8000-000000000059') FROM station_print_pairs WHERE request_id='00000000-0000-4000-8000-000000000059'") == 1\|2 ]]
+  psql -XAt -v ON_ERROR_STOP=1 -f tests/practice-state.sql >"$dir/late/before-replay"
+  expect_status 409 till pos.example.org
+  psql -XAt -v ON_ERROR_STOP=1 -f tests/practice-state.sql >"$dir/late/after-replay"
+  cmp "$dir/late/before-replay" "$dir/late/after-replay"
   echo "Queued print pair claimed after kitchen advanced to preparing"
 
   # Keep a fresh shift open for two independent database sessions. The real

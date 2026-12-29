@@ -2,8 +2,10 @@
 // against the disposable cluster and credentials created by tests/enroll.sh.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { readFileSync } from "node:fs"
+import { randomUUID } from "node:crypto"
+import { readFileSync, realpathSync } from "node:fs"
 import { request as httpsRequest } from "node:https"
+import { userInfo } from "node:os"
 import { join } from "node:path"
 
 const [dir, port, orderId] = process.argv.slice(2)
@@ -11,16 +13,35 @@ assert.ok(dir && /^\d+$/.test(port) && /^[0-9a-f-]{36}$/.test(orderId))
 
 const read = name => readFileSync(join(dir, name), "utf8").trim()
 const authorization = name => read(name).replace(/^Authorization:\s*/i, "")
+const databaseEnvironment = { ...process.env }
+for (const inherited of [
+  "PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE", "PGOPTIONS", "PGTARGETSESSIONATTRS",
+]) {
+  delete databaseEnvironment[inherited]
+}
+databaseEnvironment.PGHOST = dir
+databaseEnvironment.PGPORT = "5432"
+databaseEnvironment.PGDATABASE = "postgres"
+databaseEnvironment.PGUSER = userInfo().username
 const sql = statement => execFileSync("psql", [
   "-X", "-v", "ON_ERROR_STOP=1", "-At", "-c", statement,
-], { encoding: "utf8" }).trim()
+], { encoding: "utf8", env: databaseEnvironment }).trim()
+assert.equal(
+  realpathSync(sql("SHOW data_directory")),
+  realpathSync(join(dir, "db")),
+  "kitchen integration SQL must use the disposable cluster",
+)
+const practiceStateSql = readFileSync(new URL("./practice-state.sql", import.meta.url), "utf8")
+const completeState = () => sql(practiceStateSql)
 
 function request(path, {
-  method = "GET", host = "pos.example.org", cert = "till", auth, body,
+  method = "GET", host = "pos.example.org", cert = "till", auth, cookie, csrf, body,
 } = {}) {
   return new Promise((resolve, reject) => {
     const headers = { Host: host }
     if (auth) headers.Authorization = auth
+    if (cookie) headers.Cookie = cookie
+    if (csrf) headers["X-CSRF-Token"] = csrf
     if (body !== undefined) headers["Content-Type"] = "application/json"
     const req = httpsRequest({
       hostname: "127.0.0.1",
@@ -51,7 +72,7 @@ function request(path, {
   })
 }
 
-function subscribe(auth) {
+function subscribe({ auth, cookie } = {}) {
   const frames = []
   let buffer = ""
   let waiter
@@ -85,8 +106,9 @@ function subscribe(auth) {
       buffer = buffer.slice(boundary + 2)
       if (frame.startsWith(":")) continue
       const event = /^event: (.*)$/m.exec(frame)?.[1]
+      const id = /^id: (.*)$/m.exec(frame)?.[1]
       const data = /^data: (.*)$/m.exec(frame)?.[1]
-      if (event && data) frames.push({ event, data: JSON.parse(data) })
+      if (event && data) frames.push({ event, ...(id ? { id } : {}), data: JSON.parse(data) })
     }
   }
 
@@ -95,7 +117,12 @@ function subscribe(auth) {
     port: Number(port),
     servername: "pos.example.org",
     path: "/api/v1/kitchen/stream",
-    headers: { Host: "pos.example.org", Authorization: auth, Accept: "text/event-stream" },
+    headers: {
+      Host: "pos.example.org",
+      Accept: "text/event-stream",
+      ...(auth ? { Authorization: auth } : {}),
+      ...(cookie ? { Cookie: cookie } : {}),
+    },
     ca: read("ca.crt"),
     cert: read("till.crt"),
     key: read("till.key"),
@@ -145,12 +172,22 @@ function subscribe(auth) {
         }
       })
     },
-    async nextEvent(type, milliseconds) {
+    async nextEvent(type, milliseconds = 7000, expectedId) {
+      const deadline = Date.now() + milliseconds
       for (;;) {
-        const frame = await this.next(milliseconds)
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) throw new Error(`timed out waiting for ${type} before the absolute deadline`)
+        const frame = await this.next(remaining)
         assert.ok(frame, `kitchen stream ended before ${type}`)
-        if (frame.event === "heartbeat") continue
+        if (frame.event === "heartbeat") {
+          assert.deepEqual(frame.data, {
+            installationId: "central", outletId: "outlet-central",
+          })
+          continue
+        }
         assert.equal(frame.event, type)
+        if (type === "order.updated") assert.equal(frame.id, frame.data.eventId)
+        if (expectedId !== undefined) assert.equal(frame.id, expectedId)
         return frame.data
       }
     },
@@ -178,7 +215,20 @@ assert.equal((await request("/kitchen/tickets", { cert: "other", auth: clerk }))
 const ownerDenied = await request("/kitchen/tickets", { auth: owner })
 assert.equal(ownerDenied.status, 403)
 assert.equal(ownerDenied.json.code, "ROLE_FORBIDDEN")
-assert.equal((await request("/catalog/quote", { auth: clerk })).status, 404)
+const quoteRequest = randomUUID()
+const isolatedState = completeState()
+assert.equal((await request("/catalog", { auth: clerk })).status, 404)
+assert.equal((await request("/catalog/quote", {
+  method: "POST",
+  auth: clerk,
+  body: {
+    requestId: quoteRequest,
+    shiftId: "morning",
+    items: [{ productId: "rice", quantity: 1, modifiers: ["egg"] }],
+  },
+})).status, 404)
+assert.equal(sql(`SELECT count(*) FROM station_quotes WHERE request_id='${quoteRequest}'`), "0")
+assert.equal(completeState(), isolatedState)
 
 const snapshot = await request("/kitchen/tickets", { auth: clerk })
 assert.equal(snapshot.status, 200)
@@ -197,22 +247,42 @@ assert.equal(login.status, 201)
 assert.match(login.headers["set-cookie"]?.[0] ?? "", /;\s*Secure\b/i)
 assert.match(login.headers["set-cookie"]?.[0] ?? "", /;\s*HttpOnly\b/i)
 assert.match(login.headers["set-cookie"]?.[0] ?? "", /;\s*SameSite=Strict\b/i)
+assert.match(login.json.csrfToken ?? "", /^[A-Za-z0-9_-]+$/)
+const sessionCookie = login.headers["set-cookie"]?.[0]?.split(";", 1)[0]
+assert.match(sessionCookie ?? "", /^taukei_session_[A-Za-z0-9_-]+=/)
+const cookieOnly = await request("/kitchen/tickets", { cookie: sessionCookie })
+assert.equal(cookieOnly.status, 200)
 
-const stream = subscribe(clerk)
+const stream = subscribe({ cookie: sessionCookie })
 let grantRemoved = false
+let projected
 try {
   assert.deepEqual(await stream.nextEvent("ready"), {
     installationId: "central", outletId: "outlet-central",
   })
+  const missingCsrf = await request(`/kitchen/tickets/${orderId}/advance`, {
+    method: "POST", cookie: sessionCookie, body: { revision: 1 },
+  })
+  assert.equal(missingCsrf.status, 403)
+  assert.equal(missingCsrf.json.code, "CSRF_REQUIRED")
+  assert.equal(sql(ticketSql(orderId)), "queued|1")
+  assert.equal(sql("SELECT count(*) FROM outbox_events WHERE status='pending'"), "0")
+  const invalidCsrf = await request(`/kitchen/tickets/${orderId}/advance`, {
+    method: "POST", cookie: sessionCookie, csrf: "not-the-csrf-token", body: { revision: 1 },
+  })
+  assert.equal(invalidCsrf.status, 403)
+  assert.equal(invalidCsrf.json.code, "CSRF_INVALID")
+  assert.equal(sql(ticketSql(orderId)), "queued|1")
+  assert.equal(sql("SELECT count(*) FROM outbox_events WHERE status='pending'"), "0")
   const advanced = await request(`/kitchen/tickets/${orderId}/advance`, {
-    method: "POST", auth: clerk, body: { revision: 1 },
+    method: "POST", cookie: sessionCookie, csrf: login.json.csrfToken, body: { revision: 1 },
   })
   assert.equal(advanced.status, 202)
   assert.match(advanced.json.eventId, /^[0-9a-f-]{36}$/)
   assert.equal(sql("SELECT count(*) FROM outbox_events WHERE status='pending'"), "1")
   assert.equal(sql("SELECT id FROM worker_claim_events('central','test',1)"), advanced.json.eventId)
   assert.equal(sql(`SELECT worker_complete_event('${advanced.json.eventId}','test')`), "t")
-  const projected = await stream.nextEvent("order.updated")
+  projected = await stream.nextEvent("order.updated", 7000, advanced.json.eventId)
   assert.equal(projected.eventId, advanced.json.eventId)
   assert.equal(projected.orderId, orderId)
   assert.equal(projected.revision, 2)
@@ -240,6 +310,8 @@ try {
   }
 }
 
-assert.equal((await request("/kitchen/tickets", { auth: clerk })).status, 200)
+const finalSnapshot = await request("/kitchen/tickets", { auth: clerk })
+assert.equal(finalSnapshot.status, 200)
+assert.deepEqual(finalSnapshot.json.tickets.find(ticket => ticket.orderId === orderId), projected)
 assert.equal(sql(ticketSql(orderId)), "preparing|2")
 console.log("Synthetic TLS kitchen profile, projection, stale advance and grant revocation passed")
