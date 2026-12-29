@@ -1,3 +1,4 @@
+import "./staff-entry"
 import "./manager.css"
 import {createCashierApi} from "./api"
 import {formatSen} from "./money"

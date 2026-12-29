@@ -1,3 +1,4 @@
+import "./staff-entry"
 import "./kitchen.css"
 import { KitchenBoard, TicketConflict, type Stage, type Ticket } from "./kitchen-board"
 import { KitchenRecovery } from "./kitchen-guard"

@@ -34,13 +34,38 @@ expect_failure() {
 expect_success normal "scratch=\$(mktemp -d '$tmp/ok.XXXXXX'); source '$helper'; start_child api sleep 30; stop_child \"\$api\"; api="
 
 # 2. Grandchildren in the same process group are reaped; ignoring TERM triggers KILL quickly.
-marker="drill-grandchild-$$-$RANDOM"
-expect_success grandchildren "scratch=\$(mktemp -d '$tmp/gc.XXXXXX'); source '$helper';
-  start_child worker bash -c 'trap "" TERM; (exec -a ${marker}-a sleep 60) & exec -a ${marker}-b sleep 60' ; sleep 0.3;
-  start=\$(date +%s);
-  stop_child \"\$worker\"; worker=;
-  [ \$((\$(date +%s)-start)) -lt 8 ] || { echo 'stop too slow' >&2; exit 9; };
-  ! ps -eo command= | grep -F '$marker' | grep -v grep >/dev/null"
+expect_success grandchildren "$(cat <<'TEST'
+  set -eu
+  scratch=$(mktemp -d)
+  source "$DRILL_HELPER"
+  start_child worker bash -c '
+    trap "" TERM
+    sleep 60 &
+    echo "$!" > "$1/ready"
+    exec sleep 60
+  ' _ "$scratch"
+  for i in {1..100}; do
+    [ -s "$scratch/ready" ] && break
+    sleep 0.02
+  done
+  read -r grandchild < "$scratch/ready"
+  kill -TERM -- "-$worker"
+  sleep 0.2
+  kill -0 "$worker"
+  kill -0 "$grandchild"
+  escalated_group=
+  kill() {
+    if [ "$1" = -KILL ]; then escalated_group=$3; fi
+    builtin kill "$@"
+  }
+  start=$SECONDS
+  stop_child "$worker" 1
+  [ "$escalated_group" = "-$worker" ]
+  if group_running "$worker"; then exit 8; else [ "$?" = 1 ]; fi
+  [ $((SECONDS-start)) -lt 8 ]
+  worker=
+TEST
+)"
 
 # 3. A child that fails on its own (exit 7) fails cleanup and retains scratch.
 expect_failure crashed 1 "scratch=\$(mktemp -d '$tmp/crash.XXXXXX'); source '$helper'; echo \"\$scratch\" > '$tmp/crash.path';

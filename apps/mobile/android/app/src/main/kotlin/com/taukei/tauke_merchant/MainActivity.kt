@@ -2,17 +2,52 @@ package com.taukei.tauke_merchant
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.util.Log
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.security.KeyStore
+import java.util.concurrent.RejectedExecutionException
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
 class MainActivity : FlutterActivity() {
+    private val stationWorkers = stationExecutor()
+
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        MethodChannel(engine.dartExecutor.binaryMessenger, "taukei/station").setMethodCallHandler { call, result ->
+            if (call.method != "post") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            val args = call.arguments as? Map<*, *>
+            val site = args?.get("site") as? String
+            val host = args?.get("host") as? String
+            val op = args?.get("op") as? String
+            val bearer = args?.get("bearer") as? String
+            val body = args?.get("body") as? ByteArray
+            if (site == null || host == null || op == null || bearer == null || body == null) {
+                result.error("INVALID","Malformed station request",null)
+                return@setMethodCallHandler
+            }
+            val started = System.nanoTime()
+            try {
+                stationWorkers.execute {
+                    try {
+                        val response = StationTransport.post(noBackupFilesDir, site, host, op, bearer, body, started)
+                        runOnUiThread { result.success(response) }
+                    } catch (failure: Exception) {
+                        // Record only the exception type. Never log bearers or request bodies.
+                        Log.w("TaukeiStation", "Station request failed: ${failure.javaClass.simpleName}")
+                        runOnUiThread { result.error("LOCKED","Station unavailable",null) }
+                    }
+                }
+            } catch (_: RejectedExecutionException) {
+                result.error("BUSY","Station unavailable",null)
+            }
+        }
         MethodChannel(engine.dartExecutor.binaryMessenger, "taukei/device").setMethodCallHandler { call, result ->
             val site = call.arguments as? String
             if (call.method != "open" || (site != "a" && site != "b")) {
@@ -25,6 +60,11 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        stationWorkers.shutdownNow()
+        super.onDestroy()
     }
 
     // Import a disposable enrollment once. Never regenerate a missing key

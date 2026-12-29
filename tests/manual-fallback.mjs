@@ -35,13 +35,14 @@ if(action==='record'){
     for(const id of receipts)assert.match(id,/^[0-9a-f-]{36}$/)
     assert.equal(new Set(receipts).size,4)
   }
+  const prefix='openingSen,webSen,counterSen,cashSalesSen,movementSen,expectedSen,countedSen,varianceSen,state\r\n20000,8500,1500,10000,0,30000,'
   function balanced(report){
-    assert.equal(report,'openingSen,webSen,counterSen,cashSalesSen,movementSen,expectedSen,countedSen,varianceSen,state\r\n20000,8500,1500,10000,0,30000,30000,0,balanced\r\n')
+    assert.equal(report,prefix+'30000,0,balanced\r\n')
   }
   check(entries,ledger,recovered)
   const report=read('report')
   if(site==='b'){
-    assert.match(report,/29999,-1,hold\r\n$/)
+    assert.equal(report,prefix+'29999,-1,hold\r\n')
     assert.throws(()=>balanced(report),assert.AssertionError)
     console.log(site,'Fallback blocked by one-sen shortage')
   }else{

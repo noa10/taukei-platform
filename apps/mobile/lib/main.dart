@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:sqflite/sqflite.dart' show getDatabasesPath;
 
 import 'device.dart';
+import 'release_profile.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -35,10 +36,29 @@ Future<void> main() async {
     defaultValue: 'a',
   );
   const mode = String.fromEnvironment('TAUKEI_TRANSPORT', defaultValue: 'http');
-  // Only debug builds are permitted to talk to the synthetic HTTP stacks.
-  if (!kDebugMode ||
-      (mode != "http" && mode != "mtls") ||
-      (target != 'a' && target != 'b')) {
+  const host = String.fromEnvironment('TAUKEI_STAFF_HOST');
+  if (!kDebugMode || host.isNotEmpty) {
+    final profile = kReleaseMode && Platform.isAndroid
+        ? ReleaseProfile.parse(target, host, mode)
+        : null;
+    runApp(
+      MaterialApp(
+        home: Scaffold(
+          body: SafeArea(
+            child: Center(
+              child: Text(
+                profile == null
+                    ? 'Till locked. Invalid installation profile.'
+                    : 'Till locked. Device enrollment required for ${profile.installation} at ${profile.origin.host}.',
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    return;
+  }
+  if ((mode != "http" && mode != "mtls") || (target != 'a' && target != 'b')) {
     runApp(
       const MaterialApp(
         home: Scaffold(

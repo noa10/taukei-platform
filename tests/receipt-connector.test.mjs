@@ -156,3 +156,342 @@ test('a cleanly closed populated v53 journal in default mode stays fenced and by
   assert.throws(()=>journal(file,{create:true}),{code:'EEXIST'})
   assert.deepEqual(readFileSync(file),before)
 })
+
+for(const fault of ['write','stop','reroute','wrong-order']){
+  test('kitchen journal holds '+fault+' across reopen',async t=>{
+    const dir=mkdtempSync(tmpdir()+'/ticket-')
+    t.after(()=>rmSync(dir,{recursive:true}))
+    const path=dir+'/jobs.db'
+    let db=journal(path,{create:true})
+    const kitchen={...job,kind:'kitchen',route:fault==='reroute'?'other':'line1',
+      document:{schemaVersion:1,type:'order.updated',stage:'queued',revision:1,
+        orderId:fault==='wrong-order'?randomUUID():id,orderNumber:'45',
+        items:[{name:'Rice',quantity:2,modifiers:['Egg']}]}}
+    let writes=0
+    const send=()=>db.send(async op=>{
+      if(op==='stop')throw Error('lost acknowledgement')
+      return kitchen
+    },'a',id,'line1',async()=>({
+      write(bytes){
+        writes++
+        assert.deepEqual(Buffer.from(db.read('a',id).slip),bytes)
+        assert.match(bytes.toString(),/2 x Rice\n  \+ Egg/)
+        if(fault==='write')throw Error('partial')
+      },close(){}
+    }),'kitchen')
+    await assert.rejects(send())
+    db.close()
+    db=journal(path)
+    await assert.rejects(send(),/UNIQUE/)
+    await assert.rejects(db.send(()=>assert.fail(),'a',randomUUID(),'line1',()=>{},'kitchen'),/UNIQUE/)
+    if(fault==='stop'){
+      await db.stop(async()=>({...kitchen,stopped_at:new Date().toISOString()}),'a',id)
+      db.confirmPaper('a',id,'witness')
+      assert.equal(db.read('a',id).state,'confirmed')
+    }else{
+      assert.equal(db.read('a',id).state,fault==='write'?'writing':'claiming')
+      assert.throws(()=>db.confirmPaper('a',id,'witness'))
+    }
+    assert.equal(writes,['write','stop'].includes(fault)?1:0)
+    db.close()
+  })
+}
+
+import {lanStation} from '../scripts/lan-station.mjs'
+test('LAN restart recovers a stop only on the original printer and never redials',async t=>{
+  const dir=mkdtempSync(tmpdir()+'/printer-')
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const file=dir+'/print.db'
+  const ip='192.168.0.99'
+  const db=journal(file,{create:true})
+  await assert.rejects(db.send(async op=>{
+    if(op==='claim')return job
+    throw Error('lost stop')
+  },'a',id,ip+':9100',async()=>({write(){},close(){}})),/lost stop/)
+  db.close()
+  for(const bad of ['localhost','192.168.0.0','192.168.1.255','192.168.255.9','192.168.01.9','192.168.1.2;echo']){
+    assert.throws(()=>lanStation(file,'a',bad))
+  }
+  const wrong=lanStation(file,'a','192.168.0.98')
+  assert.throws(()=>wrong.status(id),/mismatch/)
+  wrong.close()
+  const port=lanStation(file,'a',ip)
+  const events=[]
+  const call=async op=>{events.push(op);return {...job,stopped_at:new Date().toISOString()}}
+  const {recover,status,confirm}=port
+  assert.equal(await recover(call,id),'paper-unverified')
+  assert.equal(await recover(call,id),'paper-unverified')
+  await assert.rejects(port.send(call,id),/UNIQUE/)
+  confirm(id,'operator')
+  assert.equal(status(id),'confirmed')
+  assert.deepEqual(events,['stop'])
+  port.close()
+})
+
+import {copyFileSync} from 'node:fs'
+for(const side of ['primary','witness']){
+  test('restoring only '+side+' blocks dispatch before claim',async t=>{
+    const dir=mkdtempSync(tmpdir()+'/paired-')
+    t.after(()=>rmSync(dir,{recursive:true,force:true}))
+    const file=dir+'/primary',witness=dir+'/witness'
+    const db=journal(file,{create:true,witness})
+    copyFileSync(dir+'/'+side,dir+'/old')
+    await db.send(async op=>op==='claim'?job:{...job,stopped_at:new Date().toISOString()},
+      'a',id,'printer',()=>({write(){},close(){}}))
+    db.confirmPaper('a',id,'operator')
+    db.close()
+    assert.throws(()=>journal(file),/supervised/)
+    copyFileSync(dir+'/old',dir+'/'+side)
+    assert.throws(()=>journal(file,{witness}),/mismatch/)
+  })
+}
+test('disputed slip retains printer lock after late stop and restart',async t=>{
+  const dir=mkdtempSync(tmpdir()+'/dispute-')
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const file=dir+'/main',witness=dir+'/copy',ip='192.168.0.99'
+  const db=journal(file,{create:true,witness})
+  await assert.rejects(db.send(async op=>{
+    if(op==='claim')return job
+    throw Error('lost')
+  },'a',id,ip+':9100',()=>({write(){},close(){}})),/lost/)
+  db.close()
+  let port=lanStation(file,'a',ip,{witness})
+  assert.throws(()=>port.dispute(id,'operator','ok'))
+  port.dispute(id,'operator','partial')
+  assert.throws(()=>port.dispute(id,'another','uncertain'),/Disputed paper/)
+  port.close()
+  port=lanStation(file,'a',ip,{witness})
+  assert.equal(port.review(id).observed,'partial')
+  assert.equal(await port.recover(async()=>({...job,stopped_at:new Date().toISOString()}),id),'paper-unverified')
+  assert.throws(()=>port.confirm(id,'operator'),/Disputed/)
+  await assert.rejects(port.send(()=>assert.fail(),randomUUID()),/UNIQUE/)
+  port.close()
+})
+
+import {spawnSync} from 'node:child_process'
+import {existsSync,readFileSync as readEvidence} from 'node:fs'
+function assertForcedTermination(result,marker,platform=process.platform){
+  assert.equal(result.error,undefined,'The child could not be started or timed out')
+  assert.equal(marker,'SIGKILL','The child must reach the forced-kill path')
+  assert.equal(result.stderr.toString(),'','An ordinary thrown error must not look like a forced kill')
+  if(platform==='win32'){
+    assert.equal(result.status,1,'Windows reports the forced-termination status')
+    assert.equal(result.signal,null,'Windows does not report a POSIX signal')
+  }else{
+    assert.equal(result.status,null,'The signal must terminate the child')
+    assert.equal(result.signal,'SIGKILL','The child must be forcibly terminated')
+  }
+}
+function isWindowsOpenFileRefusal(error,platform=process.platform){
+  return platform==='win32'&&['EPERM','EBUSY','EACCES'].includes(error?.code)
+}
+test('forced termination requires its platform result, marker and no uncaught error',()=>{
+  const posix={status:null,signal:'SIGKILL',error:undefined,stderr:Buffer.from('')}
+  const windows={status:1,signal:null,error:undefined,stderr:Buffer.from('')}
+  assert.doesNotThrow(()=>assertForcedTermination(posix,'SIGKILL','darwin'))
+  assert.doesNotThrow(()=>assertForcedTermination(windows,'SIGKILL','win32'))
+  assert.throws(()=>assertForcedTermination({...windows,stderr:Buffer.from('Error: uncaught')},'SIGKILL','win32'))
+  assert.throws(()=>assertForcedTermination({...windows,status:0},'SIGKILL','win32'))
+  assert.throws(()=>assertForcedTermination({...windows,status:1},'','win32'))
+  assert.throws(()=>assertForcedTermination({...posix,status:1,signal:null},'SIGKILL','darwin'))
+  for(const code of ['EPERM','EBUSY','EACCES'])
+    assert.equal(isWindowsOpenFileRefusal(Object.assign(Error('locked'),{code}),'win32'),true)
+  assert.equal(isWindowsOpenFileRefusal(Object.assign(Error('missing'),{code:'ENOENT'}),'win32'),false)
+  assert.equal(isWindowsOpenFileRefusal(Object.assign(Error('locked'),{code:'EPERM'}),'darwin'),false)
+})
+test('process death mid-write retains the attempt and fences the next ticket',async t=>{
+  const dir=mkdtempSync(tmpdir()+'/killed-')
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const file=dir+'/primary',witness=dir+'/witness'
+  const result=spawnSync(process.execPath,['--input-type=module','-e',`
+    import {journal} from '${new URL('../scripts/receipt-journal.mjs',import.meta.url)}'
+    import {appendFileSync,writeFileSync} from 'node:fs'
+    const db=journal('primary',{create:true,witness:'witness'})
+    await db.send(()=>${JSON.stringify([job])}[0],'a','${id}','printer',()=>({
+      write(bytes){
+        appendFileSync('output',bytes.subarray(0,8))
+        writeFileSync('forced-termination','SIGKILL')
+        process.kill(process.pid,'SIGKILL')
+      },close(){}
+    }))
+  `],{cwd:dir,timeout:5000})
+  assertForcedTermination(result,readEvidence(dir+'/forced-termination','utf8'))
+  const db=journal(file,{witness})
+  assert.equal(db.read('a',id).state,'writing')
+  assert.equal(db.read('a',id).attempt,job.attempt)
+  await assert.rejects(db.stop(()=>assert.fail(),'a',id),/Review/)
+  for(const target of [id,randomUUID()])
+    await assert.rejects(db.send(()=>assert.fail(),'a',target,'printer',()=>assert.fail()),/UNIQUE/)
+  assert.deepEqual(readEvidence(dir+'/output'),render(job,'a').subarray(0,8))
+  db.close()
+})
+
+test('retained anchor refuses simultaneous rollback of both printer files',async t=>{
+  const dir=mkdtempSync(tmpdir()+'/restore-')
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const file=dir+'/main',witness=dir+'/mirror',anchor=dir+'/anchor'
+  const open=()=>journal(file,{witness,anchor})
+  journal(file,{create:true,witness,anchor}).close()
+  assert.throws(()=>journal(file,{witness}),/supervised/)
+  for(const path of [file,witness,anchor])copyFileSync(path,path+'.old')
+  const db=open()
+  let writes=0
+  await db.send(async op=>op==='claim'?job:{...job,stopped_at:new Date().toISOString()},
+    'a',id,'printer',()=>({write(){writes++},close(){}}))
+  db.close()
+  const restored=open()
+  restored.confirmPaper('a',id,'operator')
+  restored.close()
+  const check=open()
+  assert.equal(check.read('a',id).state,'confirmed')
+  check.close()
+  assert.throws(()=>journal(file,{witness,anchor:anchor+'.old'}),/Stale/)
+  assert.throws(()=>journal(file,{witness,anchor:dir+'/missing'}),/ENOENT/)
+  assert.throws(()=>journal(file,{witness,anchor:file}),/separate/)
+  for(const path of [file,witness])copyFileSync(path+'.old',path)
+  assert.throws(open,/Stale/)
+  assert.equal(writes,1)
+})
+
+test('a cloned sender cannot claim the same generation after reservation',async t=>{
+  const dir=mkdtempSync(tmpdir()+'/clone-')
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const file=dir+'/main',witness=dir+'/mirror',anchor=dir+'/anchor'
+  const original=journal(file,{create:true,witness,anchor})
+  for(const path of [file,witness])copyFileSync(path,path+'.clone')
+  const clone=journal(file+'.clone',{witness:witness+'.clone',anchor})
+  await assert.rejects(original.send(async()=>{
+    await assert.rejects(clone.send(()=>assert.fail(),'a',id,'printer',()=>assert.fail()),/Stale/)
+    throw Error('claim response lost')
+  },'a',id,'printer',()=>assert.fail()),/claim response lost/)
+  clone.close()
+  original.close()
+  const held=journal(file,{witness,anchor})
+  assert.equal(held.read('a',id).state,'claiming')
+  held.dispute('a',id,'operator','uncertain')
+  held.close()
+  const reopened=journal(file,{witness,anchor})
+  assert.equal(reopened.review('a',id).observed,'uncertain')
+  reopened.close()
+})
+
+test('removing the open anchor prevents a claim',async t=>{
+  const dir=mkdtempSync(tmpdir()+'/removed-')
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const witness=dir+'/mirror',anchor=dir+'/anchor'
+  const db=journal(dir+'/main',{create:true,witness,anchor})
+  try{
+    let refused
+    try{rmSync(anchor)}catch(error){refused=error}
+    if(refused){
+      assert.equal(isWindowsOpenFileRefusal(refused),true,`Unexpected anchor removal failure: ${refused.code}`)
+      assert.equal(existsSync(anchor),true,'The open anchor must remain present when removal is refused')
+    }else{
+      assert.equal(existsSync(anchor),false)
+      await assert.rejects(db.send(()=>assert.fail(),'a',id,'printer',()=>assert.fail()),{code:'ENOENT'})
+    }
+  }finally{db.close()}
+})
+
+import {fencedPort} from '../scripts/practice-dispatch.mjs'
+test('lost or mismatched consume replies hold the transport without retry',async()=>{
+  const record={attempt:randomUUID(),target:id,kind:'receipt'}
+  for(const decide of [()=>{throw Error('lost')},()=>({...record,target:randomUUID()})]){
+    let calls=0,writes=0
+    const port=fencedPort({write(){writes++}},()=>{calls++;return decide()},record)
+    await assert.rejects(port.write(Buffer.from('test')))
+    await assert.rejects(port.write(Buffer.from('test')))
+    assert.equal(calls,1)
+    assert.equal(writes,0)
+  }
+})
+
+import {provisionRetention,retention} from '../scripts/practice-retention.mjs'
+test('retained reservations survive reopen, changed attempts and competing handles',async t=>{
+  const fs=await import('node:fs')
+  const folder=fs.mkdtempSync((await import('node:os')).tmpdir()+'/retained-')
+  t.after(()=>fs.rmSync(folder,{recursive:true,force:true}))
+  const path=folder+'/spent'
+  const key=provisionRetention(path)
+  assert.throws(()=>provisionRetention(path))
+  assert.throws(()=>retention(path,randomUUID()))
+  const a=retention(path,key),b=retention(path,key)
+  const entry={kind:'receipt',requestId:randomUUID(),target:id,attempt:randomUUID()}
+  a.reserve(entry)
+  a.close()
+  assert.throws(()=>b.reserve({...entry,attempt:randomUUID(),target:randomUUID()}),/Hold print for review/)
+  assert.throws(()=>b.reserve({...entry,attempt:randomUUID(),requestId:randomUUID()}),/Hold print for review/)
+  b.close()
+  const c=retention(path,key)
+  let closed=false,renameRefused=false
+  try{
+    assert.throws(()=>c.reserve(entry),/Hold print for review/)
+    try{fs.renameSync(path,path+'.old')}catch(error){
+      assert.equal(isWindowsOpenFileRefusal(error),true,`Unexpected open-store rename failure: ${error.code}`)
+      renameRefused=true
+    }
+    if(!renameRefused){
+      assert.throws(()=>retention(path,key))
+      provisionRetention(path)
+      assert.throws(()=>c.reserve(entry),/Wrong retention/)
+      c.close()
+      closed=true
+    }
+  }finally{
+    if(!closed)c.close()
+  }
+  if(renameRefused){
+    // Windows protects the open store by refusing the rename. Once closed,
+    // the renamed file is absent under the pinned path and cannot be reopened.
+    fs.renameSync(path,path+'.old')
+    assert.throws(()=>retention(path,key))
+    provisionRetention(path)
+  }
+})
+
+test('abrupt loss after retention commit holds the same slip with fresh IDs',t=>{
+  const dir=mkdtempSync(tmpdir()+'/reservation-')
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const file=dir+'/spent',key=provisionRetention(file)
+  const entry={kind:'receipt',requestId:randomUUID(),target:id,attempt:randomUUID()}
+  const result=spawnSync(process.execPath,['--input-type=module','-e',`
+    import {writeFileSync} from 'node:fs'
+    import {retention} from '${new URL('../scripts/practice-retention.mjs',import.meta.url)}'
+    const store=retention('spent','${key}')
+    store.reserve(${JSON.stringify(entry)})
+    writeFileSync('forced-termination','SIGKILL')
+    process.kill(process.pid,'SIGKILL')
+  `],{cwd:dir,timeout:5000})
+  assertForcedTermination(result,readEvidence(dir+'/forced-termination','utf8'))
+  const store=retention(file,key)
+  try{
+    const fresh={...entry,target:randomUUID(),attempt:randomUUID()}
+    assert.throws(()=>store.reserve(fresh),/Hold print for review/)
+    store.reserve({...fresh,kind:'kitchen'})
+    assert.throws(()=>store.reserve({...fresh,kind:'kitchen'}),/Hold print for review/)
+  }finally{store.close()}
+})
+
+test('a dispute committed during consume prevents the first byte',async t=>{
+  const dir=mkdtempSync(tmpdir()+'/consume-')
+  const options={witness:dir+'/mirror',anchor:dir+'/anchor'}
+  let writer,reviewer
+  try{
+    writer=journal(dir+'/main',{...options,create:true})
+    reviewer=journal(dir+'/main',options)
+    const record={attempt:job.attempt,target:id,kind:'receipt'}
+    let writes=0
+    const connect=()=>fencedPort({write(){writes++},close(){}},async()=>{
+      reviewer.dispute('a',id,'operator','uncertain')
+      return record
+    },record)
+    await assert.rejects(writer.send(()=>job,'a',id,'printer',connect),/Disputed paper/)
+    assert.equal(writes,0)
+    assert.equal(writer.read('a',id).state,'writing')
+    assert.equal(writer.review('a',id).observed,'uncertain')
+  }finally{
+    try{reviewer?.close()}finally{
+      try{writer?.close()}finally{rmSync(dir,{recursive:true,force:true})}
+    }
+  }
+})

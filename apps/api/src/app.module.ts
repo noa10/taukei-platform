@@ -1,3 +1,4 @@
+import { CatalogController } from "./catalog.controller";
 import { TableController } from "./table.controller";
 import { CashController } from "./cash.controller";
 import { Module } from "@nestjs/common";
@@ -5,7 +6,7 @@ import { APP_GUARD } from "@nestjs/core";
 import { AuthController } from "./auth.controller";
 import { AuthGuard } from "./auth.guard";
 import { AuthService } from "./auth.service";
-import { APP_CONFIG, loadConfig } from "./config";
+import { APP_CONFIG, staffCatalogEnabled, loadConfig } from "./config";
 import { DatabaseService } from "./database.service";
 import { KitchenController, KitchenFeed } from "./kitchen.controller";
 import { HealthController } from "./health.controller";
@@ -15,15 +16,16 @@ import { SalesController } from "./sales.controller";
 import { SalesService } from "./sales.service";
 
 @Module({
-  controllers: [TableController, CashController, HealthController, KitchenController, AuthController, SalesController, ReportsController],
+  // The qualification station cannot submit a quote to the legacy cash routes.
+  controllers: staffCatalogEnabled
+    ? [CatalogController, HealthController]
+    : [TableController, CashController, HealthController, KitchenController, AuthController, SalesController, ReportsController],
   providers: [
     { provide: APP_CONFIG, useFactory: loadConfig },
     { provide: APP_GUARD, useClass: AuthGuard },
     DatabaseService,
-    KitchenFeed,
     AuthService,
-    ReportsService,
-    SalesService,
+    ...(staffCatalogEnabled ? [] : [KitchenFeed, ReportsService, SalesService]),
   ],
   exports: [APP_CONFIG, DatabaseService],
 })

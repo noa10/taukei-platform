@@ -1,0 +1,86 @@
+package com.taukei.tauke_merchant
+
+import java.io.File
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.security.KeyStore
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import java.util.concurrent.ConcurrentHashMap
+import javax.net.ssl.*
+
+/** Only an already provisioned key may authorize catalog operations. */
+internal object StationTransport {
+    // Serialize only KeyStore access for one site. Network calls and other
+    // stations may proceed independently.
+    private val chainLocks = ConcurrentHashMap<String, Any>()
+
+    fun post(root: File, site: String, host: String, op: String, bearer: String, body: ByteArray, started: Long): String {
+        require(op in setOf("enroll", "quote", "receipt", "dispatch"))
+        require(bearer.matches(Regex("[A-Za-z0-9._-]{1,8192}")) && body.size <= 65536)
+        val entry = StationIdentity.open(site)
+        val dir = File(root, "station-$site")
+        require(host.matches(Regex("([a-z0-9-]+[.])+[a-z]{2,63}")) && File(dir,"host").readText() == host)
+        fun cert(name: String) = File(dir,name).inputStream().use {
+            CertificateFactory.getInstance("X.509").generateCertificate(it) as X509Certificate
+        }
+        val ca = cert("ca.crt")
+        val leaf = cert("till.crt")
+        ca.checkValidity()
+        leaf.checkValidity()
+        leaf.verify(ca.publicKey)
+        check(leaf.publicKey.encoded.contentEquals(entry.certificate.publicKey.encoded))
+        val trust = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+            load(null)
+            setCertificateEntry("ca",ca)
+        }
+        val tm = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(trust) }
+        val keys = synchronized(chainLocks.computeIfAbsent(site) { Any() }) {
+            KeyStore.getInstance("AndroidKeyStore").apply {
+                load(null)
+                setKeyEntry(StationIdentity.alias(site), entry.privateKey, null, arrayOf(leaf,ca))
+            }
+        }
+        val km = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(keys,null) }
+        val ctx = SSLContext.getInstance("TLS").apply { init(km.keyManagers,tm.trustManagers,null) }
+        fun requireFresh() {
+            check(!Thread.currentThread().isInterrupted && System.nanoTime() - started < 15_000_000_000L)
+        }
+        requireFresh()
+        return Socket().use { raw ->
+            raw.connect(InetSocketAddress(host,443),5000)
+            (ctx.socketFactory.createSocket(raw,host,443,true) as SSLSocket).use { socket ->
+                val deadline = System.nanoTime() + 8_000_000_000L
+                socket.soTimeout = 8000
+                check("TLSv1.3" in socket.supportedProtocols)
+                socket.enabledProtocols = arrayOf("TLSv1.3")
+                socket.sslParameters = socket.sslParameters.apply { endpointIdentificationAlgorithm="HTTPS" }
+                socket.startHandshake()
+                val headers = "POST /api/v1/catalog/$op HTTP/1.1\r\nHost: $host\r\nAuthorization: Bearer $bearer\r\n" +
+                    "Content-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                // DNS and TLS can outlast the Flutter request. Check again
+                // immediately before sending the non-retriable operation.
+                requireFresh()
+                socket.outputStream.apply { write(headers.toByteArray()); write(body); flush() }
+                // Direct station API only. Reject redirects, chunking and incomplete replies.
+                val bytes = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(4096)
+                while (true) {
+                    val remaining = (deadline - System.nanoTime()) / 1_000_000L
+                    check(remaining > 0)
+                    socket.soTimeout = remaining.toInt()
+                    val n = socket.inputStream.read(buffer)
+                    if (n < 0) break
+                    check(bytes.size()+n <= 262144)
+                    bytes.write(buffer,0,n)
+                }
+                val text = bytes.toByteArray().decodeToString(throwOnInvalidSequence = true)
+                val head = text.substringBefore("\r\n\r\n").split("\r\n")
+                check(head.first().startsWith("HTTP/1.1 200 "))
+                check(head.none { it.startsWith("Transfer-Encoding:",true) })
+                val length = head.single { it.startsWith("Content-Length:",true) }.substringAfter(':').trim().toInt()
+                text.substringAfter("\r\n\r\n","").also { check(it.toByteArray().size == length) }
+            }
+        }
+    }
+}

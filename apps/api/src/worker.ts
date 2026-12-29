@@ -1,9 +1,11 @@
+import { checkProduction } from "./config";
 import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
 import { OutboxService } from "./outbox.service";
 import { WorkerModule } from "./worker.module";
 
 async function bootstrap(): Promise<void> {
+  checkProduction(process.env, true);
   const app = await NestFactory.createApplicationContext(WorkerModule, {
     logger: ["log", "warn", "error"],
   });

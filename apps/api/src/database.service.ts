@@ -1,7 +1,7 @@
 import { ApiProblem } from "./errors";
 import { Inject, Injectable, OnModuleDestroy } from "@nestjs/common";
 import { Pool, PoolClient, QueryResultRow } from "pg";
-import { APP_CONFIG, AppConfig } from "./config";
+import { APP_CONFIG, staffCatalogEnabled, practiceCashEnabled, AppConfig } from "./config";
 
 @Injectable()
 export class DatabaseService implements OnModuleDestroy {
@@ -69,7 +69,11 @@ export class DatabaseService implements OnModuleDestroy {
     const sale = "(text,text,text,text,text,jsonb,text,integer,timestamptz)";
     const strict = process.env.TAUKEI_STRICT === "required";
     const drawer = "public.api_drawer(text,text,text,integer,text,timestamptz,text,text,uuid,integer,text,text)";
+    const catalog = staffCatalogEnabled;
+    const practice = practiceCashEnabled;
     const required = [
+      ...(practice ? ["public.practice_cash(text,text,text,integer,text,text,jsonb)"] : []),
+      ...(catalog ? ["public.station_command(text,text,text,integer,text,text,jsonb)"] : []),
       "public.api_installation_ready(text,text[])",
       ...(process.env.TAUKEI_TABLE_LAB==="synthetic" ? ["public.lab_print(text,text,text,integer,text,uuid,uuid,text)", "public.lab_open(text,text,text,integer,text)", "public.lab_store(text,text,integer,text,jsonb,text,jsonb)"] : []),
       ...(strict ? [drawer] : []),
@@ -250,6 +254,40 @@ export class DatabaseService implements OnModuleDestroy {
               AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')
                 ='3043b6335c38c713dc17deed9473b4a446dcd3efc22d1fd3da86df63e2f2d901'
           ))
+          ${practice ? `
+          AND EXISTS (
+            SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('public.practice_cash(text,text,text,integer,text,text,jsonb)')
+              AND p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)
+              AND p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, public, pg_temp']
+              AND p.provolatile='v' AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
+              AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')
+                ='387064d0e54df6cc37b1cf3932e5c47084cafdc64098bd5eaeacbf0e31e9cf38'
+          )` : ""}
+          ${catalog ? `
+          AND EXISTS (
+            SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('public.owner_price(text,text,text,integer,text,text,text,integer,integer)')
+              AND p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)
+              AND NOT p.prosecdef AND NOT has_function_privilege(p.oid,'EXECUTE') AND p.proconfig=ARRAY['search_path=pg_catalog, public']
+              AND p.provolatile='v' AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
+              AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')
+                ='af5697d9ed2f8fbca843d26262a5d7ebce51bccb5d2415541cba5394d6c4586f'
+          )
+          AND EXISTS (
+            SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('public.staff_catalog(text,text,text,integer)')
+              AND p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)
+              AND p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, public']
+              AND p.provolatile='v' AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
+              AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')
+                ='c0d7fc194315ec78bc9e03c2d812c847906359037246c0892945185225e2ad94'
+          )
+          AND EXISTS (
+            SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('public.station_command(text,text,text,integer,text,text,jsonb)')
+              AND p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)
+              AND p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, public']
+              AND p.provolatile='v' AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
+              AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')
+                ='f2274cda1084433e9b08c94c33ab4fd9c18288ebd47a35cbc8c38249026a2e29'
+          )` : ""}
           AND public.api_installation_ready($1, $2)
           AND has_table_privilege('public.menu_items', 'SELECT')
           AND NOT EXISTS (

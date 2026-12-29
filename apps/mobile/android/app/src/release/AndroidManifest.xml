@@ -1,0 +1,4 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Platform HTTP clients cannot use cleartext. StationTransport also uses its own pinned TLS. -->
+    <application android:usesCleartextTraffic="false" />
+</manifest>
