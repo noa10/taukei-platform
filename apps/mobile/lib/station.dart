@@ -56,13 +56,15 @@ class StationClient {
         throw const HttpException('Station unavailable');
       }
     } else {
-      final request = await client.postUrl(
-        profile.origin.resolve('/api/v1/catalog/$path'),
-      );
+      final request = path == 'catalog'
+          ? await client.getUrl(profile.origin.resolve('/api/v1/catalog'))
+          : await client.postUrl(
+              profile.origin.resolve('/api/v1/catalog/$path'),
+            );
       request.followRedirects = false;
       request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $bearer');
       request.headers.contentType = ContentType.json;
-      request.add(utf8.encode(jsonEncode(data)));
+      if (path != 'catalog') request.add(utf8.encode(jsonEncode(data)));
       final response = await request.close().timeout(
         const Duration(seconds: 8),
       );
@@ -80,6 +82,23 @@ class StationClient {
       throw const FormatException('Wrong installation');
     }
     return result;
+  }
+
+  Future<List<({String name, int price})>> catalog(String bearer) async {
+    final data = await _send(bearer, 'catalog', {});
+    if (data['outletId'] != 'outlet-${profile.installation}' ||
+        data['products'] is! List) {
+      throw const FormatException('Wrong outlet');
+    }
+    return [
+      for (final product in data['products'] as List)
+        if (product
+            case {'name': final String name, 'priceSen': final int price}
+            when name.trim().isNotEmpty && price > 0 && price <= _maxMoney)
+          (name: name, price: price)
+        else
+          throw const FormatException('Invalid menu'),
+    ];
   }
 
   Future<void> enroll(String ownerBearer, String challenge) async {

@@ -16,7 +16,9 @@ internal object StationTransport {
     private val chainLocks = ConcurrentHashMap<String, Any>()
 
     fun post(root: File, site: String, host: String, op: String, bearer: String, body: ByteArray, started: Long): String {
-        require(op in setOf("enroll", "quote", "receipt", "dispatch"))
+        require(op in setOf("catalog", "enroll", "quote", "receipt", "dispatch"))
+        val requestLine = if (op == "catalog") "GET /api/v1/catalog" else "POST /api/v1/catalog/$op"
+        val payload = if (op == "catalog") byteArrayOf() else body
         require(bearer.matches(Regex("[A-Za-z0-9._-]{1,8192}")) && body.size <= 65536)
         val entry = StationIdentity.open(site)
         val dir = File(root, "station-$site")
@@ -56,12 +58,12 @@ internal object StationTransport {
                 socket.enabledProtocols = arrayOf("TLSv1.3")
                 socket.sslParameters = socket.sslParameters.apply { endpointIdentificationAlgorithm="HTTPS" }
                 socket.startHandshake()
-                val headers = "POST /api/v1/catalog/$op HTTP/1.1\r\nHost: $host\r\nAuthorization: Bearer $bearer\r\n" +
-                    "Content-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                val headers = "$requestLine HTTP/1.1\r\nHost: $host\r\nAuthorization: Bearer $bearer\r\n" +
+                    "Content-Type: application/json\r\nContent-Length: ${payload.size}\r\nConnection: close\r\n\r\n"
                 // DNS and TLS can outlast the Flutter request. Check again
                 // immediately before sending the non-retriable operation.
                 requireFresh()
-                socket.outputStream.apply { write(headers.toByteArray()); write(body); flush() }
+                socket.outputStream.apply { write(headers.toByteArray()); write(payload); flush() }
                 // Direct station API only. Reject redirects, chunking and incomplete replies.
                 val bytes = java.io.ByteArrayOutputStream()
                 val buffer = ByteArray(4096)

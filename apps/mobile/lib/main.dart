@@ -4,6 +4,7 @@ import 'package:sqflite/sqflite.dart' show getDatabasesPath;
 
 import 'device.dart';
 import 'release_profile.dart';
+import 'station_access.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -41,16 +42,16 @@ Future<void> main() async {
     final profile = kReleaseMode && Platform.isAndroid
         ? ReleaseProfile.parse(target, host, mode)
         : null;
+    if (profile != null) {
+      runApp(StationAccess(profile));
+      return;
+    }
     runApp(
       MaterialApp(
         home: Scaffold(
           body: SafeArea(
             child: Center(
-              child: Text(
-                profile == null
-                    ? 'Till locked. Invalid installation profile.'
-                    : 'Till locked. Device enrollment required for ${profile.installation} at ${profile.origin.host}.',
-              ),
+              child: Text('Till locked. Invalid installation profile.'),
             ),
           ),
         ),

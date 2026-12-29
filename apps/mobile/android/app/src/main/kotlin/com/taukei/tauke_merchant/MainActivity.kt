@@ -17,6 +17,29 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        MethodChannel(engine.dartExecutor.binaryMessenger, "taukei/setup").setMethodCallHandler { call, result ->
+            try {
+                stationWorkers.execute {
+                    try {
+                        val site = call.argument<String>("site")!!
+                        val value = when (call.method) {
+                            "ready" -> File(noBackupFilesDir, "station-${site}/host").isFile
+                            "key" -> StationIdentity.publicKey(noBackupFilesDir, site)
+                            "install" -> StationIdentity.install(noBackupFilesDir, site,
+                                call.argument<String>("host")!!, call.argument<ByteArray>("ca")!!,
+                                call.argument<ByteArray>("leaf")!!)
+                            else -> error("Unknown setup operation")
+                        }
+                        runOnUiThread { result.success(value) }
+                    } catch (_: Exception) {
+                        runOnUiThread { result.error("LOCKED", "Setup unavailable", null) }
+                    }
+                }
+            } catch (_: RejectedExecutionException) {
+                result.error("BUSY", "Setup busy", null)
+            }
+        }
         MethodChannel(engine.dartExecutor.binaryMessenger, "taukei/station").setMethodCallHandler { call, result ->
             if (call.method != "post") {
                 result.notImplemented()

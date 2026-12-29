@@ -289,6 +289,7 @@ void main() {
           }
           return;
         }
+        expect(await client.catalog(bearer), [(name: 'Rice', price: 600)]);
         final total = await client.quote(
           bearer,
           '00000000-0000-4000-8000-000000000001',

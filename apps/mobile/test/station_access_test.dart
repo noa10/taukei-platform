@@ -1,0 +1,76 @@
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tauke_merchant/release_profile.dart';
+import 'package:tauke_merchant/station_access.dart';
+
+void main() {
+  testWidgets('device approval, lost reply, scoped menu and background lock', (
+    tester,
+  ) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var ready = false;
+    var wrong = true;
+    const setup = MethodChannel('taukei/setup');
+    const station = MethodChannel('taukei/station');
+    messenger.setMockMethodCallHandler(setup, (call) async {
+      switch (call.method) {
+        case 'ready':
+          return ready;
+        case 'key':
+          return Uint8List.fromList([1]);
+        case 'install':
+          ready = true;
+          return true;
+        default:
+          fail(call.method);
+      }
+    });
+    messenger.setMockMethodCallHandler(station, (call) async {
+      if (call.arguments['op'] == 'enroll') {
+        throw PlatformException(code: 'LOCKED');
+      }
+      expect(call.arguments['op'], 'catalog');
+      return '{"installationId":"central","outletId":"outlet-${wrong ? 'other' : 'central'}","products":[{"name":"Rice","priceSen":500}]}';
+    });
+    await tester.pumpWidget(
+      StationAccess(
+        ReleaseProfile.parse('central', 'pos.example.org', 'mtls')!,
+        ca: 'AQ==',
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> tap(String label) async {
+      final target = find.text(label);
+      await tester.scrollUntilVisible(
+        target,
+        100,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('Get device key');
+    await tester.enterText(find.byType(TextField), 'AQ==');
+    await tap('Verify certificate');
+    await tester.enterText(find.byType(TextField).first, 'owner');
+    await tester.enterText(find.byType(TextField).last, 'a' * 64);
+    await tap('Enroll device');
+    expect(find.textContaining('Enrollment unconfirmed'), findsOneWidget);
+    await tap('Already enrolled? Sign in');
+    for (final mismatch in [true, false]) {
+      wrong = mismatch;
+      await tester.enterText(find.byType(TextField), 'cashier');
+      await tap('View menu');
+      expect(find.text('Rice'), wrong ? findsNothing : findsOneWidget);
+    }
+    expect(find.text('RM 5.00'), findsOneWidget);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('Rice'), findsNothing);
+    expect(find.text('Staff sign-in'), findsOneWidget);
+  });
+}
