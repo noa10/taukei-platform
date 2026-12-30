@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 function command(name, args) {
@@ -51,7 +52,15 @@ export async function check(run = command, get = fetch) {
   return failures;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+let entryUrl;
+if (process.argv[1]) {
+  try {
+    entryUrl = pathToFileURL(realpathSync(process.argv[1])).href;
+  } catch {
+    // Imported by a caller without a resolvable entry path.
+  }
+}
+if (import.meta.url === entryUrl) {
   const failures = await check();
   if (failures.length) {
     for (const failure of failures) console.error(`FAIL ${failure}`);

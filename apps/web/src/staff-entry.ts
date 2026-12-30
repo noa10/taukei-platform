@@ -24,18 +24,18 @@ export function handoff(reason:string){
 }
 const guide=document.getElementById("shift-guide")
 if(installation==="a"||installation==="b"){
-  const nav=document.createElement("nav")
-  nav.className="shift-nav"
-  nav.setAttribute("aria-label","Practice shift")
+  const bar=document.createElement(guide ? "div" : "nav")
+  bar.className="shift-nav"
+  if(!guide)bar.setAttribute("aria-label","Practice shift")
   const label=document.createElement("span")
   label.textContent=`Synthetic · Site ${installation.toUpperCase()}`
-  nav.append(label)
+  bar.append(label)
   function link(path:string,label:string){
     const anchor=document.createElement("a")
     handoffLinks.set(anchor,path)
     anchor.textContent=label
     anchor.rel="noreferrer"
-    nav.append(anchor)
+    bar.append(anchor)
   }
   if(guide)guide.hidden=false
   else {
@@ -52,16 +52,16 @@ if(installation==="a"||installation==="b"){
     current.textContent=step
     label.after(current)
   }
-  if(step)nav.append(notice)
-  document.body.prepend(nav)
+  if(step)bar.append(notice)
+  document.body.prepend(bar)
   const checkoutSkip=document.querySelector(".skip-link")
-  if(checkoutSkip)nav.before(checkoutSkip)
+  if(checkoutSkip)bar.before(checkoutSkip)
   else if(document.getElementById("role-main")){
     const skip=document.createElement("a")
     skip.className="role-skip"
     skip.href="#role-main"
     skip.textContent="Skip to workspace"
-    nav.before(skip)
+    bar.before(skip)
   }
 }else if(guide){
   document.body.textContent="The shift guide requires a local synthetic installation."

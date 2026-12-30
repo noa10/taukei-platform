@@ -1,6 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { check } from './rc-health.mjs';
+
+test('a symlink invocation executes the health check and returns its failed result', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'rc-health-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const alias = join(dir, 'health.mjs');
+  symlinkSync(fileURLToPath(new URL('./rc-health.mjs', import.meta.url)), alias);
+
+  const result = spawnSync(process.execPath, [
+    '--import', 'data:text/javascript,globalThis.fetch=()=>{throw Error("offline")}', alias,
+  ], { cwd: dir, env: { PATH: dir }, encoding: 'utf8', timeout: 5000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, '');
+  assert.equal(result.stderr, 'FAIL a unit\nFAIL a docker\nFAIL a readiness\nFAIL a shift.html\nFAIL a foreign origin\n' +
+    'FAIL b unit\nFAIL b docker\nFAIL b readiness\nFAIL b shift.html\nFAIL b foreign origin\n');
+});
 
 async function probe({ a = {}, foreign = 403, page = '<main id="shift-guide">', services = 'api\ndb\nworker\n', inactive = false } = {}) {
   const calls = [];

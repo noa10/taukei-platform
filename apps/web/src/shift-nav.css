@@ -49,7 +49,9 @@
     padding:10px 8px 0;
     text-align:center;
   }
-  .shift-nav strong + a:last-of-type {grid-column:1/-1}
+  .shift-nav:has(a + a) {grid-template-columns:auto auto auto;padding-top:4px}
+  .shift-nav a {min-height:44px}
+  .shift-nav strong ~ a:last-of-type {grid-column:1/-1}
 }
 
 .shift-nav [hidden],#manager-sales[hidden] {display:none}
