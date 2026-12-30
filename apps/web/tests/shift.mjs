@@ -5,6 +5,8 @@ import assert from 'node:assert/strict'
 const browser = await chromium.launch({channel:'chrome', headless:true})
 try {
   const page = await browser.newPage()
+  const errors = []
+  page.on('pageerror', error => errors.push(error.stack ?? error.message))
   const base = 'http://127.0.0.1:4173'
   page.setDefaultTimeout(4000)
   await page.route('**/api/**', route => route.abort())
@@ -23,7 +25,7 @@ try {
   let releaseLogout
   const delayed = new Promise(resolve => { releaseLogout=resolve })
   const kitchenSession = async route => route.request().method()==='DELETE'
-    ? delayed.then(() => route.fulfill({status:logoutStatus}))
+    ? delayed.then(() => logoutStatus ? route.fulfill({status:logoutStatus}) : route.abort())
     : route.fulfill({json:{installationId:'a',outletId:'outlet-synthetic',csrfToken:'practice',staffId:'kitchen'}})
   await page.route('**/auth/session', kitchenSession)
   await page.goto(base+'/kitchen.html')
@@ -32,7 +34,17 @@ try {
   await noHandoff()
   releaseLogout()
   await page.getByText(/Sign-out could not be confirmed/).waitFor()
+  assert.equal(await page.locator('#connection').textContent(),'Access unconfirmed')
   await noHandoff()
+  for (const [code, label] of [[500,'Access unconfirmed'],[0,'Offline']]) {
+    logoutStatus=code
+    const request = page.waitForRequest(req => req.method()==='DELETE')
+    await page.click('#signout')
+    await request
+    await page.locator('#signout:enabled').waitFor()
+    assert.equal(await page.locator('#connection').textContent(),label)
+    await noHandoff()
+  }
   logoutStatus=204
   await page.click('#signout')
   await page.locator('#signin').waitFor()
@@ -130,6 +142,8 @@ try {
     await page.setViewportSize({width, height:800})
     await page.goto(base+'/shift.html')
     await page.getByRole('heading',{name:'Run a practice shift'}).waitFor({timeout:3000})
+    assert.equal(await page.getByRole('navigation',{name:'Practice shift'}).count(),0)
+    assert(await page.getByText('Synthetic · Site A',{exact:true}).isVisible())
     assert.deepEqual(await page.locator('main a').evaluateAll(links => links.map(a => a.pathname)),
       ['/', '/kitchen.html', '/manager.html'])
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
@@ -146,6 +160,10 @@ try {
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${role} overflows at ${width}`)
       await page.getByRole('link',{name:'Shift guide'}).waitFor()
       if(width === 320){
+        const bar = await nav.boundingBox()
+        const lastLink = await nav.getByRole('link').last().boundingBox()
+        assert(bar && lastLink && Math.abs(bar.x + bar.width/2 - lastLink.x - lastLink.width/2) < 1,
+          `${role} last navigation link should be centered across the navigation bar`)
         const action = page.locator(path === '/' ? '#checkout-card' : 'form button').first()
         const bounds = await action.boundingBox()
         assert(bounds && bounds.y < 800, `${role} first action starts below viewport at ${bounds?.y}`)
@@ -173,6 +191,7 @@ try {
   await page.locator('#disconnect-btn').waitFor({state:'hidden'})
   await page.locator('#pending-stage').waitFor()
   await noHandoff()
+  assert.deepEqual(errors,[], 'Unexpected browser page errors')
 } finally {
   await browser.close()
 }

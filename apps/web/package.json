@@ -12,6 +12,8 @@
     "e2e": "node tests/browser-recovery.mjs",
     "e2e:concurrency": "node tests/browser-concurrency.mjs",
     "e2e:installation": "node tests/browser-installation-switch.mjs",
+    "e2e:shift": "node tests/shift.mjs",
+    "e2e:rc-roles": "node tests/rc-roles.mjs",
     "rehearsal": "node rehearsal/server.mjs",
     "test:rehearsal": "node --test rehearsal/service.test.mjs rehearsal/printer.test.mjs && node rehearsal/browser.mjs"
   },

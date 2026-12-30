@@ -114,6 +114,21 @@ For the real-browser check, keep `node scripts/native.mjs up` running and note t
 
 This slice does not open a shift, edit a menu, expose a reporting endpoint, deliver WebSockets, implement Supabase Auth/Storage, or verify Docker Compose. The menu, counter and open shift are local synthetic fixtures; the browser starts with a pre-opened shift fixture. The cashier screen and its storage are not a manager reconciliation tool. Payment authority and receipt truth come only from the running API; reporting remains a database/API concern outside this frontend slice.
 
+## Practice shift and private RC role checks
+
+With Chrome installed, build and serve the synthetic Site A preview from the repository root. The shift suite intercepts all API traffic and needs no backend or staff credentials.
+
+```sh
+VITE_TAUKEI_INSTALLATION_ID=a pnpm --filter @taukei/web build
+TAUKEI_API_TARGET=http://127.0.0.1:3101 VITE_TAUKEI_INSTALLATION_ID=a pnpm --filter @taukei/web preview --strictPort
+```
+
+In another terminal, run `pnpm --filter @taukei/web e2e:shift`. Keep the preview on `http://127.0.0.1:4173`.
+
+Run `pnpm --filter @taukei/web e2e:rc-roles` only against a private, disposable synthetic Site B RC gateway reachable at `http://127.0.0.1:45174`. Chrome is required. Start with a fresh fixture and run the cashier browser recovery suite (`pnpm --filter @taukei/web e2e`, which uses Microsoft Edge) with `TAUKEI_E2E_URL=http://127.0.0.1:45174`, `TAUKEI_E2E_INSTALLATION=b`, `TAUKEI_E2E_SITE=B`, and a disposable Site B cashier token in `TAUKEI_E2E_TOKEN`. Wait for the resulting three MYR 15.00 sales to appear as queued kitchen tickets for the same outlet and Kuala Lumpur business date. The role check advances one ticket to ready and checks MYR 45.00 in manager sales, so use a fresh fixture for each run.
+
+Supply the matching Site B kitchen and manager tokens through the `RC_KITCHEN` and `RC_MANAGER` process environment variables. Load the short-lived tokens from private files or a secret manager and scope them to the test process. Keep token values out of the repository, command history, and logs.
+
 ## Manager sales and receipt checks
 
 Open **Manager sales** from the till or visit `/manager.html`. Set

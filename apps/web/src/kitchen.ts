@@ -22,6 +22,7 @@ const empty: Record<Stage, string> = {
 
 class AccessEnded extends Error {}
 class NoSession extends AccessEnded {}
+class SignOutUnconfirmed extends Error {}
 const accessEnded = "Kitchen access ended. Sign in with a kitchen staff token."
 type Session = { installationId: string; outletId: string; staffId: string; csrfToken: string }
 let session: Session | undefined
@@ -38,8 +39,8 @@ async function request(path: string, options: RequestInit = {}) {
   })
   // A rejected CSRF token or wrong host does not confirm that the cookie was revoked.
   if (path === "/auth/session" && options.method !== "POST" && response.status === 401) throw new NoSession()
+  if (options.method === "DELETE" && response.status !== 204) throw new SignOutUnconfirmed()
   if ([401, 403, 421].includes(response.status)) throw new AccessEnded()
-  if (options.method === "DELETE" && response.status !== 204) throw new Error("Sign-out unconfirmed")
   if (response.status === 409) throw new TicketConflict()
   if (!response.ok) throw new Error("Request failed")
   if (response.status !== 204) return response.json()
@@ -293,7 +294,7 @@ signOut.onclick = async () => {
   } catch (error) {
     if (error instanceof NoSession) askForAccess("", true)
     else {
-      status("Offline")
+      status(error instanceof SignOutUnconfirmed ? "Access unconfirmed" : "Offline")
       message.textContent = "Sign-out could not be confirmed. Retry or reload to verify access before leaving this device."
     }
   } finally {

@@ -1,6 +1,9 @@
 // B only, following the three-sale recovery test on a fresh fixture.
 import {chromium} from 'playwright-core'
 import assert from 'node:assert/strict'
+const kitchenToken=process.env.RC_KITCHEN?.trim()
+const managerToken=process.env.RC_MANAGER?.trim()
+if (!kitchenToken || !managerToken) throw new Error('Set RC_KITCHEN and RC_MANAGER to private disposable Site B staff tokens')
 const base='http://127.0.0.1:45174'
 const health=await (await fetch(base+'/api/v1/health/ready')).json()
 assert.equal(health.installationId,'b')
@@ -14,7 +17,7 @@ try {
   await page.goto(base+'/shift.html')
   await page.locator('#shift-guide').waitFor()
   await page.click('a[href="/kitchen.html"]')
-  await page.fill('#token',process.env.RC_KITCHEN)
+  await page.fill('#token',kitchenToken)
   await page.click('#signin button')
   await page.locator('#queued button').first().waitFor()
   assert.equal(await page.locator('#queued button').count(),3)
@@ -25,7 +28,7 @@ try {
   await page.click('#signout')
   await page.locator('#signin').waitFor()
   await page.click('a[href="/manager.html"]')
-  await page.fill('#token',process.env.RC_MANAGER)
+  await page.fill('#token',managerToken)
   await page.click('#login button')
   await page.waitForFunction(()=>document.querySelector('#totals').textContent.includes('45.00'))
   console.log('B: 3 tickets, one advanced to ready;',await page.innerText('#totals'))
