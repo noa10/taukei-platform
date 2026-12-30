@@ -7,10 +7,10 @@ export async function cleanupResources(steps, primaryError) {
       errors.push(error)
     }
   }
-  if (primaryError && errors.length) {
-    throw new AggregateError([primaryError, ...errors], "primary failure and cleanup failures")
-  }
-  if (primaryError) throw primaryError
+  if (primaryError) errors.unshift(primaryError)
   if (errors.length === 1) throw errors[0]
-  if (errors.length) throw new AggregateError(errors, "resource cleanup failures")
+  if (errors.length) {
+    const messages = errors.map(error => error?.message ?? String(error))
+    throw new AggregateError(errors, messages.join("; "))
+  }
 }

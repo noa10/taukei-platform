@@ -186,10 +186,11 @@ function subscribe({ auth, cookie, endpointPort = port } = {}) {
       response.resume()
       return
     }
+    response.setEncoding("utf8")
     response.on("data", chunk => {
       if (failure) return
       try {
-        frames.push(...parser.push(chunk.toString("utf8")))
+        frames.push(...parser.push(chunk))
       } catch (error) {
         fail(error)
         response.resume()
@@ -198,6 +199,12 @@ function subscribe({ auth, cookie, endpointPort = port } = {}) {
       settle()
     })
     response.on("end", () => {
+      try {
+        parser.finish()
+      } catch (error) {
+        fail(error)
+        return
+      }
       ended = true
       settle()
     })

@@ -15,16 +15,24 @@ export function createKitchenEventStreamParser() {
           if (boundary < 0) return frames
           const frame = buffer.slice(0, boundary)
           buffer = buffer.slice(boundary + 2)
-          if (frame.startsWith(":")) continue
+          if (!frame || frame.split("\n").every(line => line.startsWith(":"))) continue
           const event = /^event: (.*)$/m.exec(frame)?.[1]
           const id = /^id: (.*)$/m.exec(frame)?.[1]
           const data = /^data: (.*)$/m.exec(frame)?.[1]
-          if (event && data) frames.push({ event, ...(id ? { id } : {}), data: JSON.parse(data) })
+          if (!event || !data) throw new SyntaxError("Kitchen frame requires event and data")
+          frames.push({ event, ...(id ? { id } : {}), data: JSON.parse(data) })
         }
       } catch (error) {
         buffer = ""
         failure = error
         throw error
+      }
+    },
+    finish() {
+      if (failure) throw failure
+      if (buffer) {
+        failure = new SyntaxError("Unterminated kitchen frame")
+        throw failure
       }
     },
     reset() {

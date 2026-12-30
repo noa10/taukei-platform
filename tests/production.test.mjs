@@ -12,6 +12,8 @@ test('practice kitchen requires an isolated synthetic API', () => {
   const kitchen = {...valid, NODE_ENV:'test', TAUKEI_STAFF_CATALOG:'enabled',
     TAUKEI_CASH_LAB:'synthetic', AUTH_COOKIE_SECURE:'true', TAUKEI_PRACTICE_KITCHEN:'enabled'}
   checkProduction(kitchen)
+  checkProduction({...kitchen, AUTH_COOKIE_SECURE:" TRUE "})
+  assert.throws(()=>checkProduction({...kitchen, AUTH_COOKIE_SECURE:" false "}), /Practice kitchen/)
   assert.throws(()=>checkProduction(kitchen,true), /Practice kitchen/)
   for (const key of ['NODE_ENV','TAUKEI_STAFF_CATALOG','TAUKEI_CASH_LAB','AUTH_COOKIE_SECURE','TAUKEI_MTLS_PINS'])
     assert.throws(()=>checkProduction({...kitchen,[key]:undefined}), /Practice kitchen/)

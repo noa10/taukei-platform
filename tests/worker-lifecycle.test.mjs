@@ -158,3 +158,23 @@ test("failed spawn is reported rather than accepted as an exit", async () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("stop waits for closed pipes and decodes split UTF-8", {
+  skip: POSIX ? false : "requires catchable POSIX SIGTERM",
+}, async () => {
+  await withWorker(`
+    process.on('SIGTERM', () => {
+      for (const stream of [process.stdout, process.stderr]) stream.write(Buffer.from([0x82, 0xac]))
+      clearInterval(timer)
+    })
+    const timer = setInterval(() => {}, 1000)
+    console.log('ready')
+    for (const stream of [process.stdout, process.stderr]) stream.write(Buffer.from([0xe2]))
+  `, async child => {
+    let closed = false
+    child.child.once("close", () => { closed = true })
+    await child.stop()
+    assert.ok(closed)
+    assert.equal(child.output().trim(), "ready\n€€")
+  })
+})

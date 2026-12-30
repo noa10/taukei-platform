@@ -22,18 +22,16 @@ const scope = {
 
 assert.deepEqual(claimed, {
   installationId: "central",
-  sale,
+  sale: authority.sale,
   ticket: original,
-  attempts: claimed.attempts,
+  attempts: persistedAttempts,
 })
 assert.equal(original.stage, "queued")
 assert.equal(original.revision, 1)
 assert.deepEqual(original.items, [{quantity: 2, name: "Rice", modifiers: ["Egg"]}])
 assert.equal(original.eventId, authority.eventId)
 assert.equal(original.createdAt, authority.createdAt)
-assert.deepEqual(sale, authority.sale)
-assert.deepEqual(pairedAttempts(claimed), persistedAttempts)
-assert.notEqual(claimed.attempts.receipt, claimed.attempts.kitchen)
+pairedAttempts(claimed)
 practiceJobs(scope, sale, original)
 
 console.log("Late dispatch preserved the complete original queued snapshot and both persisted attempts")

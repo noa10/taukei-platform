@@ -26,14 +26,14 @@ export function startBoundedProcess({
   })
   let output = ""
   const collect = chunk => { output += chunk }
-  child.stdout.on("data", collect)
-  child.stderr.on("data", collect)
+  child.stdout.setEncoding("utf8").on("data", collect)
+  child.stderr.setEncoding("utf8").on("data", collect)
 
   let exited
   const operationErrors = []
   let resolveSpawnError
   const spawnErrorPromise = new Promise(resolve => { resolveSpawnError = resolve })
-  const exitPromise = new Promise(resolve => {
+  const closePromise = new Promise(resolve => {
     child.on("error", error => {
       operationErrors.push(error)
       if (child.pid === undefined) {
@@ -42,7 +42,9 @@ export function startBoundedProcess({
     })
     child.once("exit", (code, signal) => {
       exited = { code, signal }
-      resolve(exited)
+    })
+    child.once("close", (code, signal) => {
+      resolve({ code, signal })
     })
   })
 
@@ -93,19 +95,20 @@ export function startBoundedProcess({
         shutdownFailure = new Error(`${label} could not receive SIGTERM`)
       } else {
         try {
-          result = await within(exitPromise, shutdownMs, `${label} did not stop within ${shutdownMs}ms`)
+          result = await within(closePromise, shutdownMs, `${label} did not stop within ${shutdownMs}ms`)
         } catch (error) {
           shutdownFailure = error
         }
       }
 
+      if (!result && exited) throw shutdownFailure
       if (!result) {
         let killFailure
         if (!sendSignal("SIGKILL")) {
           killFailure = new Error(`${label} could not receive SIGKILL`)
         }
         try {
-          result = await within(exitPromise, killMs, `${label} did not exit after SIGKILL`)
+          result = await within(closePromise, killMs, `${label} did not exit after SIGKILL`)
         } catch (error) {
           throw new Error(`${label} termination was not verified after ${describe({ code: null, signal: "SIGKILL" })}: ${
             killFailure?.message ?? error.message

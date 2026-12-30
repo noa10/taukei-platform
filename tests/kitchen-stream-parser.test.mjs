@@ -39,3 +39,20 @@ test("fragmented delivery commits only completed pushes and keeps the parse erro
   assert.ok(error instanceof SyntaxError)
   assert.throws(() => parser.push(ready), caught => caught === error)
 })
+
+test("comments do not hide event fields", () => {
+  const parser = createKitchenEventStreamParser()
+  assert.deepEqual(parser.push(": ping\n\n: next\n" + ready), createKitchenEventStreamParser().push(ready))
+  parser.finish()
+})
+
+for (const frame of ["event: ready\n\n", "data: {}\n\n", ready.slice(0, -1)]) {
+  test(`rejects incomplete frame ${JSON.stringify(frame)}`, () => {
+    const parser = createKitchenEventStreamParser()
+    assert.throws(() => {
+      parser.push(frame)
+      parser.finish()
+    }, SyntaxError)
+    assert.throws(() => parser.push(ready), SyntaxError)
+  })
+}

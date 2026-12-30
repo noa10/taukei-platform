@@ -12,6 +12,7 @@ test("every cleanup runs and preserves primary and cleanup errors", async () => 
     () => { calls.push("grant") },
   ], primary), error => {
     assert.ok(error instanceof AggregateError)
+    assert.match(error.message, /publication failed.*worker did not stop/)
     assert.deepEqual(error.errors, [primary, stop])
     return true
   })
@@ -25,4 +26,11 @@ test("grant restoration runs even when worker shutdown fails", async () => {
     () => { calls.push("grant") },
   ]), /shutdown failed/)
   assert.deepEqual(calls, ["worker", "grant"])
+})
+
+test("multiple cleanup messages survive aggregation", async () => {
+  await assert.rejects(cleanupResources([
+    () => { throw new Error("stop failed") },
+    () => { throw new Error("restore failed") },
+  ]), /stop failed.*restore failed/)
 })
