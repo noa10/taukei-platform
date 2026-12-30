@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; form-action 'none'; base-uri 'none'">
+  <link rel="icon" href="/tauke-receipt-icon.svg">
+  <link rel="stylesheet" href="/src/shift.css">
+  <title>Shift guide · Tauke</title>
+</head>
+<body>
+<main id="shift-guide" hidden>
+  <img src="/tauke-receipt-logo.svg" width="124" alt="Tauke">
+  <h1>Run a practice shift</h1>
+  <p>Follow one order from the till to the daily report. Use the site’s temporary token for each role and sign out before switching. No real cash.</p>
+  <ol>
+    <li><a href="/">
+      <small>01 · CASHIER</small><h2>Ring up a sale</h2>
+      <span>Connect to the open shift. Use the RM20 note for the RM15 meal and check the RM5 change. Note the order number for the kitchen.</span>
+      <strong>Open till <span aria-hidden="true">→</span></strong>
+    </a></li>
+    <li><a href="/kitchen.html">
+      <small>02 · KITCHEN</small><h2>Prepare the order</h2>
+      <span>Find the new ticket, start preparing it and mark it ready. Check the order number before handing it over.</span>
+      <strong>Open kitchen <span aria-hidden="true">→</span></strong>
+    </a></li>
+    <li><a href="/manager.html">
+      <small>03 · MANAGER</small><h2>Check the sale</h2>
+      <span>Choose the business date in Kuala Lumpur time. Check the daily totals for one more sale, RM20 received and RM5 change. Only use checkout lookup for a payment under review.</span>
+      <strong>View sales <span aria-hidden="true">→</span></strong>
+    </a></li>
+  </ol>
+  <section>
+    <small>RECEIPT RECOVERY</small>
+    <h2>Still checking payment?</h2>
+    <p>Stay on the till and check the original payment. If the sale needs review, keep the checkout ID for the manager. Don’t ring it up twice.</p>
+  </section>
+</main>
+<script type="module" src="/src/staff-entry.ts"></script>
+</body>
+</html>

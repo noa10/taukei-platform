@@ -16,7 +16,7 @@
           <img class="brand-wordmark" src="/tauke-receipt-logo.svg" alt="Tauke" width="381.6" height="93.2">
         </div>
         <div class="topbar-meta">
-          <a href="/manager.html" class="pos-badge">Manager sales</a>
+          <a id="manager-sales" hidden class="pos-badge">Manager sales</a>
           <span class="shift-chip"><span class="shift-dot" aria-hidden="true"></span> Open shift · <code>shift-synthetic-001</code></span>
           <div id="connection" class="connection pos-badge" data-status="loading" role="status" aria-live="polite">
             <span class="connection-dot" aria-hidden="true"></span>
@@ -28,9 +28,9 @@
 
       <main class="till-layout">
         <section class="bill-panel" aria-labelledby="order-title">
-          <p class="eyebrow">Single-plate counter</p>
-          <h1 id="order-title">Nasi lemak,<br><em>settled simply.</em></h1>
-          <p class="lede">One RM15 plate, one cash payment, and a receipt that comes back even when the reply goes missing.</p>
+          <p class="eyebrow">Cashier · Practice only</p>
+          <h1 id="order-title">Counter order</h1>
+          <p class="lede">Check the order, then connect at the cash desk. Use practice cash only.</p>
 
           <article class="order-ticket pos-ticket" aria-label="Order summary">
             <div class="order-ticket-head">
@@ -58,19 +58,9 @@
               <output id="order-total-value" class="total-value pos-amount" aria-label="Total due RM15.00">RM15.00</output>
             </div>
           </article>
-
-          <div class="shift-strip">
-            <span><strong>Open shift</strong><code>shift-synthetic-001</code></span>
-            <span class="fixture-note">Synthetic menu fixture</span>
-          </div>
-
-          <aside class="scope-note">
-            <h3>What this till covers</h3>
-            <p>Cash sale and recovery for one RM15 plate. Menu management, shift opening, the reporting API and Docker Compose remain separate checks.</p>
-          </aside>
         </section>
 
-        <section id="checkout-card" class="checkout-panel" aria-labelledby="checkout-title">
+        <section id="checkout-card" tabindex="-1" class="checkout-panel" aria-labelledby="checkout-title">
           <div class="panel-head">
             <div>
               <p class="eyebrow">Checkout</p>

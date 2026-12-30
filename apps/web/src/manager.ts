@@ -1,4 +1,4 @@
-import "./staff-entry"
+import {handoff} from "./staff-entry"
 import "./manager.css"
 import {createCashierApi} from "./api"
 import {formatSen} from "./money"
@@ -26,6 +26,7 @@ function lock(reason=""){
   active=undefined
   clearTimeout(expiry)
   bearer=""
+  handoff("")
   input("token").value=""
   clearReceipt()
   el("updated").textContent=""
@@ -241,12 +242,14 @@ async function review(action:"refresh"|"export"|"lookup"){
   }
 }
 
+handoff("")
 el("login").onsubmit=event=>{
   event.preventDefault()
   if(active)return
   bearer=input("token").value.trim()
   input("token").value=""
   if(!bearer)return
+  handoff("Sign out before switching roles.")
   expiry=window.setTimeout(()=>lock("Session ended. Sign in again."),5*60*1000)
   day.value=businessDay(new Date())
   void review("refresh")
