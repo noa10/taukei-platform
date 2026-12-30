@@ -2,7 +2,7 @@ import "./staff-entry"
 import "./station.css"
 import {formatSen,parseStationCash} from "./money"
 
-import {verifiedLines,type Product,type Line} from "./station-quote"
+import {estimateTicket,maxLines,maxModifiers,maxQuantity,verifiedLines,type Product,type Line} from "./station-quote"
 const el=(id:string)=>document.getElementById(id)!
 const input=(id:string)=>el(id) as HTMLInputElement
 const site=import.meta.env.VITE_TAUKEI_INSTALLATION_ID
@@ -10,6 +10,7 @@ const quote=el("quote") as HTMLButtonElement
 const connect=el("connect") as HTMLButtonElement
 let bearer="", shift="", requestId="", epoch=0
 let products:Product[]=[], cart:Line[]=[]
+let category="", editing:Line|null=null
 let expiry:number|undefined
 let total=0, deadline=0
 const recoveryKey="taukei.quote."+site
@@ -18,7 +19,14 @@ const lab=import.meta.env.VITE_TAUKEI_CASH_LAB==="synthetic"
 const practice=el("practice") as HTMLButtonElement
 const pendingKey=recoveryKey+".pending"
 const amountsKey=pendingKey+".amounts"
+const openingOptions=el("openingOptions") as HTMLFieldSetElement
+const openShift=input("openShift")
+const opening=input("opening")
 if(lab){
+  openShift.onchange=()=>{
+    el("openingLabel").hidden=!openShift.checked
+    connect.textContent=openShift.checked?"Open practice shift and connect":"Connect to outlet"
+  }
   practice.hidden=false
   el("mode").textContent="Practice sales use a test database."
 }
@@ -57,11 +65,19 @@ function reset(){
   el("confirmation").hidden=true
   el("result").textContent=el("summary").textContent=""
   bearer=shift=requestId=""
+  category=""
+  editing=null
   products=[]
   cart=[]
   for(const id of ["token","shift","search"])input(id).value=""
-  for(const id of ["products","lines","notice","total","shiftLabel"])el(id).replaceChildren()
+  for(const id of ["categories","estimate","products","lines","notice","total","shiftLabel"])el(id).replaceChildren()
   el("workspace").hidden=el("lock").hidden=true
+  input("shift").disabled=false
+  openShift.checked=false
+  opening.value=""
+  el("openingLabel").hidden=true
+  connect.textContent="Connect to outlet"
+  openingOptions.hidden=openingOptions.disabled=!lab||!!sessionStorage.getItem(recoveryKey)||!!sessionStorage.getItem(pendingKey)
   el("login").hidden=connect.disabled=false
 }
 async function call(body?:object,path="/quote"){
@@ -84,7 +100,12 @@ function ticket(keep=false){
     requestId=""
   }
   el("notice").replaceChildren()
-  quote.disabled=!cart.length
+  let estimate:ReturnType<typeof estimateTicket>|undefined
+  try{estimate=estimateTicket(cart,products)}catch{
+    el("notice").textContent="Ticket exceeds the supported amount or contains an unavailable choice. Edit or remove items."
+  }
+  el("estimate").textContent=cart.length&&estimate?"Estimated total · "+formatSen(estimate.totalSen):""
+  quote.disabled=!estimate?.totalSen||!!editing
   quote.textContent="Check price"
   const lines=el("lines")
   lines.textContent=cart.length?"":"Choose an item to start."
@@ -97,49 +118,85 @@ function ticket(keep=false){
     for(const delta of [-1,1]){
       const b=button(delta===1?"+":"−",()=>{line.quantity+=delta;ticket()}) as HTMLButtonElement
       b.setAttribute("aria-label",(delta===1?"Increase ":"Decrease ")+description)
-      b.disabled=delta===1?line.quantity>=99:line.quantity<=1
+      b.disabled=!!editing||(delta===1?line.quantity>=maxQuantity:line.quantity<=1)
       controls.append(b)
     }
     const remove=button("Remove",()=>{cart.splice(index,1);ticket()})
     remove.setAttribute("aria-label","Remove "+description)
-    row.append(node("span",line.quantity+" × "+description),controls,remove)
+    row.append(node("span",line.quantity+" × "+description))
+    if(estimate)row.append(node("strong",formatSen(estimate.lineTotals[index])))
+    if(product.modifiers.length){
+      const edit=button("Edit",()=>{
+        editing=line
+        ticket()
+        menu()
+        el("products").querySelector("input")?.focus()
+      })
+      edit.setAttribute("aria-label","Edit "+description)
+      edit.toggleAttribute("disabled",!!editing)
+      controls.append(edit)
+    }
+    remove.toggleAttribute("disabled",!!editing)
+    row.append(controls,remove)
     lines.append(row)
   })
 }
 function menu(){
+  el("browse").hidden=!!editing
+  const categories=el("categories")
+  categories.replaceChildren()
+  for(const name of new Set(["",...products.map(p=>p.category||"General")])){
+    const filter=button(name||"All items",()=>{category=name;menu()})
+    filter.setAttribute("aria-pressed",String(name===category))
+    categories.append(filter)
+  }
   const list=el("products")
   list.replaceChildren()
   for(const p of products){
-    if(!p.name.toLowerCase().includes(input("search").value.trim().toLowerCase()))continue
+    if(editing){
+      if(editing.productId!==p.id)continue
+    }else if((category&&category!==(p.category||"General"))||
+      !p.name.toLowerCase().includes(input("search").value.trim().toLowerCase()))continue
     const card=node("article","")
     const heading=node("div","","row")
     heading.append(node("strong",p.name),node("span",formatSen(p.priceSen)))
-    card.append(heading)
+    card.append(node("small",editing?`Editing ${editing.quantity} ×`:(p.category||"General")),heading)
     for(const m of p.modifiers){
       const label=node("label",m.name+" +"+formatSen(m.priceSen))
       const box=document.createElement("input")
       box.type="checkbox"
       box.setAttribute("aria-label",p.name+" + "+m.name+" "+formatSen(m.priceSen))
       box.value=m.id
+      box.checked=editing?.modifiers.includes(m.id)??false
+      box.disabled=m.available===false||p.available===false
       label.prepend(box)
       card.append(label)
     }
-    const add=button("Add to ticket",()=>{
+    const add=button(editing?"Save changes":"Add to ticket",()=>{
       const modifiers=Array.from(card.querySelectorAll<HTMLInputElement>(":checked"),b=>b.value)
-      const line=cart.find(l=>l.productId===p.id&&JSON.stringify(l.modifiers)===JSON.stringify(modifiers))
-      if(modifiers.length>10||(line?line.quantity>=99:cart.length>=50)){
+      const line=cart.find(l=>l!==editing&&l.productId===p.id&&JSON.stringify(l.modifiers)===JSON.stringify(modifiers))
+      const quantity=editing?.quantity??1
+      if(modifiers.length>maxModifiers||(line?line.quantity+quantity>maxQuantity:!editing&&cart.length>=maxLines)){
         el("notice").textContent="Ticket limit reached. Reduce the selection."
         return
       }
-      if(line)line.quantity++
-      else cart.push({productId:p.id,quantity:1,modifiers})
+      if(line){
+        line.quantity+=quantity
+        if(editing)cart.splice(cart.indexOf(editing),1)
+      }else if(editing)editing.modifiers=modifiers
+      else cart.push({productId:p.id,quantity,modifiers})
+      if(editing){editing=null;menu()}
       ticket()
     })
-    add.setAttribute("aria-label","Add to ticket · "+p.name)
+    if(p.available===false){
+      add.textContent="Unavailable"
+      add.setAttribute("disabled","")
+    }else if(!editing)add.setAttribute("aria-label","Add to ticket · "+p.name)
     card.append(add)
+    if(editing)card.append(button("Cancel edit",()=>{editing=null;menu();ticket()}))
     list.append(card)
   }
-  if(!list.childElementCount)list.textContent="No matching items."
+  if(!list.childElementCount)list.textContent=products.length?"No matching items.":"No items available at this outlet."
 }
 async function price(restoring:boolean){
   if(restoring)recover.disabled=true
@@ -166,6 +223,7 @@ async function price(restoring:boolean){
     el("calculator").hidden=false
     quote.disabled=true
     quote.textContent="Price confirmed"
+    el("estimate").replaceChildren()
     el("total").textContent="Quoted total · "+formatSen(q.totalSen)
     expiry=window.setTimeout(()=>ticket(),deadline-Date.now())
   }catch(error){
@@ -246,6 +304,7 @@ el("next").onclick=()=>{
   sessionStorage.removeItem(pendingKey)
   sessionStorage.removeItem(amountsKey)
   cart=[]
+  menu()
   ticket()
   el("confirmation").hidden=true
   el("workspace").hidden=false
@@ -258,9 +317,24 @@ el("login").onsubmit=async e=>{
   bearer=input("token").value.trim()
   input("token").value=""
   shift=input("shift").value
+  const openingRequested=lab&&!openingOptions.disabled&&openShift.checked
+  const openingSen=parseStationCash(opening.value)
+  if(openingRequested&&(openingSen===null||openingSen>99999999)){
+    bearer=shift=""
+    connect.disabled=false
+    el("notice").textContent="Enter an opening float from RM0.00 to RM999,999.99 and re-enter your token."
+    return
+  }
+  openingOptions.disabled=input("shift").disabled=true
   try{
     const data=await call()
     if(current!==epoch)return
+    if(openingRequested){
+      if(sessionStorage.getItem(recoveryKey)||sessionStorage.getItem(pendingKey))throw Error("recovery")
+      const result=await call({shiftId:shift,openingSen},"/open")
+      if(current!==epoch)return
+      if(result.shiftId!==shift||result.openingSen!==openingSen||result.practice!==true||result.status!=="open")throw Error("opening")
+    }
     products=data.products
     menu()
     requestId=sessionStorage.getItem(recoveryKey)??""
@@ -275,8 +349,16 @@ el("login").onsubmit=async e=>{
       requestId=sessionStorage.getItem(pendingKey)!
       await confirmSale()
     }
-  }catch{
+  }catch(error){
     if(current!==epoch)return
+    if(openingRequested){
+      bearer=shift=""
+      openingOptions.disabled=input("shift").disabled=connect.disabled=false
+      el("notice").textContent=error instanceof Error&&error.message==="409"
+        ?"Shift conflict. Check the original shift ID and opening float."
+        :"Practice opening unconfirmed. Re-enter your token and retry with the same shift ID and float."
+      return
+    }
     reset()
     el("notice").textContent="Menu unavailable. Check staff access and station enrollment."
   }

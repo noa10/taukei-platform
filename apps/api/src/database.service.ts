@@ -261,7 +261,7 @@ export class DatabaseService implements OnModuleDestroy {
               AND p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, public, pg_temp']
               AND p.provolatile='v' AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
               AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')
-                ='387064d0e54df6cc37b1cf3932e5c47084cafdc64098bd5eaeacbf0e31e9cf38'
+                ='8814d03caff25a7d9b15c6e8f12890b729f46db98fd5d4c1e007b5b6ed05420b'
           )` : ""}
           ${catalog ? `
           AND EXISTS (
@@ -278,7 +278,7 @@ export class DatabaseService implements OnModuleDestroy {
               AND p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, public']
               AND p.provolatile='v' AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
               AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')
-                ='c0d7fc194315ec78bc9e03c2d812c847906359037246c0892945185225e2ad94'
+                ='b15d026823ff855784ea6aa3943763196c63dcfad57882eb9a9529660501e528'
           )
           AND EXISTS (
             SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('public.station_command(text,text,text,integer,text,text,jsonb)')

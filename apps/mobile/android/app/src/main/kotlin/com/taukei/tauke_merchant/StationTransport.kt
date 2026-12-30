@@ -16,7 +16,7 @@ internal object StationTransport {
     private val chainLocks = ConcurrentHashMap<String, Any>()
 
     fun post(root: File, site: String, host: String, op: String, bearer: String, body: ByteArray, started: Long): String {
-        require(op in setOf("catalog", "enroll", "quote", "practice", "receipt", "reconcile", "dispatch"))
+        require(op in setOf("catalog", "enroll", "quote", "open", "practice", "receipt", "reconcile", "dispatch"))
         val requestLine = if (op == "catalog") "GET /api/v1/catalog" else "POST /api/v1/catalog/$op"
         val payload = if (op == "catalog") byteArrayOf() else body
         require(bearer.matches(Regex("[A-Za-z0-9._-]{1,8192}")) && body.size <= 65536)

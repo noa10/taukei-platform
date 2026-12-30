@@ -19,7 +19,7 @@ BEGIN
     'tables',COALESCE((SELECT jsonb_agg(label ORDER BY label)
       FROM dining_tables WHERE outlet_id=scope->>'outletId'),'[]'),
     'products',COALESCE((SELECT jsonb_agg(jsonb_build_object(
-      'id',i.id,'name',i.name,'priceSen',i.price_sen,
+      'id',i.id,'name',i.name,'category',p.category,'priceSen',i.price_sen,
       'modifiers',COALESCE((SELECT jsonb_agg(jsonb_build_object(
         'id',m.id,'name',m.name,'priceSen',m.price_sen) ORDER BY m.id)
         FROM product_modifiers pm JOIN modifiers m ON m.id=pm.modifier_id

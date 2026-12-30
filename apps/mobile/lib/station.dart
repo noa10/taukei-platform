@@ -9,7 +9,11 @@ import 'release_profile.dart';
 /// Original checkout values retained by the caller before submission.
 typedef PracticeAmounts = ({int totalSen, int tenderedSen});
 typedef MenuOption = ({String id, String name, int price});
-typedef MenuProduct = ({MenuOption item, List<MenuOption> options});
+typedef MenuProduct = ({
+  String category,
+  MenuOption item,
+  List<MenuOption> options,
+});
 typedef PracticeReceipt = ({String receiptId, int totalSen, int changeSen});
 
 /// Qualification only. No settlement or automatic retries.
@@ -87,6 +91,34 @@ class StationClient {
     return result;
   }
 
+  Future<void> openPractice(
+    String bearer,
+    String shiftId,
+    int openingSen,
+  ) async {
+    if (const String.fromEnvironment('TAUKEI_CASH_LAB') != 'synthetic') {
+      throw const FormatException('Practice disabled');
+    }
+    if (bearer.trim().isEmpty ||
+        !_shift.hasMatch(shiftId) ||
+        openingSen < 0 ||
+        openingSen > 99999999) {
+      throw const FormatException('Invalid practice opening');
+    }
+    final result = await _send(bearer, 'open', {
+      'shiftId': shiftId,
+      'openingSen': openingSen,
+    });
+    if (result['outletId'] != 'outlet-${profile.installation}' ||
+        result['shiftId'] != shiftId ||
+        result['openingSen'] is! int ||
+        result['openingSen'] != openingSen ||
+        result['practice'] != true ||
+        result['status'] != 'open') {
+      throw const FormatException('Unconfirmed practice opening');
+    }
+  }
+
   Future<List<({String name, int price})>> catalog(String bearer) async => [
     for (final product in await menu(bearer))
       (name: product.item.name, price: product.item.price),
@@ -119,10 +151,19 @@ class StationClient {
     for (final raw in data['products'] as List) {
       final item = parse(raw, ids);
       final options = <String>{};
-      if (raw['modifiers'] is! List || item.price == 0) {
+      final category = raw.containsKey('category')
+          ? raw['category']
+          : 'General';
+      if (category is! String ||
+          category.trim().isEmpty ||
+          category.runes.length > 48 ||
+          RegExp(r'[\x00-\x1f\x7f]').hasMatch(category) ||
+          raw['modifiers'] is! List ||
+          item.price == 0) {
         throw const FormatException('Invalid product');
       }
       products.add((
+        category: category.trim(),
         item: item,
         options: [
           for (final option in raw['modifiers'] as List) parse(option, options),
@@ -436,7 +477,15 @@ class StationClient {
     String requestId,
     String shiftId,
     List<Map<String, dynamic>> items,
-  ) async {
+  ) async => (await quoteDetails(bearer, requestId, shiftId, items)).total;
+
+  Future<({int total, DateTime expiry, Object? lines})> quoteDetails(
+    String bearer,
+    String requestId,
+    String shiftId,
+    List<Map<String, dynamic>> items, {
+    DateTime Function()? now,
+  }) async {
     final result = await _send(bearer, 'quote', {
       'requestId': requestId,
       'shiftId': shiftId,
@@ -453,9 +502,9 @@ class StationClient {
         total <= 0 ||
         !_money(total) ||
         expiry == null ||
-        !expiry.isAfter(DateTime.now())) {
+        !expiry.isAfter(now?.call() ?? DateTime.now())) {
       throw const FormatException('Quote unavailable');
     }
-    return total;
+    return (total: total, expiry: expiry, lines: result['items']);
   }
 }

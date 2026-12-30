@@ -7,7 +7,54 @@ import 'station.dart';
 const practiceEnabled =
     String.fromEnvironment('TAUKEI_CASH_LAB') == 'synthetic';
 
-String money(int sen) => 'RM ${(sen / 100).toStringAsFixed(2)}';
+String decimal(int sen) =>
+    '${sen ~/ 100}.${(sen % 100).toString().padLeft(2, '0')}';
+String money(int sen) => 'RM ${decimal(sen)}';
+
+class _Line {
+  _Line(this.product);
+  final MenuProduct product;
+  int quantity = 1;
+  final selected = <String>{};
+  Iterable<MenuOption> get options =>
+      product.options.where((o) => selected.contains(o.id));
+  bool matches(dynamic raw) {
+    if (raw is! Map ||
+        raw['id'] != product.item.id ||
+        raw['name'] != product.item.name ||
+        raw['quantity'] is! int ||
+        raw['quantity'] != quantity ||
+        raw['priceSen'] is! int ||
+        raw['priceSen'] != product.item.price ||
+        raw['lineSen'] is! int ||
+        raw['lineSen'] != subtotal) {
+      return false;
+    }
+    final mods = raw['modifiers'];
+    final remaining = {for (final o in options) o.id: o};
+    if (mods is! List || mods.length != selected.length) return false;
+    for (final m in mods) {
+      if (m is! Map) return false;
+      final o = remaining.remove(m['id']);
+      if (o == null ||
+          m['name'] != o.name ||
+          m['priceSen'] is! int ||
+          m['priceSen'] != o.price) {
+        return false;
+      }
+    }
+    return remaining.isEmpty;
+  }
+
+  int get subtotal =>
+      quantity *
+      options.fold<int>(product.item.price, (sum, o) => sum + o.price);
+  Map<String, dynamic> get request => {
+    'productId': product.item.id,
+    'quantity': quantity,
+    'modifiers': selected.toList(),
+  };
+}
 
 Future<Database> openPracticeJournal() => openDatabase(
   'taukei-practice.db',
@@ -24,7 +71,9 @@ class PracticeCounter extends StatefulWidget {
     this.menu, {
     super.key,
     this.journal,
+    this.now,
   });
+  final DateTime Function()? now;
   final Database? journal;
   final StationClient station;
   final String staff;
@@ -38,11 +87,16 @@ class _CounterState extends State<PracticeCounter>
   @override
   bool get wantKeepAlive => true;
   final shift = TextEditingController();
+  final opening = TextEditingController();
+  bool showOpening = false;
+  bool retryOpening = false;
   final tender = TextEditingController();
-  final quantities = <String, int>{};
-  final extras = <String, Set<String>>{};
+  late List<MenuProduct> menu = widget.menu;
+  final lines = <_Line>[];
+  String? category;
   String message = '';
   String? quote;
+  late DateTime expires;
   int total = 0;
   bool busy = true;
   bool ready = false;
@@ -62,6 +116,7 @@ class _CounterState extends State<PracticeCounter>
   @override
   void dispose() {
     shift.dispose();
+    opening.dispose();
     tender.dispose();
     super.dispose();
   }
@@ -113,16 +168,37 @@ class _CounterState extends State<PracticeCounter>
     }
   }
 
-  int subtotal(MenuProduct product) {
-    final selected = extras[product.item.id];
-    final unit = product.options
-        .where((option) => selected?.contains(option.id) == true)
-        .fold(product.item.price, (sum, option) => sum + option.price);
-    return unit * (quantities[product.item.id] ?? 0);
+  int get estimate => lines.fold(0, (sum, line) => sum + line.subtotal);
+
+  Future<void> openShift() async {
+    final id = shift.text.trim();
+    if (!RegExp(r'^[a-zA-Z0-9_-]{1,100}$').hasMatch(id)) {
+      message = 'Enter a valid shift ID.';
+      return;
+    }
+    if (!RegExp(r'^[0-9]{1,8}$').hasMatch(opening.text)) {
+      message = 'Enter whole sen from 0 to 99999999.';
+      return;
+    }
+    final sen = int.parse(opening.text);
+    try {
+      await widget.station.openPractice(widget.staff, id, sen);
+    } on Exception {
+      retryOpening = true;
+      message = 'Opening unconfirmed. Retry with the same shift ID and float.';
+      return;
+    }
+    if (!mounted) return;
+    resetOpening();
+    message = 'Practice shift $id open with ${money(sen)}.';
   }
 
-  int get estimate =>
-      widget.menu.fold(0, (sum, product) => sum + subtotal(product));
+  void resetOpening() {
+    retryOpening = false;
+    showOpening = false;
+    opening.clear();
+    message = '';
+  }
 
   Future<void> verify() async {
     final shiftId = shift.text.trim();
@@ -131,27 +207,26 @@ class _CounterState extends State<PracticeCounter>
       return;
     }
     final request = const Uuid().v4();
-    final items = [
-      for (final entry in quantities.entries)
-        {
-          'productId': entry.key,
-          'quantity': entry.value,
-          'modifiers': extras[entry.key]?.toList() ?? <String>[],
-        },
-    ];
-    final amount = await widget.station.quote(
+    final items = [for (final line in lines) line.request];
+    final result = await widget.station.quoteDetails(
       widget.staff,
       request,
       shiftId,
       items,
+      now: widget.now,
     );
     if (!mounted) return;
-    if (amount != estimate) {
-      message = 'Prices changed. Sign in again to refresh the menu.';
+    final raw = result.lines;
+    if (result.total != estimate ||
+        raw is! List ||
+        raw.length != lines.length ||
+        lines.asMap().entries.any((e) => !e.value.matches(raw[e.key]))) {
+      message = 'Prices changed. Clear the ticket and refresh availability.';
       return;
     }
     quote = request;
-    total = amount;
+    total = result.total;
+    expires = result.expiry;
   }
 
   int? get entered {
@@ -185,6 +260,12 @@ class _CounterState extends State<PracticeCounter>
   }
 
   Future<void> pay() async {
+    if (!expires.isAfter(widget.now?.call() ?? DateTime.now())) {
+      quote = null;
+      tender.clear();
+      message = 'Quote expired. Verify the ticket again.';
+      return;
+    }
     final profile = widget.station.profile;
     final record = {
       'slot': 1,
@@ -249,15 +330,36 @@ class _CounterState extends State<PracticeCounter>
     closed = false;
     pending = null;
     quote = null;
-    quantities.clear();
-    extras.clear();
+    lines.clear();
+    category = null;
     tender.clear();
   }
 
   Widget productRow(MenuProduct product) {
+    final variants = lines.where(
+      (line) => line.product.item.id == product.item.id,
+    );
+    if (variants.isEmpty) return lineRow(product, null);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final line in variants) lineRow(product, line),
+        TextButton.icon(
+          onPressed: lines.length >= 50
+              ? null
+              : () => setState(() => lines.add(_Line(product))),
+          icon: const Icon(Icons.playlist_add),
+          label: const Text('New line'),
+        ),
+        const Divider(),
+      ],
+    );
+  }
+
+  Widget lineRow(MenuProduct product, _Line? line) {
     final item = product.item;
-    final quantity = quantities[item.id] ?? 0;
-    final selected = extras.putIfAbsent(item.id, () => {});
+    final quantity = line?.quantity ?? 0;
+    final selected = line?.selected ?? const <String>{};
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -284,14 +386,13 @@ class _CounterState extends State<PracticeCounter>
             ),
             IconButton(
               tooltip: 'Remove ${item.name}',
-              onPressed: quantity == 0
+              onPressed: line == null
                   ? null
                   : () => setState(() {
-                      if (quantity == 1) {
-                        quantities.remove(item.id);
-                        selected.clear();
+                      if (line.quantity == 1) {
+                        lines.remove(line);
                       } else {
-                        quantities[item.id] = quantity - 1;
+                        line.quantity--;
                       }
                     }),
               icon: const Icon(Icons.remove_circle_outline),
@@ -299,10 +400,15 @@ class _CounterState extends State<PracticeCounter>
             Text('$quantity'),
             IconButton(
               tooltip: 'Add ${item.name}',
-              onPressed:
-                  quantity >= 99 || quantity == 0 && quantities.length >= 50
+              onPressed: quantity >= 99 || line == null && lines.length >= 50
                   ? null
-                  : () => setState(() => quantities[item.id] = quantity + 1),
+                  : () => setState(() {
+                      if (line == null) {
+                        lines.add(_Line(product));
+                      } else {
+                        line.quantity++;
+                      }
+                    }),
               icon: const Icon(Icons.add_circle_outline),
             ),
           ],
@@ -328,8 +434,10 @@ class _CounterState extends State<PracticeCounter>
                 ),
             ],
           ),
-        if (quantity > 0) amountRow('Line total', subtotal(product)),
-        const Divider(),
+        if (line != null)
+          amountRow('Line total', line.subtotal)
+        else
+          const Divider(),
       ],
     );
   }
@@ -411,13 +519,72 @@ class _CounterState extends State<PracticeCounter>
         ] else if (ready && quote == null) ...[
           TextField(
             controller: shift,
-            decoration: const InputDecoration(labelText: 'Open shift ID'),
+            readOnly: retryOpening,
+            decoration: InputDecoration(
+              labelText: showOpening ? 'Practice shift ID' : 'Open shift ID',
+            ),
           ),
+          if (showOpening) ...[
+            TextField(
+              controller: opening,
+              readOnly: retryOpening,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'Opening float (sen)',
+              ),
+            ),
+            FilledButton(
+              onPressed: () => run(openShift),
+              child: Text(retryOpening ? 'Retry opening' : 'Confirm opening'),
+            ),
+            TextButton(
+              onPressed: () => setState(resetOpening),
+              child: const Text('Cancel opening'),
+            ),
+          ] else
+            TextButton(
+              onPressed: () => setState(() {
+                showOpening = true;
+                message = '';
+              }),
+              child: const Text('Open practice shift'),
+            ),
           const SizedBox(height: 16),
-          if (widget.menu.isEmpty) const Text('No items available'),
-          for (final product in widget.menu) productRow(product),
+          if (lines.isEmpty)
+            TextButton.icon(
+              onPressed: () => run(() async {
+                menu = await widget.station.menu(widget.staff);
+                category = null;
+              }),
+              icon: const Icon(Icons.refresh),
+              label: const Text('Refresh availability'),
+            ),
+          if (menu.isEmpty) const Text('No items available'),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final value in <String?>{
+                null,
+                for (final product in menu) product.category,
+              })
+                ChoiceChip(
+                  label: Text(value ?? 'All items'),
+                  selected: category == value,
+                  onSelected: (_) => setState(() => category = value),
+                ),
+            ],
+          ),
+          for (final product in menu)
+            if (category == null || category == product.category)
+              productRow(product),
+          if (lines.isNotEmpty)
+            Text('${lines.length} / 50 ticket lines · all categories'),
+          if (estimate > 2147483647)
+            const Text('Ticket exceeds the payment limit.'),
           FilledButton(
-            onPressed: quantities.isEmpty ? null : () => run(verify),
+            onPressed: lines.isEmpty || estimate > 2147483647
+                ? null
+                : () => run(verify),
             child: Text('Verify shift and total · ${money(estimate)}'),
           ),
         ] else if (ready) ...[
@@ -431,19 +598,14 @@ class _CounterState extends State<PracticeCounter>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  for (final product in widget.menu)
-                    if (quantities.containsKey(product.item.id)) ...[
-                      amountRow(
-                        '${quantities[product.item.id]} × ${product.item.name}',
-                        subtotal(product),
-                      ),
-                      for (final option in product.options)
-                        if (extras[product.item.id]?.contains(option.id) ==
-                            true)
-                          Text(
-                            '+ ${option.name} · ${money(option.price)} each',
-                          ),
-                    ],
+                  for (final line in lines) ...[
+                    amountRow(
+                      '${line.quantity} × ${line.product.item.name}',
+                      line.subtotal,
+                    ),
+                    for (final option in line.options)
+                      Text('+ ${option.name} · ${money(option.price)} each'),
+                  ],
                   const Divider(),
                   amountRow('Total', total, emphasis: true),
                 ],
@@ -470,9 +632,7 @@ class _CounterState extends State<PracticeCounter>
                     label: Text(amount == total ? 'Exact' : money(amount)),
                     onPressed: () {
                       FocusScope.of(context).unfocus();
-                      setState(
-                        () => tender.text = (amount / 100).toStringAsFixed(2),
-                      );
+                      setState(() => tender.text = decimal(amount));
                     },
                   ),
             ],

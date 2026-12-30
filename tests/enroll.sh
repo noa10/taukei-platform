@@ -52,7 +52,7 @@ DECLARE v integer; data jsonb; bad text;
 BEGIN
   SELECT session_version INTO STRICT v FROM staff;
   data := staff_catalog('central','pos.example.org','owner-central',v);
-  IF data IS DISTINCT FROM '{"installationId":"central","outletId":"outlet-central","tables":["T1"],"products":[{"id":"rice","name":"Rice","priceSen":500,"modifiers":[{"id":"egg","name":"Egg","priceSen":150}]}]}'::jsonb THEN
+  IF data IS DISTINCT FROM '{"installationId":"central","outletId":"outlet-central","tables":["T1"],"products":[{"id":"rice","name":"Rice","category":"General","priceSen":500,"modifiers":[{"id":"egg","name":"Egg","priceSen":150}]}]}'::jsonb THEN
     RAISE EXCEPTION 'Unexpected catalog %',data;
   END IF;
   FOREACH bad IN ARRAY ARRAY['anonymous','site','host','revoked'] LOOP
@@ -157,16 +157,53 @@ expect_status 401 till pos.example.org
 psql -X -v ON_ERROR_STOP=1 <<'SQL'
 INSERT INTO staff(id,display_name,role) VALUES('clerk','Clerk','cashier');
 INSERT INTO outlet_memberships VALUES('clerk','outlet-central','cashier',true);
-INSERT INTO shifts(id,staff_id,opened_at,opening_float_sen,outlet_id)
- VALUES('morning','clerk',now(),0,'outlet-central');
 INSERT INTO menu_items VALUES ('rice','Rice',500,true);
 INSERT INTO outlet_products VALUES ('outlet-central','rice');
 INSERT INTO modifiers VALUES ('egg','Egg',150,true);
 INSERT INTO product_modifiers VALUES ('rice','egg');
 SQL
 node --input-type=module -e "import {token} from '$dir/token.mjs';console.log('Authorization: Bearer '+token(process.env.AUTH_JWT_SECRET,'central','clerk',1))" >"$dir/h"
-endpoint=/quote
 body=(-H 'Content-Type: application/json' --data-binary "@$dir/body")
+opening='{"shiftId":"morning","openingSen":20000}'
+endpoint=/open
+printf %s "$opening" >"$dir/body"
+expect_status 404 till pos.example.org
+if [[ ${CASH_BROWSER_TEST:-} == yes ]]; then
+  stop_child "$api"
+  api=
+  psql -X -v ON_ERROR_STOP=1 -f tests/practice-cash.sql
+  start_child api env NODE_ENV=test TAUKEI_CASH_LAB=synthetic node apps/api/dist/main.js >"$dir/open.log" 2>&1
+  for i in {1..50};do grep -q api_started "$dir/open.log" && break; sleep .1;done
+  grep -q api_started "$dir/open.log"
+  printf %s "${opening/20000/0.5}" >"$dir/body"
+  expect_status 400 till pos.example.org
+  printf %s "$opening" >"$dir/body"
+  expect_status 403 other pos.example.org
+  [[ $(psql -XAtc 'SELECT count(*) FROM shifts') == 0 ]]
+  req till pos.example.org "$dir/op1" >"$dir/status1" & first=$!
+  req till pos.example.org "$dir/op2" >"$dir/status2" & second=$!
+  wait "$first"; wait "$second"
+  [[ $(cat "$dir/status1" "$dir/status2") == 200200 ]]
+  cmp "$dir/op1" "$dir/op2"
+  jq -e '.=={installationId:"central",outletId:"outlet-central",shiftId:"morning",openingSen:20000,practice:true,status:"open"}' "$dir/op1" >/dev/null
+  printf %s "${opening/20000/20001}" >"$dir/body"
+  expect_status 409 till pos.example.org
+  printf %s "${opening/morning/another}" >"$dir/body"
+  expect_status 409 till pos.example.org
+  [[ $(psql -XAtc 'SELECT id,opening_float_sen FROM shifts') == 'morning|20000' ]]
+  stop_child "$api"
+  api=
+  psql -X -v ON_ERROR_STOP=1 -c "REVOKE EXECUTE ON FUNCTION practice_cash(text,text,text,integer,text,text,jsonb) FROM taukei_app"
+  start_child api node apps/api/dist/main.js >"$dir/api.log" 2>&1
+  for i in {1..50};do grep -q api_started "$dir/api.log" && break; sleep .1;done
+  grep -q api_started "$dir/api.log"
+else
+  psql -X -v ON_ERROR_STOP=1 <<'SQL'
+INSERT INTO shifts(id,staff_id,opened_at,opening_float_sen,outlet_id)
+ VALUES('morning','clerk',now(),20000,'outlet-central');
+SQL
+fi
+endpoint=/quote
 cart='{"requestId":"00000000-0000-4000-8000-000000000001","shiftId":"morning","items":[{"productId":"rice","quantity":2,"modifiers":["egg"]}]}'
 printf %s "$cart" >"$dir/body"
 expect_status 200 till pos.example.org
@@ -331,8 +368,8 @@ if [[ ${CASH_BROWSER_TEST:-} == yes ]]; then
   expect_status 404 till pos.example.org
   stop_child "$api"
   api=
-  psql -X -v ON_ERROR_STOP=1 -f tests/practice-cash.sql
   psql -X -v ON_ERROR_STOP=1 -c 'UPDATE station_devices SET revoked=false; UPDATE menu_items SET price_sen=500'
+  psql -X -v ON_ERROR_STOP=1 -c "GRANT EXECUTE ON FUNCTION practice_cash(text,text,text,integer,text,text,jsonb) TO taukei_app"
   witness=$(openssl x509 -in "$dir/other.crt" -noout -fingerprint -sha256|cut -d= -f2)
   start_child api env TAUKEI_MTLS_PINS="$TAUKEI_MTLS_PINS,$witness" NODE_ENV=test TAUKEI_CASH_LAB=synthetic node apps/api/dist/main.js >"$dir/cash.log" 2>&1
   for i in {1..50};do grep -q api_started "$dir/cash.log" && break; sleep .1;done
@@ -555,10 +592,38 @@ JS
   psql -XAt -v ON_ERROR_STOP=1 -c "SELECT t FROM api_kitchen_tickets('central','pos.example.org','clerk',$clerkver,NULL,now()) t WHERE t->>'stage'='queued'" >"$dir/ticket"
   psql -XAt -v ON_ERROR_STOP=1 -v rid=00000000-0000-4000-8000-000000000058 -v pin="$TAUKEI_MTLS_PINS" -f tests/practice-authority.sql >"$dir/second"
   node tests/practice-mixed.mjs "$dir" "$rid"
-  for count in 2599 2600 2601; do
+  # One plain rice and one with egg. Replay the same tender after losing the response.
+  endpoint=/quote
+  printf '%s' '{"requestId":"00000000-0000-4000-8000-000000000059","shiftId":"morning","items":[{"productId":"rice","quantity":1,"modifiers":[]},{"productId":"rice","quantity":1,"modifiers":["egg"]}]}' >"$dir/body"
+  expect_status 200 till pos.example.org
+  endpoint=/practice
+  printf '%s' '{"requestId":"00000000-0000-4000-8000-000000000059","shiftId":"morning","tenderedSen":2000}' >"$dir/body"
+  expect_status 200 till pos.example.org
+  cp "$dir/resp" "$dir/mixed-sale"
+  expect_status 200 till pos.example.org
+  node --input-type=module - "$dir" <<'JS'
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+const read=name=>JSON.parse(readFileSync(`${process.argv[2]}/${name}`))
+const sale=read('mixed-sale')
+assert.deepEqual(read('resp'),sale)
+assert.equal(sale.totalSen,1150)
+assert.deepEqual(sale.lines.map(line=>line.lineTotalSen),[500,650])
+JS
+  [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT worker_complete_event(id,'test') FROM worker_claim_events('central','test',1)") == t ]]
+  for stage in queued preparing; do
+    [[ $(psql -XAtc "SELECT count(*) FROM kitchen_tickets WHERE stage='$stage'") == 2 ]]
+    psql -X -v ON_ERROR_STOP=1 -c "SELECT api_advance_kitchen('central','pos.example.org','clerk',$clerkver,NULL,now(),order_id,revision) FROM kitchen_tickets WHERE stage='$stage'"
+    # Advance publishes an event per order; project both before reading the next stage.
+    for ticket_index in 1 2; do
+      [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT worker_complete_event(id,'test') FROM worker_claim_events('central','test',1)") == t ]]
+    done
+  done
+  [[ $(psql -XAtc "SELECT count(*) FROM kitchen_tickets WHERE stage='ready'") == 3 ]]
+  for count in 23749 23750 23751; do
     verdict=$(psql -XAtq -v ON_ERROR_STOP=1 -v counted="$count" -f tests/practice-count.sql)
     echo "Practice drawer $count sen $verdict"
-    if [[ $count == 2600 ]]; then [[ $verdict == MATCH ]]; else [[ $verdict == HOLD ]]; fi
+    if [[ $count == 23750 ]]; then [[ $verdict == MATCH ]]; else [[ $verdict == HOLD ]]; fi
   done
   psql -X -v ON_ERROR_STOP=1 -f tests/practice-close.sql
   endpoint=/practice
@@ -573,7 +638,7 @@ JS
   endpoint=/dispatch
   dispatch_body "$receipt"
   expect_status 403 till pos.example.org
-  [[ $(psql -XAtc 'SELECT count(*),count(claimed_at) FROM station_print_pairs') == '2|1' ]]
+  [[ $(psql -XAtc 'SELECT count(*),count(claimed_at) FROM station_print_pairs') == '3|1' ]]
   # The inactive-owner close test rotates the session. Exercise both guards.
   cp "$dir/reviewer" "$dir/h"
   inspection receipt "$paper_receipt" complete 401
@@ -585,7 +650,11 @@ JS
 
   # Keep a fresh shift open for two independent database sessions. The real
   # transaction lock must serialize a sale against explicit closure.
-  psql -X -v ON_ERROR_STOP=1 -c "INSERT INTO shifts(id,staff_id,opened_at,opening_float_sen,outlet_id) VALUES('concurrency','clerk',clock_timestamp(),0,'outlet-central')"
+  endpoint=/open
+  printf %s "$opening" >"$dir/body"
+  expect_status 409 till pos.example.org
+  printf %s '{"shiftId":"concurrency","openingSen":0}' >"$dir/body"
+  expect_status 200 till pos.example.org
   endpoint=/quote
   for number in 006 007 008 009 010; do
     quoted=${cart/000001/000$number}
