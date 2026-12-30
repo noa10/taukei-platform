@@ -9,7 +9,11 @@ const [bundle] = await build({configFile:false,logLevel:'error',
 const browser = await chromium.launch({channel:'chrome',headless:true})
 try {
   const page=await browser.newPage()
-  await page.setContent(readFileSync('kitchen.html','utf8').replace(/<script.*<\/script>/,''))
+  const url='http://127.0.0.1:4173/kitchen.html'
+  const body=readFileSync('kitchen.html','utf8').replace(/<script.*<\/script>/,'')
+  await page.route('**/*',route=>route.request().url()===url
+    ? route.fulfill({contentType:'text/html',body}) : route.abort())
+  await page.goto(url)
   await page.evaluate(()=>{
     const scope={installationId:'a',outletId:'test',csrfToken:'test',staffId:'test'}
     window.fetch=async()=>Response.json({...scope,tickets:[]})

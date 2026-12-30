@@ -56,9 +56,10 @@ collect 0
 if (( !failed )); then
   start web pnpm --filter @taukei/web test
   start cleanup bash tests/drill-cleanup.test.sh
-  start android bash tests/android-release-pair.test.sh
+  start android bash -c 'bash tests/android-release-pair.test.sh && bash scripts/android-release.test.sh'
   start node node --test tests/receipt-connector.test.mjs tests/production.test.mjs tests/pilot-rehearsal.test.mjs tests/drill-alert.test.mjs tests/recovery-budget.test.mjs tests/station-upstream.test.mjs tests/close-bounded.test.mjs tests/station-harness.test.mjs tests/kitchen/*.test.mjs
-  for i in 1 2 3 4; do collect "$i"; done
+  start rc bash -c 'bash scripts/rc-start.test.sh && node --test scripts/rc-health.test.mjs scripts/rc-gateway.test.mjs'
+  for ((i=1; i<${#pids[@]}; i++)); do collect "$i"; done
 fi
 check_tree
 cat "$out/summary"

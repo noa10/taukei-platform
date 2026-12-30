@@ -118,12 +118,14 @@ not clear this checkout. There is no supported manual unlock in this drill.
 
 ### Android release pair preflight
 
-From the repository root, put Android SDK build-tools on PATH and supply the independently approved public certificate SHA-256 as 64 hex characters.
+From the repository root, put Android SDK build-tools (`aapt`, `apksigner`), command-line tools (`apkanalyzer`), Python 3.8+ and OpenSSL on PATH. Supply the independently approved public certificate SHA-256 as 64 hex characters.
 
 ```sh
 export APPROVED_PREVIOUS_SHA256 APPROVED_CANDIDATE_SHA256
-bash tests/android-release-pair.sh "$APPROVED_CERT_SHA256" previous.apk candidate.apk
+bash scripts/android-release.sh "$APPROVED_CERT_SHA256" previous.apk candidate.apk
 ```
+
+The wrapper runs `tests/android-release-pair.sh` on private snapshots and inspects both packaged manifests. Each application must explicitly set `android:allowBackup="false"`. Omit `android:testOnly` and `android:debuggable` or set them to literal `false`. A failed inspection, ambiguous application or changed input fails the check. Require exit status zero. Run `bash scripts/android-release.test.sh` and `bash tests/android-release-pair.test.sh` for regression coverage with simulated SDK output.
 
 Set both artifact variables to lowercase SHA-256 values from independently approved build records tied to the two source revisions. Record the source revisions and output hashes. Both APKs must have the merchant application ID, increasing version codes, no debug flag, verified v2 or v3 signatures and the same approved certificate. This check cannot authorize distribution or qualify a signer rotation. It never loads signing keys or installs a package.
 

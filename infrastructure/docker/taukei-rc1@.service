@@ -1,0 +1,17 @@
+[Unit]
+Description=Taukei private synthetic web %i
+After=network.target
+StartLimitBurst=5
+StartLimitIntervalSec=60
+
+[Service]
+WorkingDirectory=%h/taukei-rc1-5a99cbb/web-%i
+ExecStart=/usr/bin/node scripts/rc-gateway.mjs %i
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+UMask=0077
+MemoryMax=192M
+
+[Install]
+WantedBy=default.target
