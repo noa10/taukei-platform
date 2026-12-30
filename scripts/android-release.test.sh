@@ -24,7 +24,7 @@ cat > "$dir/apkanalyzer" <<'EOF'
 attrs='android:allowBackup="false"'
 if [[ $(<"$3") == "$target" ]]; then attrs=$flags; fi
 printf '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application %s/></manifest>\n' "$attrs"
-exit "${status_code:-0}"
+if [[ $status_code != 0 ]]; then echo 'Mock analyzer failed' >&2; exit "$status_code"; fi
 EOF
 chmod +x "$dir/aapt" "$dir/apksigner" "$dir/apkanalyzer"
 pair() { bash scripts/android-release.sh "$1" "$dir/previous.apk" "$dir/candidate.apk"; }
@@ -33,16 +33,30 @@ reject() {
     echo "Unexpected pass for target=$target flags=$flags" >&2
     exit 1
   fi
+  if ! grep -Fxq "$2" "$dir/log"; then
+    echo "Expected diagnostic: $2" >&2
+    cat "$dir/log" >&2
+    exit 1
+  fi
 }
-export target=1 flags='android:allowBackup="false"'
+export status_code=0 target=1 flags='android:allowBackup="false"'
 pair "$signer"
-reject "$APPROVED_PREVIOUS_SHA256"
-status_code=1 reject "$signer"
+reject "$APPROVED_PREVIOUS_SHA256" "Unexpected signing identity"
+(export status_code=1; reject "$signer" "Mock analyzer failed")
 for target in 1 2; do
+  apk=previous.apk
+  if [[ $target == 2 ]]; then apk=candidate.apk; fi
   for flags in '' 'android:allowBackup="true"' 'android:allowBackup="false" android:testOnly="true"' \
     'android:allowBackup="false" android:debuggable="true"' 'android:allowBackup="false" android:testOnly="@bool/test"' \
     'broken' 'android:allowBackup="false"/><application android:allowBackup="false"'; do
-    reject "$signer"
+    case "$flags" in
+      broken) reason="invalid manifest XML" ;;
+      *'<application'*) reason="requires exactly one application" ;;
+      *testOnly*) reason="requires android:testOnly to be false" ;;
+      *debuggable*) reason="requires android:debuggable to be false" ;;
+      *) reason="requires android:allowBackup to be false" ;;
+    esac
+    reject "$signer" "$apk $reason"
   done
 done
 printf 'Android release manifest checks passed\n'

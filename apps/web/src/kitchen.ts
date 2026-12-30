@@ -22,8 +22,10 @@ const empty: Record<Stage, string> = {
 
 class AccessEnded extends Error {}
 class NoSession extends AccessEnded {}
+const accessEnded = "Kitchen access ended. Sign in with a kitchen staff token."
 type Session = { installationId: string; outletId: string; staffId: string; csrfToken: string }
 let session: Session | undefined
+let signedOutConfirmed = false
 let stream: EventSource | undefined
 const recovery = new KitchenRecovery({
   setTimeout: (callback, milliseconds) => window.setTimeout(callback, milliseconds),
@@ -59,6 +61,7 @@ function disconnect() {
 function askForAccess(reason = "", confirmed = false) {
   disconnect()
   session = undefined
+  signedOutConfirmed = confirmed
   handoff(confirmed ? "" : "Reload and verify kitchen access before switching roles.")
   status(confirmed ? "Signed out" : "Access unconfirmed")
   get("site").textContent = ""
@@ -70,7 +73,7 @@ function askForAccess(reason = "", confirmed = false) {
 function lost(error: unknown, current: number) {
   if (recovery.current() !== current) return
   if (error instanceof AccessEnded) {
-    askForAccess("Kitchen access ended. Sign in with a kitchen staff token.")
+    askForAccess(accessEnded)
     return
   }
   disconnect()
@@ -143,6 +146,7 @@ async function advance(ticket: Ticket, button: HTMLButtonElement, current: numbe
 }
 
 async function connect() {
+  signedOutConfirmed = false
   disconnect()
   const current = recovery.current()
   handoff("Checking kitchen access…")
@@ -211,8 +215,9 @@ async function connect() {
       }
     })
   } catch (error) {
-    if (error instanceof NoSession && recovery.current() === current) askForAccess("", true)
-    else lost(error, current)
+    if (error instanceof NoSession && recovery.current() === current) {
+      askForAccess(session ? accessEnded : "", true)
+    } else lost(error, current)
   }
 }
 
@@ -228,13 +233,17 @@ signIn.onsubmit = async event => {
     const snapshot = await request("/kitchen/tickets", { credentials: "omit", headers })
     if (!expected || snapshot.installationId !== expected) throw new AccessEnded()
     const created: Session = await request("/auth/session", { method: "POST", headers })
-    if (!created?.staffId || created.installationId !== expected || created.outletId !== snapshot.outletId || !created.csrfToken) throw new AccessEnded()
+    if (!created?.staffId || created.installationId !== expected || created.outletId !== snapshot.outletId || !created.csrfToken) {
+      // A successful POST may have set a cookie even if the identity cannot be verified.
+      askForAccess("Could not verify the kitchen session. Reload to verify access.")
+      return
+    }
     session = created
     message.textContent = ""
     await connect()
   } catch (error) {
     askForAccess(error instanceof AccessEnded ? "This token does not grant kitchen access here." :
-      "Could not reach the kitchen. Check your connection and try again.")
+      "Could not reach the kitchen. Check your connection and try again.", signedOutConfirmed && error instanceof AccessEnded)
   } finally {
     submit.disabled = false
   }

@@ -1,7 +1,7 @@
 // Private synthetic sites only. Forward the same loopback port over SSH.
 import { createServer, request } from 'node:http';
 import { lstat, readFile, realpath } from 'node:fs/promises';
-import { extname, resolve } from 'node:path';
+import { extname } from 'node:path';
 import { pipeline } from 'node:stream';
 
 const site = process.argv[2];
@@ -14,7 +14,7 @@ const [port, api] = site === 'a' ? [45173, 43101] : [45174, 43102];
 const authority = `${host}:${port}`;
 const origin = `http://${authority}`;
 const cookiePrefix = `taukei_session_${site}=`;
-const dist = resolve('apps/web/dist');
+let dist;
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css',
   '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.txt': 'text/plain' };
 
@@ -24,6 +24,7 @@ async function buildFile(path) {
   return readFile(file);
 }
 try {
+  dist = await realpath('apps/web/dist');
   await buildFile('/index.html');
 } catch {
   console.error('Missing or unsafe apps/web/dist/index.html');

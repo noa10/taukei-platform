@@ -13,7 +13,9 @@ for (const [site, port, api] of [['a', 45173, 43101], ['b', 45174, 43102]]) {
   test(`site ${site} serves only build files and proxies to its own API`, { timeout: 10000 }, async t => {
     const cwd = await mkdtemp(join(tmpdir(), 'rc-test-'));
     t.after(() => rm(cwd, { recursive: true, force: true }));
-    const dist = join(cwd, 'apps/web/dist');
+    const dist = join(cwd, 'build');
+    await mkdir(join(cwd, 'apps/web'), { recursive: true });
+    await symlink(dist, join(cwd, 'apps/web/dist'));
     await mkdir(join(dist, 'assets'), { recursive: true });
     for (const file of ['index.html', 'shift.html', 'assets/main.js', '.env', 'assets/main.js.map']) {
       await writeFile(join(dist, file), file);

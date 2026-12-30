@@ -21,7 +21,10 @@ for apk in "$previous" "$candidate"; do
 import sys
 import xml.etree.ElementTree as ET
 
-root = ET.parse(sys.argv[1]).getroot()
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except ET.ParseError:
+    sys.exit(f'{sys.argv[2]} invalid manifest XML')
 apps = root.findall('application')
 if root.tag != 'manifest' or len(apps) != 1:
     sys.exit(f'{sys.argv[2]} requires exactly one application')
