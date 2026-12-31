@@ -22,6 +22,99 @@ const amountsKey=pendingKey+".amounts"
 const openingOptions=el("openingOptions") as HTMLFieldSetElement
 const openShift=input("openShift")
 const opening=input("opening")
+const openingKey="taukei.opening."+site
+const openingRecoveryButton=document.createElement("button")
+openingRecoveryButton.type="button"
+openingRecoveryButton.className="pos-button"
+openingRecoveryButton.textContent="Recover practice opening"
+openingRecoveryButton.hidden=true
+el("notice").before(openingRecoveryButton)
+let openingReturn:{bearer:string,shift:string,workspace:boolean,confirmation:boolean,resume:boolean,lock:boolean}|null=null
+// A corrupt or inaccessible record also blocks entry: it may represent an unresolved opening.
+function savedOpening():{shiftId:string,openingSen:number}|null|false{
+  try{
+    const raw=localStorage.getItem(openingKey)
+    if(raw===null)return null
+    const value=JSON.parse(raw)
+    if(!value||typeof value.shiftId!=="string"||!/^[a-zA-Z0-9_-]{1,100}$/.test(value.shiftId)||
+      !Number.isInteger(value.openingSen)||value.openingSen<0||value.openingSen>99999999)return false
+    return {shiftId:value.shiftId,openingSen:value.openingSen}
+  }catch{return false}
+}
+async function stationOperation(action:()=>Promise<void>,allowOpening=false){
+  if(!navigator.locks){
+    if(!el("login").hidden)connect.disabled=false
+    el("notice").textContent="Station coordination unavailable. Hold for review."
+    return
+  }
+  try{
+    await navigator.locks.request("taukei.station."+site,{ifAvailable:true},async lock=>{
+      if(!lock){
+        if(!el("login").hidden)connect.disabled=false
+        el("notice").textContent="Another station tab is busy. Retry when it finishes."
+        return
+      }
+      if(!allowOpening&&savedOpening()!==null){
+        el("notice").textContent="Practice opening pending in another tab. Recover it to continue."
+        updateOpeningAction()
+        return
+      }
+      await action()
+    })
+  }catch{
+    if(!el("login").hidden)connect.disabled=false
+    el("notice").textContent="Station coordination unavailable. Hold for review."
+  }
+}
+function showOpeningRecovery(){
+  const saved=savedOpening()
+  if(saved===null)return
+  openingOptions.hidden=false
+  openingOptions.disabled=true
+  input("shift").disabled=true
+  openShift.checked=true
+  el("openingLabel").hidden=false
+  connect.textContent="Retry practice opening"
+  if(saved){
+    input("shift").value=saved.shiftId
+    opening.value=(saved.openingSen/100).toFixed(2)
+    el("notice").textContent="Practice opening unconfirmed. Re-enter your token to retry the saved shift and float."
+    if(!lab){
+      connect.disabled=true
+      el("notice").textContent="Saved practice opening requires the practice station. Hold for review before continuing."
+    }
+  }else{
+    connect.disabled=true
+    el("notice").textContent="Saved practice opening unavailable. Hold for review before continuing."
+  }
+}
+function updateOpeningAction(){
+  openingRecoveryButton.hidden=!lab||!el("login").hidden||!savedOpening()
+}
+function returnFromOpening(){
+  if(!openingReturn)return
+  bearer=openingReturn.bearer
+  shift=openingReturn.shift
+  el("workspace").hidden=openingReturn.workspace
+  el("confirmation").hidden=openingReturn.confirmation
+  el("resume").hidden=openingReturn.resume
+  el("lock").hidden=openingReturn.lock
+  openingReturn=null
+  el("login").hidden=true
+  input("token").value=""
+  updateOpeningAction()
+  el("notice").textContent="Practice opening resolved. You can continue your ticket."
+}
+openingRecoveryButton.onclick=()=>{
+  if(!savedOpening()||!el("login").hidden)return
+  openingReturn={bearer,shift,workspace:el("workspace").hidden,confirmation:el("confirmation").hidden,
+    resume:el("resume").hidden,lock:el("lock").hidden}
+  el("workspace").hidden=el("confirmation").hidden=el("resume").hidden=el("lock").hidden=true
+  el("login").hidden=false
+  connect.disabled=false
+  openingRecoveryButton.hidden=true
+  showOpeningRecovery()
+}
 if(lab){
   openShift.onchange=()=>{
     el("openingLabel").hidden=!openShift.checked
@@ -59,6 +152,8 @@ function button(text:string,click:()=>void){
   return b
 }
 function reset(){
+  openingReturn=null
+  openingRecoveryButton.hidden=true
   epoch++
   clearPrice()
   el("resume").hidden=true
@@ -79,6 +174,7 @@ function reset(){
   connect.textContent="Connect to outlet"
   openingOptions.hidden=openingOptions.disabled=!lab||!!sessionStorage.getItem(recoveryKey)||!!sessionStorage.getItem(pendingKey)
   el("login").hidden=connect.disabled=false
+  showOpeningRecovery()
 }
 async function call(body?:object,path="/quote"){
   const response=await fetch("/api/v1/catalog"+(body?path:""),{
@@ -105,6 +201,7 @@ function ticket(keep=false){
     el("notice").textContent="Ticket exceeds the supported amount or contains an unavailable choice. Edit or remove items."
   }
   el("estimate").textContent=cart.length&&estimate?"Estimated total · "+formatSen(estimate.totalSen):""
+  if(cart.length&&estimate?.totalSen===0)el("notice").textContent="A zero-total ticket cannot be priced. Edit the ticket or ask a manager to check prices."
   quote.disabled=!estimate?.totalSen||!!editing
   quote.textContent="Check price"
   const lines=el("lines")
@@ -291,14 +388,16 @@ async function confirmSale(tenderedSen?:number,reconcile=false){
   }
 }
 practice.onclick=()=>{
-  const amount=parseStationCash(input("tender").value.trim())
-  if(!lab||practice.disabled||amount===null||amount<total||Date.now()>=deadline)return
-  sessionStorage.setItem(amountsKey,JSON.stringify([requestId,total,amount]))
-  sessionStorage.setItem(pendingKey,requestId)
-  void confirmSale(amount)
+  void stationOperation(async()=>{
+    const amount=parseStationCash(input("tender").value.trim())
+    if(!lab||practice.disabled||amount===null||amount<total||Date.now()>=deadline)return
+    sessionStorage.setItem(amountsKey,JSON.stringify([requestId,total,amount]))
+    sessionStorage.setItem(pendingKey,requestId)
+    await confirmSale(amount)
+  })
 }
-el("lookup").onclick=()=>confirmSale()
-el("reconcile").onclick=()=>confirmSale(undefined,true)
+el("lookup").onclick=()=>stationOperation(()=>confirmSale())
+el("reconcile").onclick=()=>stationOperation(()=>confirmSale(undefined,true))
 el("next").onclick=()=>{
   if(el("next").hidden)return
   sessionStorage.removeItem(pendingKey)
@@ -309,17 +408,25 @@ el("next").onclick=()=>{
   el("confirmation").hidden=true
   el("workspace").hidden=false
 }
-el("login").onsubmit=async e=>{
+el("login").onsubmit=e=>{
   e.preventDefault()
   if(connect.disabled)return
   connect.disabled=true
+  void stationOperation(async()=>{
   const current=++epoch
   bearer=input("token").value.trim()
   input("token").value=""
-  shift=input("shift").value
-  const openingRequested=lab&&!openingOptions.disabled&&openShift.checked
-  const openingSen=parseStationCash(opening.value)
-  if(openingRequested&&(openingSen===null||openingSen>99999999)){
+  const saved=savedOpening()
+  if(saved===false||(!lab&&saved)){
+    bearer=""
+    showOpeningRecovery()
+    return
+  }
+  shift=saved?saved.shiftId:input("shift").value
+  const openingRequested=!!saved||(lab&&!openingOptions.disabled&&openShift.checked)
+  const openingSen=saved?saved.openingSen:parseStationCash(opening.value)
+  let freshOpening=false
+  if(openingRequested&&(openingSen===null||openingSen>99999999||!/^[a-zA-Z0-9_-]{1,100}$/.test(shift))){
     bearer=shift=""
     connect.disabled=false
     el("notice").textContent="Enter an opening float from RM0.00 to RM999,999.99 and re-enter your token."
@@ -329,11 +436,32 @@ el("login").onsubmit=async e=>{
   try{
     const data=await call()
     if(current!==epoch)return
+    // Recheck after the asynchronous catalog request, including for ordinary Connect.
+    const latest=savedOpening()
+    if(latest===false||(!saved&&latest)|| (saved&&(!latest||latest.shiftId!==shift||latest.openingSen!==openingSen)))throw Error("recovery")
     if(openingRequested){
-      if(sessionStorage.getItem(recoveryKey)||sessionStorage.getItem(pendingKey))throw Error("recovery")
+      if(!saved&&(sessionStorage.getItem(recoveryKey)||sessionStorage.getItem(pendingKey)))throw Error("recovery")
+      if(!saved){
+        localStorage.setItem(openingKey,JSON.stringify({shiftId:shift,openingSen}))
+        freshOpening=true
+        const stored=savedOpening()
+        if(!stored||stored.shiftId!==shift||stored.openingSen!==openingSen)throw Error("recovery")
+      }
       const result=await call({shiftId:shift,openingSen},"/open")
       if(current!==epoch)return
       if(result.shiftId!==shift||result.openingSen!==openingSen||result.practice!==true||result.status!=="open")throw Error("opening")
+      const stored=savedOpening()
+      if(!stored||stored.shiftId!==shift||stored.openingSen!==openingSen)throw Error("recovery")
+      localStorage.removeItem(openingKey)
+      if(openingReturn){
+        returnFromOpening()
+        return
+      }
+      if(saved&&(sessionStorage.getItem(recoveryKey)||sessionStorage.getItem(pendingKey))){
+        reset()
+        el("notice").textContent="Practice opening verified. Reconnect with the original shift to recover your ticket."
+        return
+      }
     }
     products=data.products
     menu()
@@ -352,22 +480,52 @@ el("login").onsubmit=async e=>{
   }catch(error){
     if(current!==epoch)return
     if(openingRequested){
+      // Only a first attempt's explicit validation rejection proves no opening occurred.
+      if(freshOpening&&error instanceof Error&&error.message==="400"){
+        const stored=savedOpening()
+        if(stored&&stored.shiftId===shift&&stored.openingSen===openingSen){
+          try{localStorage.removeItem(openingKey)}catch{}
+        }
+      }
       bearer=shift=""
       openingOptions.disabled=input("shift").disabled=connect.disabled=false
       el("notice").textContent=error instanceof Error&&error.message==="409"
-        ?"Shift conflict. Check the original shift ID and opening float."
-        :"Practice opening unconfirmed. Re-enter your token and retry with the same shift ID and float."
+        ?"Shift conflict. Hold for review and retry the saved opening."
+        :"Practice opening unconfirmed. Re-enter your token and retry."
+      showOpeningRecovery()
       return
     }
     reset()
-    el("notice").textContent="Menu unavailable. Check staff access and station enrollment."
+    if(savedOpening()===null)el("notice").textContent="Menu unavailable. Check staff access and station enrollment."
   }
+  },true)
 }
 if(!import.meta.env.VITE_TAUKEI_STAFF_HOST)throw Error("Staff host required")
 el("site").textContent=site
 el("lock").onclick=reset
-quote.onclick=()=>price(false)
-recover.onclick=()=>price(true)
+quote.onclick=()=>stationOperation(()=>price(false))
+recover.onclick=()=>stationOperation(()=>price(true))
+addEventListener("storage",event=>{
+  if(event.key!==openingKey)return
+  if(!el("login").hidden){
+    if(savedOpening()!==null)showOpeningRecovery()
+    else if(openingReturn)returnFromOpening()
+    else{
+      input("shift").disabled=false
+      openShift.checked=false
+      el("openingLabel").hidden=true
+      openingOptions.hidden=openingOptions.disabled=!lab||!!sessionStorage.getItem(recoveryKey)||!!sessionStorage.getItem(pendingKey)
+      connect.disabled=false
+      connect.textContent="Connect to outlet"
+      el("notice").textContent="Practice opening is no longer pending. Connect with your original shift."
+    }
+    return
+  }
+  const message="Practice opening pending in another tab. Recover it to continue."
+  if(savedOpening()!==null)el("notice").textContent=message
+  else if(el("notice").textContent===message)el("notice").textContent=""
+  updateOpeningAction()
+})
 el("discard").onclick=()=>{
   ticket()
   el("resume").hidden=true

@@ -361,6 +361,10 @@ async function checkDrawer(event?:ReturnType<typeof drawerEvent>){
   const timeout=setTimeout(()=>run.abort(),12000)
   busy(true)
   drawerStatus.textContent="Checking drawer…"
+  let writeValidated=false
+  const clearPending=()=>{
+    if(event&&JSON.parse(localStorage.getItem(recoveryKey)??"null")?.eventId===event.eventId)localStorage.removeItem(recoveryKey)
+  }
   try{
     const request=async(write?:typeof event)=>{
       const response=await fetch("/api/v1/cash/drawer/"+id,{
@@ -369,8 +373,10 @@ async function checkDrawer(event?:ReturnType<typeof drawerEvent>){
         headers:{Authorization:"Bearer "+bearer,...(write?{"Content-Type":"application/json"}:{})},
       })
       run.signal.throwIfAborted()
+      if(write&&[400,401,403,404,409,422].includes(response.status))clearPending()
       if(response.status===401||response.status===403){lock("Drawer access denied. Sign in again.");return}
       if(response.status===409){drawerStatus.textContent="Drawer conflict. Check shift, pending payments and latest sales. Reload the drawer and recount.";return}
+      if(write&&[400,404,422].includes(response.status)){drawerStatus.textContent="Drawer event rejected. Check the shift and event details, then reload.";return}
       if(response.status===404&&!write){drawerStatus.textContent="Drawer rehearsal unavailable on this installation.";return}
       if(response.status!==(write?201:200))throw Error()
       const data=await response.json()
@@ -384,12 +390,13 @@ async function checkDrawer(event?:ReturnType<typeof drawerEvent>){
       if(!saved)return
       if(!before||saved.eventId!==event.eventId||saved.observed!==event.observed||
         (event.kind==="count"?saved.countedSen!==event.amountSen:saved.state!=="open"||saved.movementSen!==before.movementSen+event.amountSen))throw Error()
+      clearPending()
+      writeValidated=true
     }
     // A movement receipt carries the old revision. Never reuse it for the next operation.
     run.signal.throwIfAborted()
     const current=await request()
     if(!current||active!==run)return
-    if(event&&JSON.parse(localStorage.getItem(recoveryKey)??"null")?.eventId===event.eventId)localStorage.removeItem(recoveryKey)
     drawer=current
     entries(values,{"Opening float":formatSen(current.openingSen),"Counter":formatSen(current.counterSen),"Web":formatSen(current.webSen),"Net movements":formatSen(current.movementSen),"Expected cash":formatSen(current.expectedSen),
       ...(current.state==="open"?{}:{"Counted":formatSen(current.countedSen),"Variance":formatSen(current.varianceSen)})})
@@ -397,7 +404,7 @@ async function checkDrawer(event?:ReturnType<typeof drawerEvent>){
     eventForm.hidden=pendingDrawer()||current.state!=="open"
     drawerStatus.textContent=current.state==="open"?(event?"Movement recorded. ":"")+"Shift open. Count all cash including float for final close.":current.state==="hold"?"Shift closed · variance on hold. Preserve evidence for independent manager and owner review.":"Shift closed · "+current.state
   }catch{
-    if(active===run)lock(event?"Drawer outcome uncertain. Do not repeat. Check the drawer and event record: "+event.eventId:"Cannot verify drawer. Sign in again.")
+    if(active===run)lock(event&&!writeValidated?"Drawer outcome uncertain. Do not repeat. Check the drawer and event record: "+event.eventId:writeValidated?"Drawer event recorded, but the latest drawer could not be loaded. Sign in and reload.":"Cannot verify drawer. Sign in again.")
   }finally{
     clearTimeout(timeout)
     if(active===run){active=undefined;busy(false)}

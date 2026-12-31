@@ -58,11 +58,26 @@ class _Line {
 
 Future<Database> openPracticeJournal() => openDatabase(
   'taukei-practice.db',
-  version: 1,
-  onCreate: (db, version) => db.execute(
-    'CREATE TABLE pending(slot INTEGER PRIMARY KEY CHECK(slot=1), request TEXT NOT NULL, origin TEXT NOT NULL, site TEXT NOT NULL, shift TEXT NOT NULL, total INTEGER NOT NULL, tender INTEGER NOT NULL)',
-  ),
+  version: 3,
+  onCreate: (db, version) async {
+    await db.execute(
+      'CREATE TABLE pending(slot INTEGER PRIMARY KEY CHECK(slot=1), request TEXT NOT NULL, origin TEXT NOT NULL, site TEXT NOT NULL, shift TEXT NOT NULL, total INTEGER NOT NULL, tender INTEGER NOT NULL)',
+    );
+    await db.execute(_openingTable);
+  },
+  onUpgrade: (db, oldVersion, newVersion) async {
+    if (oldVersion < 2) {
+      await db.execute(_openingTable);
+    } else if (oldVersion < 3) {
+      await db.execute(
+        "ALTER TABLE pending_opening ADD COLUMN attempt TEXT NOT NULL DEFAULT ''",
+      );
+    }
+  },
 );
+
+const _openingTable =
+    'CREATE TABLE pending_opening(slot INTEGER PRIMARY KEY CHECK(slot=1), origin TEXT NOT NULL, site TEXT NOT NULL, shift TEXT NOT NULL, opening INTEGER NOT NULL, attempt TEXT NOT NULL)';
 
 class PracticeCounter extends StatefulWidget {
   const PracticeCounter(
@@ -90,6 +105,7 @@ class _CounterState extends State<PracticeCounter>
   final opening = TextEditingController();
   bool showOpening = false;
   bool retryOpening = false;
+  String? openingAttempt;
   final tender = TextEditingController();
   late List<MenuProduct> menu = widget.menu;
   final lines = <_Line>[];
@@ -123,10 +139,42 @@ class _CounterState extends State<PracticeCounter>
 
   Future<void> load() async {
     try {
-      final rows = await (await database).query('pending');
+      final db = await database;
+      final records = await db.transaction((txn) async => (
+        await txn.query('pending'),
+        await txn.query('pending_opening'),
+      ));
+      final rows = records.$1;
+      final openings = records.$2;
       if (!mounted) return;
       pending = rows.firstOrNull;
+      if (openings.isEmpty) resetOpening();
       final profile = widget.station.profile;
+      if (openings.isNotEmpty) {
+        final saved = openings.single;
+        final id = saved['shift'];
+        final sen = saved['opening'];
+        final attempt = saved['attempt'];
+        if (attempt is! String ||
+            saved['site'] != profile.installation ||
+            saved['origin'] != profile.origin.host ||
+            id is! String ||
+            !RegExp(r'^[a-zA-Z0-9_-]{1,100}$').hasMatch(id) ||
+            sen is! int ||
+            sen < 0 ||
+            sen > 99999999) {
+          message = 'Pending opening belongs to another station or is invalid. Contact your manager.';
+          return;
+        }
+        shift.text = id;
+        opening.text = '$sen';
+        showOpening = true;
+        retryOpening = true;
+        openingAttempt = attempt;
+        message = pending == null
+            ? 'Opening unconfirmed. Retry with the same shift ID and float.'
+            : 'Recover the pending ticket first, then retry the unconfirmed opening.';
+      }
       if (pending != null &&
           (pending!['site'] != profile.installation ||
               pending!['origin'] != profile.origin.host)) {
@@ -168,6 +216,16 @@ class _CounterState extends State<PracticeCounter>
     }
   }
 
+  Future<bool> reserve(Database db, String table, Map<String, Object?> record) =>
+      db.transaction((txn) async {
+        if ((await txn.query('pending', limit: 1)).isNotEmpty ||
+            (await txn.query('pending_opening', limit: 1)).isNotEmpty) {
+          return false;
+        }
+        await txn.insert(table, record);
+        return true;
+      });
+
   int get estimate => lines.fold(0, (sum, line) => sum + line.subtotal);
 
   Future<void> openShift() async {
@@ -181,14 +239,94 @@ class _CounterState extends State<PracticeCounter>
       return;
     }
     final sen = int.parse(opening.text);
+    final db = await database;
+    final wasRetry = retryOpening;
+    final attempt = const Uuid().v4();
+    if (!wasRetry) {
+      try {
+        final reserved = await reserve(db, 'pending_opening', {
+          'slot': 1,
+          'origin': widget.station.profile.origin.host,
+          'site': widget.station.profile.installation,
+          'shift': id,
+          'opening': sen,
+          'attempt': attempt,
+        });
+        if (!reserved) {
+          ready = false;
+          message = 'Journal changed. Sign in again to check pending records.';
+          return;
+        }
+      } on Exception {
+        ready = false;
+        message = 'Cannot reserve opening. Sign in again to check pending records.';
+        return;
+      }
+      retryOpening = true;
+    } else {
+      final claimed = await db.transaction((txn) async {
+        if ((await txn.query('pending', limit: 1)).isNotEmpty) return 0;
+        return txn.update(
+          'pending_opening',
+          {'attempt': attempt},
+          where: 'slot=? AND attempt=? AND origin=? AND site=? AND shift=? AND opening=?',
+          whereArgs: [
+            1,
+            openingAttempt,
+            widget.station.profile.origin.host,
+            widget.station.profile.installation,
+            id,
+            sen,
+          ],
+        );
+      });
+      if (claimed != 1) {
+        ready = false;
+        message =
+            'Opening changed. Sign in again to check the pending opening.';
+        return;
+      }
+    }
+    openingAttempt = attempt;
     try {
       await widget.station.openPractice(widget.staff, id, sen);
+    } on OpeningRefused catch (error) {
+      if (wasRetry) {
+        message = 'Opening remains unconfirmed. Contact a manager before changing the shift ID or float.';
+      } else {
+        final deleted = await db.delete(
+          'pending_opening',
+          where: 'slot=? AND attempt=?',
+          whereArgs: [1, attempt],
+        );
+        if (deleted == 1) {
+          retryOpening = false;
+          openingAttempt = null;
+          message = error.status == 403
+              ? 'Opening refused. Check your permissions.'
+              : 'Opening refused. Check the shift ID and existing shift.';
+        } else {
+          ready = false;
+          message =
+              'Opening changed. Sign in again to check the pending opening.';
+        }
+      }
+      return;
     } on Exception {
-      retryOpening = true;
       message = 'Opening unconfirmed. Retry with the same shift ID and float.';
       return;
     }
+    final deleted = await db.delete(
+      'pending_opening',
+      where: 'slot=? AND attempt=?',
+      whereArgs: [1, attempt],
+    );
     if (!mounted) return;
+    if (deleted != 1) {
+      ready = false;
+      message = 'Opening changed. Sign in again to check the pending opening.';
+      return;
+    }
     resetOpening();
     message = 'Practice shift $id open with ${money(sen)}.';
   }
@@ -277,7 +415,11 @@ class _CounterState extends State<PracticeCounter>
       'tender': cash!,
     };
     try {
-      await (await database).insert('pending', record);
+      if (!await reserve(await database, 'pending', record)) {
+        ready = false;
+        message = 'Journal changed. Sign in again to check pending records.';
+        return;
+      }
     } on Exception {
       ready = false;
       message =
@@ -333,6 +475,8 @@ class _CounterState extends State<PracticeCounter>
     lines.clear();
     category = null;
     tender.clear();
+    ready = false;
+    await load();
   }
 
   Widget productRow(MenuProduct product) {
@@ -538,7 +682,7 @@ class _CounterState extends State<PracticeCounter>
               child: Text(retryOpening ? 'Retry opening' : 'Confirm opening'),
             ),
             TextButton(
-              onPressed: () => setState(resetOpening),
+              onPressed: retryOpening ? null : () => setState(resetOpening),
               child: const Text('Cancel opening'),
             ),
           ] else
@@ -549,44 +693,55 @@ class _CounterState extends State<PracticeCounter>
               }),
               child: const Text('Open practice shift'),
             ),
-          const SizedBox(height: 16),
-          if (lines.isEmpty)
-            TextButton.icon(
-              onPressed: () => run(() async {
-                menu = await widget.station.menu(widget.staff);
-                category = null;
-              }),
-              icon: const Icon(Icons.refresh),
-              label: const Text('Refresh availability'),
+          if (!retryOpening) ...[
+            const SizedBox(height: 16),
+            if (lines.isNotEmpty)
+              TextButton(
+                onPressed: () => setState(() {
+                  lines.clear();
+                  message =
+                      'Ticket cleared. Refresh availability before continuing.';
+                }),
+                child: const Text('Clear ticket'),
+              ),
+            if (lines.isEmpty)
+              TextButton.icon(
+                onPressed: () => run(() async {
+                  menu = await widget.station.menu(widget.staff);
+                  category = null;
+                }),
+                icon: const Icon(Icons.refresh),
+                label: const Text('Refresh availability'),
+              ),
+            if (menu.isEmpty) const Text('No items available'),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final value in <String?>{
+                  null,
+                  for (final product in menu) product.category,
+                })
+                  ChoiceChip(
+                    label: Text(value ?? 'All items'),
+                    selected: category == value,
+                    onSelected: (_) => setState(() => category = value),
+                  ),
+              ],
             ),
-          if (menu.isEmpty) const Text('No items available'),
-          Wrap(
-            spacing: 8,
-            children: [
-              for (final value in <String?>{
-                null,
-                for (final product in menu) product.category,
-              })
-                ChoiceChip(
-                  label: Text(value ?? 'All items'),
-                  selected: category == value,
-                  onSelected: (_) => setState(() => category = value),
-                ),
-            ],
-          ),
-          for (final product in menu)
-            if (category == null || category == product.category)
-              productRow(product),
-          if (lines.isNotEmpty)
-            Text('${lines.length} / 50 ticket lines · all categories'),
-          if (estimate > 2147483647)
-            const Text('Ticket exceeds the payment limit.'),
-          FilledButton(
-            onPressed: lines.isEmpty || estimate > 2147483647
-                ? null
-                : () => run(verify),
-            child: Text('Verify shift and total · ${money(estimate)}'),
-          ),
+            for (final product in menu)
+              if (category == null || category == product.category)
+                productRow(product),
+            if (lines.isNotEmpty)
+              Text('${lines.length} / 50 ticket lines · all categories'),
+            if (estimate > 2147483647)
+              const Text('Ticket exceeds the payment limit.'),
+            FilledButton(
+              onPressed: lines.isEmpty || estimate > 2147483647
+                  ? null
+                  : () => run(verify),
+              child: Text('Verify shift and total · ${money(estimate)}'),
+            ),
+          ],
         ] else if (ready) ...[
           Text('Shift ${shift.text.trim()}'),
           Card(

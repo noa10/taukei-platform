@@ -8,7 +8,7 @@ Plan for the Singapore 2 vCPU, 4 GB, 60 GB Starter configuration. The supplied 2
 
 ## Disposable enrollment
 
-For the disposable Android counter only, compile with `--dart-define=TAUKEI_CASH_LAB=synthetic` and use the synthetic cash API fixture. The default Android build keeps the catalog read-only. Run `flutter test --dart-define=TAUKEI_CASH_LAB=synthetic test/practice_counter_test.dart` from apps/mobile to exercise the SQLite hold and receipt lookup.
+For the disposable Android counter only, compile with `--dart-define=TAUKEI_CASH_LAB=synthetic` and use the synthetic cash API fixture. The default Android build keeps the catalog read-only. Run both `flutter test test/practice_counter_test.dart` and `flutter test --dart-define=TAUKEI_CASH_LAB=synthetic test/practice_counter_test.dart` from apps/mobile. The default run checks the disabled guard; the synthetic run exercises the SQLite hold and receipt lookup.
 
 Enter the assigned open shift ID. Modifiers apply to every unit of that product. Verify the shift and total before entering play cash. If the reply is lost, sign back in on the same till and check the receipt. Never collect again. Check the original paper and confirm Close if unpaid only after reviewing the ticket. Closure permanently blocks a delayed sale on that request. Choose Next ticket after checking the paid receipt or confirmed closure.
 

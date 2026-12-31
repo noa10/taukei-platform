@@ -9,6 +9,8 @@ import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.*
 
+internal class StationRefused(val status: Int) : Exception()
+
 /** Only an already provisioned key may authorize catalog operations. */
 internal object StationTransport {
     // Serialize only KeyStore access for one site. Network calls and other
@@ -79,10 +81,15 @@ internal object StationTransport {
                 }
                 val text = bytes.toByteArray().decodeToString(throwOnInvalidSequence = true)
                 val head = text.substringBefore("\r\n\r\n").split("\r\n")
-                check(head.first().startsWith("HTTP/1.1 200 "))
+                val status = Regex("^HTTP/1\\.1 ([0-9]{3}) .*$").matchEntire(head.first())?.groupValues?.get(1)?.toInt()
+                    ?: error("Invalid HTTP status")
                 check(head.none { it.startsWith("Transfer-Encoding:",true) })
                 val length = head.single { it.startsWith("Content-Length:",true) }.substringAfter(':').trim().toInt()
-                text.substringAfter("\r\n\r\n","").also { check(it.toByteArray().size == length) }
+                val response = text.substringAfter("\r\n\r\n","")
+                check(response.toByteArray().size == length)
+                if (op == "open" && status in setOf(403, 409)) throw StationRefused(status)
+                check(status == 200)
+                response
             }
         }
     }

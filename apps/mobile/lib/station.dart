@@ -16,6 +16,11 @@ typedef MenuProduct = ({
 });
 typedef PracticeReceipt = ({String receiptId, int totalSen, int changeSen});
 
+class OpeningRefused implements Exception {
+  final int status;
+  const OpeningRefused(this.status);
+}
+
 /// Qualification only. No settlement or automatic retries.
 class StationClient {
   static final RegExp _uuid = RegExp(
@@ -57,7 +62,11 @@ class StationClient {
         text = response;
       } on MissingPluginException {
         throw const HttpException('Station unavailable');
-      } on PlatformException {
+      } on PlatformException catch (error) {
+        if (path == 'open' && error.code == 'REFUSED' &&
+            (error.details == 403 || error.details == 409)) {
+          throw OpeningRefused(error.details as int);
+        }
         throw const HttpException('Station unavailable');
       } on TimeoutException {
         throw const HttpException('Station unavailable');
@@ -80,6 +89,9 @@ class StationClient {
           .join()
           .timeout(const Duration(seconds: 8));
       if (response.statusCode != 200) {
+        if (path == 'open' && (response.statusCode == 403 || response.statusCode == 409)) {
+          throw OpeningRefused(response.statusCode);
+        }
         throw HttpException('Station refused request (${response.statusCode})');
       }
     }

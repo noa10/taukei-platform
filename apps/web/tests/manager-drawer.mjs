@@ -107,6 +107,36 @@ try{
   await page.waitForSelector('#drawer-event')
   assert(await warning.isHidden())
   assert.equal(writes.length,2)
+
+  const prepareMovement=async()=>{
+    await page.fill('#float','10')
+    await page.selectOption('#kind','out')
+    await page.fill('#amount','1')
+    await page.fill('#note','Verified transfer')
+  }
+  await prepareMovement()
+  await page.route('**/cash/drawer/shift-synthetic-001',route=>
+    route.request().method()==='POST'?route.fulfill({status:409}):route.fallback(),{times:1})
+  await page.click('#drawer-event button')
+  await page.getByText(/Drawer conflict/).waitFor()
+  assert.equal(await page.evaluate(()=>Object.values(localStorage).some(value=>value.includes('eventId'))),false)
+
+  await page.click('#load-drawer button')
+  await prepareMovement()
+  let posted=false
+  await page.route('**/cash/drawer/shift-synthetic-001',route=>{
+    if(route.request().method()==='POST'){
+      posted=true
+      const event=route.request().postDataJSON()
+      const receipt={...drawer,movementSen:drawer.movementSen+event.amountSen,expectedSen:drawer.expectedSen+event.amountSen,eventId:event.eventId}
+      drawer={...receipt,observed:'1:2'}
+      return route.fulfill({status:201,json:receipt})
+    }
+    return posted?route.abort():route.fallback()
+  })
+  await page.click('#drawer-event button')
+  await page.getByText(/Drawer event recorded, but the latest drawer could not be loaded/).waitFor()
+  assert.equal(await page.evaluate(()=>Object.values(localStorage).some(value=>value.includes('eventId'))),false)
 }finally{
   await browser?.close()
   await server.close()

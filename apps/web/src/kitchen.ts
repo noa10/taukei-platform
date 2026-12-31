@@ -52,10 +52,12 @@ function status(text: string, live = false) {
 }
 
 const pending = new Map<string, number>()
+let serverClock: { time: number; monotonic: number } | undefined
 
 function disconnect() {
   recovery.disconnect()
   pending.clear()
+  serverClock = undefined
   stream?.close()
   stream = undefined
   workspace.hidden = true
@@ -96,7 +98,8 @@ function element(tag: string, text: string, className = "") {
 }
 
 function updateElapsed() {
-  const now = Date.now()
+  if (!serverClock) return
+  const now = serverClock.time + (performance.now() - serverClock.monotonic)
   workspace.querySelectorAll<HTMLElement>(".elapsed").forEach(node => {
     const minutes = Math.max(0, Math.floor((now - Number(node.dataset.start)) / 60000))
     const label = minutes + " min since order"
@@ -149,7 +152,10 @@ function render(board: KitchenBoard, current: number) {
         card.append(button)
       }
       lane.append(card)
-      if (ticket.orderId === focus) (card.querySelector("button") ?? refresh).focus({ preventScroll: true })
+      if (ticket.orderId === focus) {
+        const button = card.querySelector("button")
+        ;(button && !button.disabled ? button : refresh).focus({ preventScroll: true })
+      }
     }
   }
   updateElapsed()
@@ -242,6 +248,9 @@ async function connect() {
         const snapshot = await request("/kitchen/tickets")
         if (recovery.current() !== current) return
         verify(snapshot)
+        const serverTime = typeof snapshot.serverTime === "string" ? Date.parse(snapshot.serverTime) : NaN
+        if (!Number.isFinite(serverTime)) throw new Error("Missing kitchen server time")
+        serverClock = { time: serverTime, monotonic: performance.now() }
         board.merge(snapshot.tickets)
         snapshotLoaded = true
       } catch (error) {

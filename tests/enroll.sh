@@ -180,6 +180,22 @@ if [[ ${CASH_BROWSER_TEST:-} == yes ]]; then
   printf %s "$opening" >"$dir/body"
   expect_status 403 other pos.example.org
   [[ $(psql -XAtc 'SELECT count(*) FROM shifts') == 0 ]]
+  # Different shift IDs must serialize so a cashier cannot have two open shifts.
+  printf '%s' '{"shiftId":"race-one","openingSen":20000}' >"$dir/open-one"
+  printf '%s' '{"shiftId":"race-two","openingSen":20000}' >"$dir/open-two"
+  (body=(-H 'Content-Type: application/json' --data-binary "@$dir/open-one"); req till pos.example.org "$dir/race-open-one") >"$dir/race-status-one" & first=$!
+  (body=(-H 'Content-Type: application/json' --data-binary "@$dir/open-two"); req till pos.example.org "$dir/race-open-two") >"$dir/race-status-two" & second=$!
+  wait "$first"; wait "$second"
+  pair=$(cat "$dir/race-status-one" "$dir/race-status-two")
+  [[ $pair == 200409 || $pair == 409200 ]]
+  if [[ $pair == 200409 ]]; then winner=race-one; loser=race-two; else winner=race-two; loser=race-one; fi
+  jq -e --arg winner "$winner" '.=={installationId:"central",outletId:"outlet-central",shiftId:$winner,openingSen:20000,practice:true,status:"open"}' "$dir/race-open-${winner#race-}" >/dev/null
+  [[ $(psql -XAtc "SELECT count(*) FROM shifts") == 1 ]]
+  [[ $(psql -XAtc "SELECT count(*) FROM shifts WHERE id='$winner' AND staff_id='clerk' AND outlet_id='outlet-central' AND opening_float_sen=20000 AND closed_at IS NULL") == 1 ]]
+  [[ $(psql -XAtc "SELECT count(*) FROM shifts WHERE id='$loser'") == 0 ]]
+  [[ $(psql -XAtc "SELECT count(*) FROM station_quotes WHERE shift_key IN ('race-one','race-two')") == 0 ]]
+  [[ $(psql -XAtc "SELECT count(*) FROM drawer_events WHERE shift_id IN ('race-one','race-two')") == 0 ]]
+  psql -X -v ON_ERROR_STOP=1 -c "DELETE FROM shifts WHERE id IN ('race-one','race-two')"
   req till pos.example.org "$dir/op1" >"$dir/status1" & first=$!
   req till pos.example.org "$dir/op2" >"$dir/status2" & second=$!
   wait "$first"; wait "$second"
@@ -194,6 +210,12 @@ if [[ ${CASH_BROWSER_TEST:-} == yes ]]; then
   stop_child "$api"
   api=
   psql -X -v ON_ERROR_STOP=1 -c "REVOKE EXECUTE ON FUNCTION practice_cash(text,text,text,integer,text,text,jsonb) FROM taukei_app"
+  start_child api env NODE_ENV=test TAUKEI_CASH_LAB=synthetic node apps/api/dist/main.js >"$dir/revoked.log" 2>&1
+  for i in {1..50};do grep -q api_started "$dir/revoked.log" && break; sleep .1;done
+  grep -q api_started "$dir/revoked.log"
+  expect_status 503 till pos.example.org
+  stop_child "$api"
+  api=
   start_child api node apps/api/dist/main.js >"$dir/api.log" 2>&1
   for i in {1..50};do grep -q api_started "$dir/api.log" && break; sleep .1;done
   grep -q api_started "$dir/api.log"

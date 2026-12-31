@@ -55,9 +55,10 @@ start build pnpm build
 collect 0
 if (( !failed )); then
   start web pnpm --filter @taukei/web test
+  start web-browser bash -c 'cd apps/web && pnpm exec node tests/station-open.mjs && pnpm exec node tests/manager-drawer.mjs && pnpm exec node tests/kitchen-heartbeat.mjs'
   start cleanup bash tests/drill-cleanup.test.sh
   start android bash -c 'bash tests/android-release-pair.test.sh && bash scripts/android-release.test.sh'
-  start node node --test tests/receipt-connector.test.mjs tests/production.test.mjs tests/pilot-rehearsal.test.mjs tests/drill-alert.test.mjs tests/recovery-budget.test.mjs tests/station-upstream.test.mjs tests/close-bounded.test.mjs tests/station-harness.test.mjs tests/kitchen/*.test.mjs
+  start node node --test tests/receipt-connector.test.mjs tests/production.test.mjs tests/pilot-rehearsal.test.mjs tests/drill-alert.test.mjs tests/recovery-budget.test.mjs tests/station-upstream.test.mjs tests/close-bounded.test.mjs tests/station-harness.test.mjs tests/manager-history.test.mjs tests/kitchen/*.test.mjs
   start rc bash -c 'bash scripts/rc-start.test.sh && node --test scripts/rc-health.test.mjs scripts/rc-gateway.test.mjs'
   for ((i=1; i<${#pids[@]}; i++)); do collect "$i"; done
 fi
