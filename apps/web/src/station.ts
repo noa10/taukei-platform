@@ -41,6 +41,7 @@ function savedOpening():{shiftId:string,openingSen:number}|null|false{
     return {shiftId:value.shiftId,openingSen:value.openingSen}
   }catch{return false}
 }
+const busyNotice="Another station tab is busy. Retry when it finishes."
 async function stationOperation(action:()=>Promise<void>,allowOpening=false){
   if(!navigator.locks){
     if(!el("login").hidden)connect.disabled=false
@@ -51,7 +52,7 @@ async function stationOperation(action:()=>Promise<void>,allowOpening=false){
     await navigator.locks.request("taukei.station."+site,{ifAvailable:true},async lock=>{
       if(!lock){
         if(!el("login").hidden)connect.disabled=false
-        el("notice").textContent="Another station tab is busy. Retry when it finishes."
+        el("notice").textContent=busyNotice
         return
       }
       if(!allowOpening&&savedOpening()!==null){
@@ -59,6 +60,7 @@ async function stationOperation(action:()=>Promise<void>,allowOpening=false){
         updateOpeningAction()
         return
       }
+      if(el("notice").textContent===busyNotice)el("notice").textContent=""
       await action()
     })
   }catch{
