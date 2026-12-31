@@ -20,12 +20,12 @@ const profiles = {
   },
   opening: {
     file: 'practice-cash-opening.sql',
-    sourceHash: '5c3d93572a03da5fcf229ddd530754e58c0c14bf42e2f31eb5a06268231f1125',
+    sourceHash: 'c51956e245ad72dc9cbabb690529eaacde8f998c9d24d192da339f73d485ec87',
     substitutions: [
       ["'central'", "'bakaris-synthetic'", 1],
       ["'pos.example.org'", "'pos.bakaris-synthetic.test'", 1],
       ["'clerk'", "'clerk-bakaris-synthetic'", 1],
-      ["'outlet-central'", "'outlet-bakaris-synthetic'", 11],
+      ["'outlet-central'", "'outlet-bakaris-synthetic'", 12],
     ],
   },
 };

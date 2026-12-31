@@ -100,12 +100,12 @@ DECLARE
   ticket jsonb; basket jsonb; sale jsonb; expected jsonb; fp text;
 BEGIN
   IF site IS DISTINCT FROM 'central' OR hostname IS DISTINCT FROM 'pos.example.org'
-     OR op IS NULL OR op NOT IN ('open','opening','opening-lookup','opening-reconcile','practice','receipt','reconcile','dispatch','inspection','consume')
+     OR op IS NULL OR op NOT IN ('open','opening','opening-lookup','opening-reconcile','opening-scope','practice','receipt','reconcile','dispatch','inspection','consume')
      OR (op<>'inspection' AND actor IS DISTINCT FROM 'clerk') THEN
     RAISE EXCEPTION 'STAFF_FORBIDDEN';
   END IF;
   PERFORM station_command(site,hostname,actor,ver,pin,'catalog','{}');
-  IF op NOT IN ('opening','opening-lookup','opening-reconcile') THEN
+  IF op NOT IN ('opening','opening-lookup','opening-reconcile','opening-scope') THEN
     PERFORM pg_advisory_xact_lock(hashtextextended(site||rid::text,0));
   END IF;
   IF op <> 'inspection' AND EXISTS (
@@ -325,6 +325,30 @@ BEGIN
       'intentId',args->>'intentId','shiftId',args->>'shiftId',
       'openingSen',(args->>'openingSen')::integer,'openedAt',evidence_at,'practice',true,
       'decision','FENCED_NO_OPENING','status','FENCED_NO_OPENING');
+  END IF;
+  IF op='opening-scope' THEN
+    -- Read-only scope read: no advisory locks, writes, or shift/intent reads.
+    IF jsonb_typeof(args) IS DISTINCT FROM 'object' OR (SELECT count(*) FROM jsonb_object_keys(args)) <> 0 THEN
+      RAISE EXCEPTION 'STAFF_FORBIDDEN';
+    END IF;
+    ctx:=taukei_auth_context(site,hostname,actor,ver,NULL,clock_timestamp());
+    IF ctx->>'role' IS DISTINCT FROM 'cashier'
+       OR ctx->>'installationId' IS DISTINCT FROM site
+       OR ctx->>'staffId' IS DISTINCT FROM actor
+       OR ctx->>'outletId' IS DISTINCT FROM 'outlet-central' THEN
+      RAISE EXCEPTION 'STAFF_FORBIDDEN';
+    END IF;
+    IF NOT EXISTS (SELECT FROM station_devices WHERE site_id=site AND outlet_id=ctx->>'outletId'
+        AND fingerprint=pin AND enrolled_at IS NOT NULL AND NOT revoked) THEN
+      RAISE EXCEPTION 'STAFF_FORBIDDEN';
+    END IF;
+    -- Eligibility is permission to attempt/reconcile only: it does not assert
+    -- that a new shift can open or that no live shift/intent exists. Opening
+    -- and reconciliation revalidate current authority under their own locks.
+    RETURN jsonb_build_object('schemaVersion',1,
+      'installationId',ctx->>'installationId','outletId',ctx->>'outletId',
+      'staffId',ctx->>'staffId','sessionVersion',(ctx->>'sessionVersion')::integer,
+      'deviceFingerprint',pin,'openingEvidenceEligible',true);
   END IF;
   IF op='open' THEN
     IF taukei_auth_context(site,hostname,actor,ver,NULL,clock_timestamp())->>'role'

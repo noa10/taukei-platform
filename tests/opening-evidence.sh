@@ -90,6 +90,7 @@ const request=https.request({
   response.on("data", chunk => chunks.push(chunk));
   response.on("end", () => {
     writeFileSync(process.env.OPENING_OUTPUT, Buffer.concat(chunks));
+    if (process.env.OPENING_HEADERS_OUT) writeFileSync(process.env.OPENING_HEADERS_OUT, JSON.stringify(response.headers));
     process.stdout.write(String(response.statusCode));
   });
 });
@@ -124,6 +125,15 @@ post_json(){
 }
 snapshot(){
   psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM shifts), (SELECT count(*) FROM orders), (SELECT count(*) FROM payments), (SELECT count(*) FROM receipts), (SELECT count(*) FROM checkouts)"
+}
+state_fingerprint(){
+  psql -XAt -v ON_ERROR_STOP=1 <<'SQL'
+SELECT md5(coalesce((SELECT string_agg(t, '|' ORDER BY name) FROM (
+  SELECT c.relname AS name,
+    (xpath('/row/md5/text()', query_to_xml(format('SELECT md5(coalesce(jsonb_agg(to_jsonb(x) ORDER BY to_jsonb(x)::text), ''[]'')::text) AS md5 FROM public.%I x', c.relname), false, true, '')))[1]::text AS t
+  FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind='r' ORDER BY c.relname
+) s), 'empty')) || '#' || coalesce((SELECT string_agg(c.relname||'='||coalesce((xpath('/row/last_value/text()', query_to_xml(format('SELECT last_value, is_called FROM public.%I', c.relname), false, true, '')))[1]::text,'null')||'/'||coalesce((xpath('/row/is_called/text()', query_to_xml(format('SELECT last_value, is_called FROM public.%I', c.relname), false, true, '')))[1]::text,'null'), ',' ORDER BY c.relname) FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind='S'), '');
+SQL
 }
 assert_committed(){
   local file=$1 intent=$2 shift=$3 amount=$4 status=$5 version=${6:-$ver} openedAt
@@ -180,6 +190,8 @@ post_json '{"intentId":"00000000-0000-4000-8000-000000000001","shiftId":"off-shi
 expect_status 404 till pos.example.org "$dir/off-resp"
 endpoint=/opening/lookup
 expect_status 404 till pos.example.org "$dir/off-lookup-resp"
+endpoint=/opening/scope
+expect_status 404 till pos.example.org "$dir/off-scope-resp"
 endpoint=/open
 post_json '{"shiftId":"off-legacy","openingSen":100}' "$dir/legacy.json"
 expect_status 200 till pos.example.org "$dir/legacy-resp"
@@ -196,6 +208,53 @@ psql -Xq -v ON_ERROR_STOP=1 -f tests/practice-cash-opening.sql
 # Enabled: concurrent exact replays must serialize to one shift and one intent.
 start_api "$dir/api.log" TAUKEI_OPENING_EVIDENCE=enabled
 expect_ready 200
+
+# Opening scope read: exact bound fields derived from the current auth context;
+# read-only with no locks or writes.
+state_before=$(state_fingerprint)
+endpoint=/opening/scope
+bodyfile=""
+OPENING_HEADERS_OUT="$dir/scope-headers.json" expect_status 200 till pos.example.org "$dir/scope.json"
+jq -e --argjson version "$ver" --arg pin "$till_pin" '.=={schemaVersion:1,installationId:"central",outletId:"outlet-central",staffId:"clerk",sessionVersion:$version,deviceFingerprint:$pin,openingEvidenceEligible:true}' "$dir/scope.json" >/dev/null
+jq -e '.["cache-control"]=="no-store"' "$dir/scope-headers.json" >/dev/null
+jq -e 'keys|sort==["deviceFingerprint","installationId","openingEvidenceEligible","outletId","schemaVersion","sessionVersion","staffId"]' "$dir/scope.json" >/dev/null
+for i in 1 2 3; do expect_status 200 till pos.example.org "$dir/scope-repeat-$i.json"; done
+cmp "$dir/scope.json" "$dir/scope-repeat-1.json"
+[[ $(state_fingerprint) == "$state_before" ]] || { echo "Opening scope read mutated business rows or sequences" >&2; exit 1; }
+expect_status 200 other pos.example.org "$dir/scope-other.json"
+jq -e --argjson version "$ver" --arg pin "$other_pin" '.=={schemaVersion:1,installationId:"central",outletId:"outlet-central",staffId:"clerk",sessionVersion:$version,deviceFingerprint:$pin,openingEvidenceEligible:true}' "$dir/scope-other.json" >/dev/null
+# Wrong role (active owner) and staff without outlet membership are denied.
+ownerver=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT session_version FROM staff WHERE id='owner-central'")
+node --input-type=module -e "import {token} from '$dir/token.mjs';console.log('Authorization: Bearer '+token(process.env.AUTH_JWT_SECRET,'central','owner-central',$ownerver))" >"$dir/h-owner"
+node --input-type=module -e "import {token} from '$dir/token.mjs';console.log('Authorization: Bearer '+token(process.env.AUTH_JWT_SECRET,'central','other-clerk',$ver))" >"$dir/h-otherclerk"
+hfile="$dir/h-owner"
+expect_status 403 till pos.example.org "$dir/scope-owner.json"
+hfile="$dir/h-otherclerk"
+expect_status 403 till pos.example.org "$dir/scope-otherclerk.json"
+# Stale session version and expired bearer are denied.
+hfile="$dir/h-stale"
+expect_status 401 till pos.example.org "$dir/scope-stale.json"
+node --input-type=module -e "import {createHmac} from 'node:crypto';const b=v=>Buffer.from(JSON.stringify(v)).toString('base64url');const now=Math.floor(Date.now()/1000);const d=b({alg:'HS256',typ:'JWT'})+'.'+b({sub:'clerk',iss:'central-auth',aud:'taukei-api',sv:$ver,iat:now-7200,exp:now-3600,inst:'central'});console.log('Authorization: Bearer '+d+'.'+createHmac('sha256',process.env.AUTH_JWT_SECRET).update(d).digest('base64url'))" >"$dir/h-expired"
+hfile="$dir/h-expired"
+expect_status 401 till pos.example.org "$dir/scope-expired.json"
+# Wrong host is rejected by the SQL authority's own host guard (HTTPS client pins the certificate hostname).
+hfile="$dir/h"
+if psql -XAt -v ON_ERROR_STOP=1 -c "SELECT practice_cash('central','wrong.example.org','clerk',$ver,'$till_pin','opening-scope','{}'::jsonb)" >"$dir/scope-host.out" 2>"$dir/scope-host.err"; then echo "Wrong host scope succeeded" >&2; exit 1; fi
+grep -q STAFF_FORBIDDEN "$dir/scope-host.err" || { echo "Wrong host scope error unexpected: $(cat "$dir/scope-host.err")" >&2; exit 1; }
+# Witness device is excluded.
+psql -X -v ON_ERROR_STOP=1 -c "INSERT INTO practice_witnesses(site_id,fingerprint) VALUES('central','$other_pin')"
+expect_status 403 other pos.example.org "$dir/scope-witness.json"
+psql -X -v ON_ERROR_STOP=1 -c "DELETE FROM practice_witnesses WHERE site_id='central' AND fingerprint='$other_pin'"
+# Revoked device is denied; restored device works again.
+psql -X -v ON_ERROR_STOP=1 -c "UPDATE station_devices SET revoked=true WHERE site_id='central' AND fingerprint='$till_pin'"
+expect_status 403 till pos.example.org "$dir/scope-revoked-device.json"
+psql -X -v ON_ERROR_STOP=1 -c "UPDATE station_devices SET revoked=false WHERE site_id='central' AND fingerprint='$till_pin'"
+expect_status 200 till pos.example.org "$dir/scope-restored-device.json"
+# Wrong site and non-empty arguments are denied directly by the SQL authority.
+if psql -XAt -v ON_ERROR_STOP=1 -c "SELECT practice_cash('other','pos.example.org','clerk',$ver,'$till_pin','opening-scope','{}'::jsonb)" >"$dir/scope-site.out" 2>"$dir/scope-site.err"; then echo "Wrong site scope succeeded" >&2; exit 1; fi
+if psql -XAt -v ON_ERROR_STOP=1 -c "SELECT practice_cash('central','pos.example.org','clerk',$ver,'$till_pin','opening-scope','{\"shiftId\":\"x\"}'::jsonb)" >"$dir/scope-args.out" 2>"$dir/scope-args.err"; then echo "Non-empty scope args succeeded" >&2; exit 1; fi
+[[ $(state_fingerprint) == "$state_before" ]] || { echo "Denied scope attempts mutated business rows or sequences" >&2; exit 1; }
+
 intentA=11111111-1111-4111-8111-111111111111
 post_json "{\"intentId\":\"$intentA\",\"shiftId\":\"shift-a\",\"openingSen\":20000}" "$dir/body-a"
 endpoint=/opening
@@ -856,9 +915,19 @@ SQL
 expect_ready 200
 
 # Session rotation: old token is rejected; new session cannot recover or fence an old intent.
+endpoint=/opening/scope
+bodyfile=""
+expect_status 200 till pos.example.org "$dir/scope-pre-rotation.json"
+jq -e --argjson version "$ver" --arg pin "$till_pin" '.=={schemaVersion:1,installationId:"central",outletId:"outlet-central",staffId:"clerk",sessionVersion:$version,deviceFingerprint:$pin,openingEvidenceEligible:true}' "$dir/scope-pre-rotation.json" >/dev/null
 newver=$((ver+1))
 psql -X -v ON_ERROR_STOP=1 -c "UPDATE staff SET session_version=$newver WHERE id='clerk'"
 node --input-type=module -e "import {token} from '$dir/token.mjs';console.log('Authorization: Bearer '+token(process.env.AUTH_JWT_SECRET,'central','clerk',$newver))" >"$dir/h-new"
+hfile="$dir/h"
+endpoint=/opening/scope
+expect_status 401 till pos.example.org "$dir/scope-rot-old.json"
+hfile="$dir/h-new"
+expect_status 200 till pos.example.org "$dir/scope-rot-new.json"
+jq -e --argjson version "$newver" --arg pin "$till_pin" '.=={schemaVersion:1,installationId:"central",outletId:"outlet-central",staffId:"clerk",sessionVersion:$version,deviceFingerprint:$pin,openingEvidenceEligible:true}' "$dir/scope-rot-new.json" >/dev/null
 hfile="$dir/h"
 endpoint=/opening/lookup
 post_json "{\"intentId\":\"$intentA\",\"shiftId\":\"shift-a\",\"openingSen\":20000}" "$dir/rot-old.json"
@@ -875,7 +944,21 @@ endpoint=/opening/reconcile
 expect_status 409 till pos.example.org "$dir/rot-reconcile.json"
 state=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM practice_opening_intents WHERE intent_id='$intentA' AND decision='COMMITTED' AND session_version=$ver), (SELECT count(*) FROM practice_opening_intents WHERE intent_id='$intentA')")
 [[ $state == '1|1' ]] || { echo "Rotated session mutated old intent: $state" >&2; exit 1; }
+# A fresh opening POST with the rotated-out bearer and same enrolled mTLS must be
+# refused with SESSION_REVOKED and must not mutate business rows or sequences.
+# Baseline fingerprint is taken after the intentional rotation above.
+intentP8=90000000-0000-4000-8000-0000000000a0
+hfile="$dir/h"
+endpoint=/opening
+state_rot=$(state_fingerprint)
+post_json "{\"intentId\":\"$intentP8\",\"shiftId\":\"rotated-old-bearer\",\"openingSen\":57000}" "$dir/rot-old-bearer.json"
+expect_status 401 till pos.example.org "$dir/rot-old-bearer-resp"
+jq -e '.code=="SESSION_REVOKED" and .statusCode==401' "$dir/rot-old-bearer-resp" >/dev/null || { echo "Old bearer after rotation not refused with SESSION_REVOKED" >&2; exit 1; }
+[[ $(state_fingerprint) == "$state_rot" ]] || { echo "Refused old-bearer opening mutated business rows or sequences" >&2; exit 1; }
+state=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM practice_opening_intents WHERE intent_id='$intentP8'), (SELECT count(*) FROM shifts WHERE id='rotated-old-bearer')")
+[[ $state == '0|0' ]] || { echo "Refused old-bearer opening left rows: $state" >&2; exit 1; }
 # A fresh intent under the rotated session can still open normally.
+hfile="$dir/h-new"
 intentP9=90000000-0000-4000-8000-000000000001
 endpoint=/opening
 post_json "{\"intentId\":\"$intentP9\",\"shiftId\":\"rotated-p9\",\"openingSen\":58000}" "$dir/p9.json"
@@ -884,6 +967,26 @@ assert_committed "$dir/p9-resp" "$intentP9" rotated-p9 58000 open "$newver"
 state=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM shifts WHERE id='rotated-p9' AND closed_at IS NULL), (SELECT count(*) FROM practice_opening_intents WHERE intent_id='$intentP9' AND decision='COMMITTED' AND session_version=$newver AND committed_shift_id='rotated-p9')")
 [[ $state == '1|1' ]] || { echo "Rotated session fresh opening failed: $state" >&2; exit 1; }
 psql -X -v ON_ERROR_STOP=1 -c "UPDATE shifts SET closed_at=clock_timestamp() WHERE id='rotated-p9'"
+
+# Device revocation after scope retrieval but before opening: the retrieved
+# scope cannot be used to open; the opening and a fresh scope read both fail.
+hfile="$dir/h-new"
+endpoint=/opening/scope
+bodyfile=""
+expect_status 200 till pos.example.org "$dir/scope-pre-revocation.json"
+jq -e --argjson version "$newver" --arg pin "$till_pin" '.=={schemaVersion:1,installationId:"central",outletId:"outlet-central",staffId:"clerk",sessionVersion:$version,deviceFingerprint:$pin,openingEvidenceEligible:true}' "$dir/scope-pre-revocation.json" >/dev/null
+psql -X -v ON_ERROR_STOP=1 -c "UPDATE station_devices SET revoked=true WHERE site_id='central' AND fingerprint='$till_pin'"
+endpoint=/opening
+intentP10=90000000-0000-4000-8000-000000000002
+post_json "{\"intentId\":\"$intentP10\",\"shiftId\":\"revoked-p10\",\"openingSen\":59000}" "$dir/p10.json"
+expect_status 403 till pos.example.org "$dir/p10-resp"
+endpoint=/opening/scope
+bodyfile=""
+expect_status 403 till pos.example.org "$dir/scope-revoked.json"
+state=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM shifts WHERE id='revoked-p10'), (SELECT count(*) FROM practice_opening_intents WHERE intent_id='$intentP10')")
+[[ $state == '0|0' ]] || { echo "Revoked device scope/open wrote rows: $state" >&2; exit 1; }
+psql -X -v ON_ERROR_STOP=1 -c "UPDATE station_devices SET revoked=false WHERE site_id='central' AND fingerprint='$till_pin'"
+expect_status 200 till pos.example.org "$dir/scope-restored.json"
 
 stop_api
 echo "opening evidence checks passed"

@@ -56,11 +56,42 @@ request.end();
 JS
 }
 
+scope_status() {
+  local host=$1 port=$2 name=$3 secret=$(printf %s "$4") site=$5 actor=${6:-clerk}
+  MATRIX_HOST="$host" MATRIX_PORT="$port" MATRIX_DIR="$scratch" MATRIX_NAME="$name" MATRIX_SECRET="$secret" MATRIX_SITE="$site" MATRIX_ACTOR="$actor" node --input-type=module <<'JS'
+import {readFileSync, writeFileSync} from "node:fs";
+import https from "node:https";
+import {createHmac} from "node:crypto";
+const dir=process.env.MATRIX_DIR, name=process.env.MATRIX_NAME;
+const b=v=>Buffer.from(JSON.stringify(v)).toString("base64url");
+const now=Math.floor(Date.now()/1000);
+const d=b({alg:"HS256",typ:"JWT"})+"."+b({sub:process.env.MATRIX_ACTOR,iss:"taukei-local-auth",aud:"taukei-api",sv:1,iat:now,exp:now+3600,inst:process.env.MATRIX_SITE});
+const bearer=d+"."+createHmac("sha256",process.env.MATRIX_SECRET).update(d).digest("base64url");
+const request=https.request({
+  host:"127.0.0.1", port:Number(process.env.MATRIX_PORT), path:"/api/v1/catalog/opening/scope",
+  method:"GET", headers:{Host:process.env.MATRIX_HOST, Authorization:"Bearer "+bearer}, rejectUnauthorized:true,
+  ca:readFileSync(dir+"/ca.crt"), cert:readFileSync(dir+"/client.crt"), key:readFileSync(dir+"/client.key"),
+}, response => {
+  const chunks=[];
+  response.on("data", chunk => chunks.push(chunk));
+  response.on("end", () => {
+    writeFileSync(dir+"/"+name+"/scope.json", Buffer.concat(chunks));
+    writeFileSync(dir+"/"+name+"/scope-headers.json", JSON.stringify(response.headers));
+    process.stdout.write(String(response.statusCode));
+  });
+});
+request.on("error", error => { console.error(error.message); process.exit(1); });
+request.end();
+JS
+}
+
 # run_case NAME SITE HOST FIXTURE(central-baseline|central-opening|integrated-baseline|integrated-opening|none)
-#          OPENING(0|1) INTEGRATED(0|1) CASH_LAB(0|1) EXPECTED
+#          OPENING(0|1) INTEGRATED(0|1) CASH_LAB(0|1) EXPECTED [SCOPE_EXPECTED]
 run_case() {
-  local name=$1 site=$2 host=$3 fixture=$4 opening=$5 integrated=$6 cash=$7 expected=$8
+  local name=$1 site=$2 host=$3 fixture=$4 opening=$5 integrated=$6 cash=$7 expected=$8 scope_expected=${9:-}
   local base="$scratch/$name" sock="$scratch/$name/sock" dir="$scratch/$name/db"
+  local actor=clerk
+  [[ $site == bakaris-synthetic ]] && actor=clerk-bakaris-synthetic
   mkdir -p "$base" "$sock"
   initdb -D "$dir" -A trust --no-locale -E UTF8 >/dev/null
   start_cluster "$name/db" "$sock" >/dev/null
@@ -93,11 +124,18 @@ SQL
     *) echo "Unknown fixture $fixture" >&2; exit 1 ;;
   esac
   psql -Xq -v ON_ERROR_STOP=1 -c 'GRANT EXECUTE ON FUNCTION station_command(text,text,text,integer,text,text,jsonb) TO taukei_app' >/dev/null
-  local port
+  psql -Xq -v ON_ERROR_STOP=1 -v site="$site" -v pin="$pin" -v actor="$actor" <<'SQL' >/dev/null
+INSERT INTO staff(id,display_name,role) VALUES (:'actor','Clerk','cashier');
+INSERT INTO outlet_memberships SELECT :'actor','outlet-'||:'site','cashier',true;
+INSERT INTO station_devices(site_id,outlet_id,fingerprint,challenge_hash,authorized_owner,expires_at,enrolled_at,enrolled_by,revoked)
+VALUES (:'site','outlet-'||:'site',:'pin',decode('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','hex'),'owner-'||:'site',now()+interval '1 day',now(),'owner-'||:'site',false);
+SQL
+  local port secret
   port=$(free_port)
+  secret=$(openssl rand -hex 32)
   local env_args=(
     "NODE_ENV=test" "TAUKEI_STAFF_CATALOG=enabled" "INSTALLATION_ID=$site" "API_ALLOWED_HOSTS=$host"
-    "API_HOST=127.0.0.1" "PORT=$port" "AUTH_JWT_SECRET=$(openssl rand -hex 32)"
+    "API_HOST=127.0.0.1" "PORT=$port" "AUTH_JWT_SECRET=$secret"
     "DATABASE_URL=postgresql://taukei_app@localhost/postgres?host=$sock"
     "TAUKEI_MTLS_PINS=$pin" "TAUKEI_MTLS_KEY=$scratch/server.key" "TAUKEI_MTLS_CA=$scratch/ca.crt"
     "TAUKEI_MTLS_CERT=$scratch/server.crt"
@@ -120,15 +158,25 @@ SQL
   local actual
   actual=$(ready_status "$host" "$port") || { echo "Readiness request failed for $name" >&2; exit 1; }
   echo "$name fixture=$fixture opening=$opening integrated=$integrated cash=$cash ready=$actual"
+  local scope_actual=""
+  if [[ -n $scope_expected ]]; then
+    scope_actual=$(scope_status "$host" "$port" "$name" "$secret" "$site" "$actor") || { echo "Scope request failed for $name" >&2; exit 1; }
+    echo "$name scope=$scope_actual"
+    if [[ $scope_expected == 200 ]]; then
+      jq -e --arg site "$site" --arg outlet "outlet-$site" --arg pin "$pin" --arg actor "$actor" '.=={schemaVersion:1,installationId:$site,outletId:$outlet,staffId:$actor,sessionVersion:1,deviceFingerprint:$pin,openingEvidenceEligible:true}' "$base/scope.json" >/dev/null
+      jq -e '.["cache-control"]=="no-store"' "$base/scope-headers.json" >/dev/null
+    fi
+    [[ $scope_actual == "$scope_expected" ]] || { echo "Expected scope $scope_expected for $name, got $scope_actual" >&2; exit 1; }
+  fi
   stop_child "$api"
   api=
   [[ $actual == "$expected" ]] || { echo "Expected readiness $expected for $name, got $actual" >&2; exit 1; }
 }
 
-run_case central-baseline central pos.example.org central-baseline 0 0 1 200
-run_case central-opening central pos.example.org central-opening 1 0 1 200
-run_case integrated-baseline bakaris-synthetic pos.bakaris-synthetic.test integrated-baseline 0 1 1 200
-run_case integrated-opening bakaris-synthetic pos.bakaris-synthetic.test integrated-opening 1 1 1 200
+run_case central-baseline central pos.example.org central-baseline 0 0 1 200 404
+run_case central-opening central pos.example.org central-opening 1 0 1 200 200
+run_case integrated-baseline bakaris-synthetic pos.bakaris-synthetic.test integrated-baseline 0 1 1 200 404
+run_case integrated-opening bakaris-synthetic pos.bakaris-synthetic.test integrated-opening 1 1 1 200 200
 run_case central-baseline-mismatch central pos.example.org central-baseline 1 0 1 503
 run_case central-opening-mismatch central pos.example.org central-opening 0 0 1 503
 run_case integrated-baseline-mismatch bakaris-synthetic pos.bakaris-synthetic.test integrated-baseline 1 1 1 503

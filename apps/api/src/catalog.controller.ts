@@ -47,6 +47,12 @@ export class CatalogController {
     return this.command(req,"prices",{});
   }
 
+  @Get("opening/scope")
+  @Header("Cache-Control","no-store")
+  openingScope(@Req() req: AuthenticatedRequest) {
+    return this.command(req,"opening-scope",{});
+  }
+
   @Post("menu")
   @HttpCode(200)
   @Header("Cache-Control","no-store")
@@ -205,7 +211,7 @@ export class CatalogController {
       throw new ApiProblem("DISABLED","Catalog unavailable",404);
     if (["prices","price","create","publish"].includes(op) && process.env.TAUKEI_OWNER_PRICES!=="enabled")
       throw new ApiProblem("DISABLED","Price editor unavailable",404);
-    const opening = op==="opening" || op==="opening-lookup" || op==="opening-reconcile";
+    const opening = op==="opening" || op==="opening-lookup" || op==="opening-reconcile" || op==="opening-scope";
     const practice = op==="open" || opening || op==="practice" || op==="receipt" || op==="reconcile" || op==="dispatch" || op==="inspection" || op==="consume";
     if (practice && !practiceCashEnabled)
       throw new ApiProblem("DISABLED","Practice unavailable",404);

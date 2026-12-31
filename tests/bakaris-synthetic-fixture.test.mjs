@@ -35,7 +35,8 @@ test('the dedicated opening fixture preserves the opening evidence implementatio
   assert.match(generated, /actor IS DISTINCT FROM 'clerk-bakaris-synthetic'/);
   assert.match(generated, /'COMMITTED'/);
   assert.match(generated, /'FENCED_NO_OPENING'/);
-  assert.equal((generated.match(/'outlet-bakaris-synthetic'/g) ?? []).length, 13);
+  assert.match(generated, /op='opening-scope'/);
+  assert.equal((generated.match(/'outlet-bakaris-synthetic'/g) ?? []).length, 14);
   assert.equal(unguard(generated), opening);
 });
 

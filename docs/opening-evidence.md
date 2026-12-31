@@ -37,6 +37,44 @@ catalog command, so an altered definition fails closed with `503`. These exact
 definitions reflect the tested disposable PostgreSQL version; schema or
 PostgreSQL formatting changes require updating the pinned readiness predicates.
 
+## Opening scope read
+
+`GET /api/v1/catalog/opening/scope` is a read-only, default-off scope read on the
+same gated surface as the opening endpoints: bearer authentication, enrolled
+mTLS, `TAUKEI_STAFF_CATALOG=enabled`, the synthetic practice cash profile and
+active opening evidence (`TAUKEI_OPENING_EVIDENCE=enabled` in `NODE_ENV=test`).
+Otherwise it fails closed with `404 DISABLED`. Responses carry
+`Cache-Control: no-store`.
+
+The route calls `practice_cash(..., 'opening-scope', '{}')`, which derives every
+bound field from the current database authentication context after the ordinary
+station/device checks: the staff row must be an active eligible cashier bound to
+the installation outlet with the current session version, the mTLS fingerprint
+must match an enrolled, non-revoked device for that outlet, and witness
+exclusions apply. The response contains no bearer token, key, or session secret:
+
+```json
+{
+  "schemaVersion": 1,
+  "installationId": "central",
+  "outletId": "outlet-central",
+  "staffId": "clerk",
+  "sessionVersion": 3,
+  "deviceFingerprint": "AA:...:BB",
+  "openingEvidenceEligible": true
+}
+```
+
+`openingEvidenceEligible` means the caller is permitted to attempt or reconcile
+opening evidence; it does not guarantee that a new shift can open, that no live
+shift exists, or that an intent will commit. The scope branch takes no advisory
+locks, performs no business writes, and does not read shifts or intents. Actual
+opening and reconciliation still revalidate current authority (including session
+rotation and device revocation) under their own locks before disposing an
+intent. Invalid JSON arguments, wrong role, wrong site/outlet, witness devices,
+revoked or unenrolled devices, and stale sessions are denied with `401
+SESSION_REVOKED` or `403 STAFF_FORBIDDEN`.
+
 ## Opening authority and disposition
 
 `practice_opening_intents` is the single opening authority; there is no second
@@ -301,9 +339,9 @@ one digest:
 | Profile | `TAUKEI_STAFF_CATALOG` | `TAUKEI_CASH_LAB` | `TAUKEI_OPENING_EVIDENCE` | `TAUKEI_SYNTHETIC_INTEGRATED` | `practice_cash` digest |
 | --- | --- | --- | --- | --- | --- |
 | Central baseline | `enabled` | `synthetic` | unset | unset | `8814d03caff25a7d9b15c6e8f12890b729f46db98fd5d4c1e007b5b6ed05420b` |
-| Central opening | `enabled` | `synthetic` | `enabled` | unset | `73a2af47005db953985cde5976b6e5e19b8828146b7a2d61a78ce779ff8a2ed1` |
+| Central opening | `enabled` | `synthetic` | `enabled` | unset | `07fbb321cea11dfb9067c52a4332ed442122ac7fc9c3a2eef4ad8975c1947e17` |
 | Integrated baseline | `enabled` | `synthetic` | unset | `enabled` | `97ad37ca1dfa64164be41ab220d02d8f1c06df56cd849bd402c706edb4d06325` |
-| Integrated opening | `enabled` | `synthetic` | `enabled` | `enabled` | `beea881598c8ca1eeaa5935fbfa4cf5bde350e9ba3d3704a16820b068c85dadb` |
+| Integrated opening | `enabled` | `synthetic` | `enabled` | `enabled` | `fb6cd4acd6930d84e7cd99ddd7bba7dd36879457126a708790bdde5726b8c8fe` |
 | Integrated no-practice | `enabled` | unset | unset | `enabled` | none (no `practice_cash` function or grant) |
 
 `tests/opening-profile-matrix.sh` exercises all four practice profiles on fresh

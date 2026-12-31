@@ -76,10 +76,10 @@ export class DatabaseService implements OnModuleDestroy {
     // the flag combination selects the one digest derived from reviewed SQL.
     const practiceDigest = syntheticIntegratedEnabled
       ? (openingEvidenceEnabled
-        ? "beea881598c8ca1eeaa5935fbfa4cf5bde350e9ba3d3704a16820b068c85dadb"
+        ? "fb6cd4acd6930d84e7cd99ddd7bba7dd36879457126a708790bdde5726b8c8fe"
         : "97ad37ca1dfa64164be41ab220d02d8f1c06df56cd849bd402c706edb4d06325")
       : (openingEvidenceEnabled
-        ? "73a2af47005db953985cde5976b6e5e19b8828146b7a2d61a78ce779ff8a2ed1"
+        ? "07fbb321cea11dfb9067c52a4332ed442122ac7fc9c3a2eef4ad8975c1947e17"
         : "8814d03caff25a7d9b15c6e8f12890b729f46db98fd5d4c1e007b5b6ed05420b");
     const required = [
       ...(syntheticIntegratedEnabled ? ["public.synthetic_site_ready()"] : []),
