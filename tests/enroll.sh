@@ -190,11 +190,8 @@ if [[ ${CASH_BROWSER_TEST:-} == yes ]]; then
   [[ $pair == 200409 || $pair == 409200 ]]
   if [[ $pair == 200409 ]]; then winner=race-one; loser=race-two; else winner=race-two; loser=race-one; fi
   jq -e --arg winner "$winner" '.=={installationId:"central",outletId:"outlet-central",shiftId:$winner,openingSen:20000,practice:true,status:"open"}' "$dir/race-open-${winner#race-}" >/dev/null
-  [[ $(psql -XAtc "SELECT count(*) FROM shifts") == 1 ]]
-  [[ $(psql -XAtc "SELECT count(*) FROM shifts WHERE id='$winner' AND staff_id='clerk' AND outlet_id='outlet-central' AND opening_float_sen=20000 AND closed_at IS NULL") == 1 ]]
-  [[ $(psql -XAtc "SELECT count(*) FROM shifts WHERE id='$loser'") == 0 ]]
-  [[ $(psql -XAtc "SELECT count(*) FROM station_quotes WHERE shift_key IN ('race-one','race-two')") == 0 ]]
-  [[ $(psql -XAtc "SELECT count(*) FROM drawer_events WHERE shift_id IN ('race-one','race-two')") == 0 ]]
+  race_state=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM shifts), (SELECT count(*) FROM shifts WHERE id='$winner' AND staff_id='clerk' AND outlet_id='outlet-central' AND opening_float_sen=20000 AND closed_at IS NULL), (SELECT count(*) FROM shifts WHERE id='$loser'), (SELECT count(*) FROM station_quotes WHERE shift_key IN ('race-one','race-two')), to_regclass('public.drawer_events') IS NULL") || exit 1
+  [[ $race_state == '1|1|0|0|t' ]] || { echo "Unexpected opening race state: $race_state" >&2; exit 1; }
   psql -X -v ON_ERROR_STOP=1 -c "DELETE FROM shifts WHERE id IN ('race-one','race-two')"
   req till pos.example.org "$dir/op1" >"$dir/status1" & first=$!
   req till pos.example.org "$dir/op2" >"$dir/status2" & second=$!
