@@ -149,3 +149,32 @@ For the browser test, run the web dev server on port 5197 with the approved
 site A target. Set SITE_A and SITE_B to the two disposable directories printed
 by the native launcher. From apps/web run `node tests/manager.mjs` with Chrome
 installed. Setup makes one synthetic sale. The test also records one explicit manager confirmation.
+
+For an installation that only exposes the read-only manager API, build or serve
+the web app with `VITE_TAUKEI_MANAGER_MODE=read-only`. This keeps the daily
+sales report, CSV export and scoped receipt lookup, but hides the cash drawer,
+cash count, hold warning and all confirmation or release controls. Lookup never
+calls the legacy cash review or intent routes. Leave the variable unset (or
+`legacy`) to preserve the existing manager behaviour; a defined empty or other
+value locks the page. Read-only mode deliberately leaves any pre-existing
+legacy `drawer-pending:<installation>` localStorage entry untouched as recovery
+evidence; it never reads, acts on or clears it, and keeps the drawer and
+reconciliation controls hidden. The client UI is not an authorization boundary:
+the API must omit the legacy cash, intent, review and drawer routes and enforce
+report and receipt roles and outlet scope. Report, CSV and receipt responses
+are `Cache-Control: no-store`.
+
+For browser checks from apps/web with Chrome installed:
+- `node tests/manager-readonly.mjs` runs the mocked read-only contract.
+- `node tests/manager-mode-gate.mjs` verifies empty and unsupported modes fail
+  closed.
+- `node tests/manager-drawer.mjs` keeps the existing legacy drawer contract.
+- From the repository root, `./tests/bakaris-synthetic-manager-browser.sh` runs
+  a disposable private PostgreSQL, HTTPS/mTLS API and built read-only bundle,
+  exercising the real manager report, CSV and receipt lookup plus cashier
+  denial. It builds with Vite `mode: 'synthetic-test'`; the exact synthetic
+  staff identity and host are allowed only by that test-only Vite build guard.
+  Never use this mode for a production bundle. In `scripts/check-candidate.sh`,
+  `TAUKEI_CANDIDATE_SYNTHETIC=1` runs the synthetic HTTP/sales suites without
+  browser dependencies, while `TAUKEI_CANDIDATE_SYNTHETIC_BROWSER=1` runs this
+  manager browser suite.

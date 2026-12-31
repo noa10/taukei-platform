@@ -2,9 +2,13 @@ import { randomUUID } from "node:crypto";
 
 // Route registration and schema checks must agree for this process lifetime.
 export const staffCatalogEnabled = process.env.TAUKEI_STAFF_CATALOG === "enabled";
+export const syntheticIntegratedEnabled = process.env.TAUKEI_SYNTHETIC_INTEGRATED === "enabled";
 
 export const practiceCashEnabled = staffCatalogEnabled &&
   process.env.NODE_ENV === "test" && process.env.TAUKEI_CASH_LAB === "synthetic";
+
+export const openingEvidenceEnabled = practiceCashEnabled &&
+  process.env.TAUKEI_OPENING_EVIDENCE === "enabled";
 
 export interface AppConfig {
   nodeEnv: string;
@@ -120,6 +124,19 @@ export function validStationAddress(site: string, host: string): boolean {
 // Enforce at bootstrap, including production workers that have no HTTP listener.
 export function checkProduction(env: NodeJS.ProcessEnv, worker = false): void {
   const nodeEnv = normalizedNodeEnv(env);
+  if (env.TAUKEI_SYNTHETIC_INTEGRATED !== undefined && (
+    env.TAUKEI_SYNTHETIC_INTEGRATED !== "enabled" || nodeEnv !== "test" ||
+    env.TAUKEI_STAFF_CATALOG !== "enabled" || env.INSTALLATION_ID !== "bakaris-synthetic" ||
+    env.API_HOST !== "127.0.0.1" ||
+    parseAllowedHosts(env).join(",") !== "pos.bakaris-synthetic.test"
+  )) throw Error("Invalid synthetic integrated site configuration");
+  if (env.TAUKEI_SYNTHETIC_SHIFT_CLOSE !== undefined &&
+    (env.TAUKEI_SYNTHETIC_SHIFT_CLOSE !== "enabled" || env.TAUKEI_SYNTHETIC_INTEGRATED !== "enabled" || nodeEnv !== "test"))
+    throw Error("Synthetic shift close requires the integrated test profile");
+  if (env.TAUKEI_OPENING_EVIDENCE !== undefined && (
+    env.TAUKEI_OPENING_EVIDENCE !== "enabled" || nodeEnv !== "test" ||
+    env.TAUKEI_STAFF_CATALOG !== "enabled" || env.TAUKEI_CASH_LAB !== "synthetic"
+  )) throw Error("Opening evidence requires test mode, staff catalogue and practice cash");
   if (env.TAUKEI_CASH_LAB && nodeEnv !== "test")
     throw Error("Practice cash requires test mode");
   if (nodeEnv !== "production") return;
@@ -143,10 +160,45 @@ export function checkProduction(env: NodeJS.ProcessEnv, worker = false): void {
     throw Error("Production requires local binding, device TLS, issuer, audience and secure cookies");
 }
 
+// Controllers recheck this at request time so a misregistered route still fails closed.
+export function syntheticShiftCloseEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.TAUKEI_SYNTHETIC_SHIFT_CLOSE !== "enabled" ||
+      env.TAUKEI_SYNTHETIC_INTEGRATED !== "enabled" ||
+      env.TAUKEI_STAFF_CATALOG !== "enabled" ||
+      env.NODE_ENV !== "test") return false;
+  try {
+    checkProduction(env);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Opening evidence authority is re-derived at request time; anything other
+// than the exact tested profile fails closed.
+export function openingEvidenceActive(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.TAUKEI_OPENING_EVIDENCE !== "enabled" ||
+      env.TAUKEI_STAFF_CATALOG !== "enabled" ||
+      env.TAUKEI_CASH_LAB !== "synthetic" ||
+      env.NODE_ENV !== "test") return false;
+  try {
+    checkProduction(env);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // The public menu is a separate process with a guest hostname. It still may
 // not silently inherit production mode or rehearsal switches.
 export function checkGuestProduction(env: NodeJS.ProcessEnv, site: string, host: string): void {
   const nodeEnv = normalizedNodeEnv(env);
+  if (env.TAUKEI_SYNTHETIC_INTEGRATED !== undefined)
+    throw Error("Synthetic integrated mode is unavailable to guest processes");
+  if (env.TAUKEI_SYNTHETIC_SHIFT_CLOSE !== undefined)
+    throw Error("Synthetic shift close is unavailable to guest processes");
+  if (env.TAUKEI_OPENING_EVIDENCE !== undefined)
+    throw Error("Opening evidence is unavailable to guest processes");
   if (env.TAUKEI_CASH_LAB && nodeEnv !== "test")
     throw Error("Practice cash requires test mode");
   if (nodeEnv !== "production") return;

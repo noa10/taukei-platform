@@ -1,8 +1,10 @@
 import {acceptsStaffOrigin} from "./staff-origin"
 import "./shift-nav.css"
 
+const testSynthetic=typeof __TAUKEI_TEST_SYNTHETIC_STAFF__!=="undefined"&&__TAUKEI_TEST_SYNTHETIC_STAFF__
+  ?{site:__TAUKEI_TEST_SYNTHETIC_SITE__,host:__TAUKEI_TEST_SYNTHETIC_HOST__}:undefined
 if(!acceptsStaffOrigin(import.meta.env.VITE_TAUKEI_INSTALLATION_ID?.trim(),
-  import.meta.env.VITE_TAUKEI_STAFF_HOST?.trim(),window.location.origin)){
+  import.meta.env.VITE_TAUKEI_STAFF_HOST?.trim(),window.location.origin,testSynthetic)){
   document.body.textContent="Staff access locked. Check the installation and staff address."
   throw new Error("Unexpected staff origin")
 }

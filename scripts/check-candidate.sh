@@ -15,6 +15,17 @@ check_tree() {
 check_tree
 command -v openssl >/dev/null || { echo 'Candidate TLS checks require openssl on PATH' >&2; exit 1; }
 command -v timeout >/dev/null || { echo 'Requires timeout with -k support' >&2; exit 1; }
+synthetic=${TAUKEI_CANDIDATE_SYNTHETIC:-0}
+browser=${TAUKEI_CANDIDATE_SYNTHETIC_BROWSER:-0}
+journeys=${TAUKEI_CANDIDATE_SYNTHETIC_JOURNEYS:-0}
+[[ $synthetic == 0 || $synthetic == 1 ]] || { echo 'TAUKEI_CANDIDATE_SYNTHETIC must be 0 or 1' >&2; exit 1; }
+[[ $browser == 0 || $browser == 1 ]] || { echo 'TAUKEI_CANDIDATE_SYNTHETIC_BROWSER must be 0 or 1' >&2; exit 1; }
+[[ $journeys == 0 || $journeys == 1 ]] || { echo 'TAUKEI_CANDIDATE_SYNTHETIC_JOURNEYS must be 0 or 1' >&2; exit 1; }
+if [[ $synthetic == 1 || $browser == 1 || $journeys == 1 ]]; then
+  source tests/synthetic-preflight.sh
+  require_synthetic_pg_tools
+  if [[ $browser == 1 ]]; then require_synthetic_browser_tools; fi
+fi
 os=$(uname -s)
 node_version=$(node -v)
 pnpm_version=$(pnpm -v)
@@ -39,7 +50,8 @@ start() {
   mkdir "$out/$name"
   names+=("$name")
   starts+=("$SECONDS")
-  TMPDIR="$out/$name" timeout -k 10 180 "$@" >"$out/$name.log" 2>&1 &
+  # Allow private-cluster tests time to stop their children and PostgreSQL on TERM.
+  TMPDIR="$out/$name" timeout -k 120 180 "$@" >"$out/$name.log" 2>&1 &
   pids+=("$!")
 }
 collect() {
@@ -55,12 +67,36 @@ start build pnpm build
 collect 0
 if (( !failed )); then
   start web pnpm --filter @taukei/web test
-  start web-browser bash -c 'cd apps/web && pnpm exec node tests/station-open.mjs && pnpm exec node tests/manager-drawer.mjs && pnpm exec node tests/kitchen-heartbeat.mjs'
+  start web-browser bash -c 'cd apps/web && pnpm exec node tests/station-open.mjs && pnpm exec node tests/manager-drawer.mjs && pnpm exec node tests/manager-readonly.mjs && pnpm exec node tests/manager-mode-gate.mjs && pnpm exec node tests/kitchen-heartbeat.mjs'
+  if [[ $synthetic == 1 ]]; then
+    start synthetic-http bash tests/bakaris-synthetic-http.sh
+    start synthetic-sales bash tests/bakaris-synthetic-sales.sh
+  else
+    echo 'synthetic HTTP/sales suites skipped (set TAUKEI_CANDIDATE_SYNTHETIC=1 to enable)' >>"$out/summary"
+  fi
+  if [[ $browser == 1 ]]; then
+    start synthetic-manager-browser bash tests/bakaris-synthetic-manager-browser.sh
+  else
+    echo 'synthetic browser suite skipped (set TAUKEI_CANDIDATE_SYNTHETIC_BROWSER=1 to enable)' >>"$out/summary"
+  fi
   start cleanup bash tests/drill-cleanup.test.sh
   start android bash -c 'bash tests/android-release-pair.test.sh && bash scripts/android-release.test.sh'
-  start node node --test tests/receipt-connector.test.mjs tests/production.test.mjs tests/pilot-rehearsal.test.mjs tests/drill-alert.test.mjs tests/recovery-budget.test.mjs tests/station-upstream.test.mjs tests/close-bounded.test.mjs tests/station-harness.test.mjs tests/manager-history.test.mjs tests/kitchen/*.test.mjs
+  start node node --test tests/synthetic-integrated.test.mjs tests/bakaris-synthetic-fixture.test.mjs tests/receipt-connector.test.mjs tests/production.test.mjs tests/pilot-rehearsal.test.mjs tests/drill-alert.test.mjs tests/recovery-budget.test.mjs tests/station-upstream.test.mjs tests/close-bounded.test.mjs tests/station-harness.test.mjs tests/manager-history.test.mjs tests/kitchen/*.test.mjs
   start rc bash -c 'bash scripts/rc-start.test.sh && node --test scripts/rc-health.test.mjs scripts/rc-gateway.test.mjs'
   for ((i=1; i<${#pids[@]}; i++)); do collect "$i"; done
+  # These longer PostgreSQL/HTTPS journeys are opt-in and run one at a time.
+  if [[ $journeys == 1 ]]; then
+    for test in binding mixed-close; do
+      start "synthetic-$test" bash "tests/bakaris-synthetic-$test.sh"
+      collect "$((${#pids[@]} - 1))"
+    done
+    start synthetic-close-http bash tests/bakaris-shift-close-http.sh
+    collect "$((${#pids[@]} - 1))"
+    start synthetic-journey bash tests/bakaris-shift-close-journey.sh
+    collect "$((${#pids[@]} - 1))"
+  else
+    echo 'synthetic journeys skipped (set TAUKEI_CANDIDATE_SYNTHETIC_JOURNEYS=1 to enable)' >>"$out/summary"
+  fi
 fi
 check_tree
 cat "$out/summary"

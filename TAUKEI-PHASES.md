@@ -45,7 +45,16 @@ Preserve both browser outputs, SHAs and controller blob IDs. Require the origina
 
 ### WSL and host checks
 
-With timeout supporting -k on PATH, after the frozen install run `bash scripts/check-candidate.sh "$EXPECTED_SHA"` to run the build and then the four suites below concurrently. It records separate private logs and collection times under the printed temporary directory. Archive redacted results before temporary files expire. The equivalent manual sequence follows.
+With timeout supporting -k on PATH, after the frozen install run `bash scripts/check-candidate.sh "$EXPECTED_SHA"` to run the build and the standard concurrent suites (web, web-browser, cleanup, android, node, rc). It records separate private logs and collection times under the printed temporary directory. Archive redacted results before temporary files expire. The standard baseline requires Chrome stable for the existing web-browser suites, but does not require PostgreSQL, rg or Perl.
+
+Optional synthetic Bakaris suites are opt-in and preflight PostgreSQL 18+ (respecting `TAUKEI_PG_BIN`), `rg`, `perl`, `openssl` and Node 24+ before starting anything. The manager browser suite also preflights Google Chrome stable at Playwright channel `chrome`'s installed path (`/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` on macOS or `/opt/google/chrome/chrome` on Linux) and the installed `apps/web` workspace dependencies (`playwright-core` and `vite`); its browser phase receives only its build variables, not API secrets, the database URL or mTLS keys:
+
+- `TAUKEI_CANDIDATE_SYNTHETIC=1` runs `tests/bakaris-synthetic-http.sh` and `tests/bakaris-synthetic-sales.sh` concurrently without Chrome or browser workspace dependencies.
+- `TAUKEI_CANDIDATE_SYNTHETIC_BROWSER=1` runs `tests/bakaris-synthetic-manager-browser.sh` concurrently.
+- `TAUKEI_CANDIDATE_SYNTHETIC_JOURNEYS=1` runs `tests/bakaris-synthetic-binding.sh`, `tests/bakaris-synthetic-mixed-close.sh`, `tests/bakaris-shift-close-http.sh` and `tests/bakaris-shift-close-journey.sh` sequentially.
+- The Docker SQL suites (`tests/bakaris-synthetic-db.sh`, `tests/bakaris-synthetic-worker.sh`, `tests/bakaris-shift-close.sh`) remain manual; see the README synthetic suite table.
+
+A manual baseline sequence follows.
 
 Use a separate clean Linux filesystem checkout. Record distro, WSL version, filesystem, line endings, bash, Perl and PostgreSQL versions. Match the same full SHA. Preserve output outside scratch.
 
@@ -58,7 +67,7 @@ pnpm build
 pnpm --filter @taukei/web test
 bash tests/drill-cleanup.test.sh
 bash tests/android-release-pair.test.sh
-node --test tests/drill-alert.test.mjs tests/recovery-budget.test.mjs tests/kitchen/*.test.mjs
+node --test tests/synthetic-integrated.test.mjs tests/bakaris-synthetic-fixture.test.mjs tests/drill-alert.test.mjs tests/recovery-budget.test.mjs tests/kitchen/*.test.mjs
 ```
 
 For the two-hop restore follow the README rollback procedure using separate trusted prior builds. Require both writer fences, unchanged control-site payments, correct retirement replay and no unaccounted process or cluster. Record scratch retention on failure. Never count a macOS pass as WSL evidence.

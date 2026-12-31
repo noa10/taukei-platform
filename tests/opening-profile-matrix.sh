@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Disposable readiness matrix for the four practice profiles and no-practice
+# integrated profile. Never targets A/B or persistent installations.
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+source "$script_dir/synthetic-preflight.sh"
+require_synthetic_pg_tools
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  exec env -i PATH="$PATH" HOME="$HOME" LC_ALL=C bash -c 'source "$1"' bash "$0"
+fi
+umask 077
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+cd "$root"
+scratch=$(mktemp -d /tmp/opening-matrix.XXXXXXXX)
+source tests/drill-cleanup.sh
+trap 'failed_stop=1; printf "Opening profile matrix failed at line %s\n" "$LINENO" >&2' ERR
+[[ -f apps/api/dist/main.js ]]
+export PGPORT=5432 PGUSER="$(id -un)" PGDATABASE=postgres
+
+# One disposable CA and server/client pair, used only inside this scratch dir.
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+  -subj /CN=MatrixCA -keyout "$scratch/ca.key" -out "$scratch/ca.crt" >/dev/null 2>&1
+for id in server client; do
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+    -subj "/CN=$id" -keyout "$scratch/$id.key" -out "$scratch/$id.csr" >/dev/null 2>&1
+  printf '%s\n' 'extendedKeyUsage=clientAuth' >"$scratch/ext"
+  if [[ $id == server ]]; then
+    printf '%s\n' 'extendedKeyUsage=serverAuth' \
+      'subjectAltName=IP:127.0.0.1,DNS:pos.example.org,DNS:pos.bakaris-synthetic.test' >"$scratch/ext"
+  fi
+  openssl x509 -req -in "$scratch/$id.csr" -CA "$scratch/ca.crt" -CAkey "$scratch/ca.key" \
+    -CAcreateserial -days 1 -extfile "$scratch/ext" -out "$scratch/$id.crt" >/dev/null 2>&1
+done
+pin=$(openssl x509 -in "$scratch/client.crt" -noout -fingerprint -sha256 | cut -d= -f2)
+
+free_port() {
+  node -e 'const s=require("node:net").createServer();s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})'
+}
+
+ready_status() {
+  local host=$1 port=$2
+  MATRIX_HOST="$host" MATRIX_PORT="$port" MATRIX_DIR="$scratch" node --input-type=module <<'JS'
+import {readFileSync} from "node:fs";
+import https from "node:https";
+const dir=process.env.MATRIX_DIR;
+const request=https.request({
+  host:"127.0.0.1", port:Number(process.env.MATRIX_PORT), path:"/api/v1/health/ready",
+  method:"GET", headers:{Host:process.env.MATRIX_HOST}, rejectUnauthorized:true,
+  ca:readFileSync(dir+"/ca.crt"), cert:readFileSync(dir+"/client.crt"), key:readFileSync(dir+"/client.key"),
+}, response => {
+  response.resume();
+  response.on("end", () => process.stdout.write(String(response.statusCode)));
+});
+request.on("error", error => { console.error(error.message); process.exit(1); });
+request.end();
+JS
+}
+
+# run_case NAME SITE HOST FIXTURE(central-baseline|central-opening|integrated-baseline|integrated-opening|none)
+#          OPENING(0|1) INTEGRATED(0|1) CASH_LAB(0|1) EXPECTED
+run_case() {
+  local name=$1 site=$2 host=$3 fixture=$4 opening=$5 integrated=$6 cash=$7 expected=$8
+  local base="$scratch/$name" sock="$scratch/$name/sock" dir="$scratch/$name/db"
+  mkdir -p "$base" "$sock"
+  initdb -D "$dir" -A trust --no-locale -E UTF8 >/dev/null
+  start_cluster "$name/db" "$sock" >/dev/null
+  export PGHOST="$sock" PGDATABASE=postgres
+  local bootstrap="db/bootstrap/outlet.sql"
+  if [[ $site == bakaris-synthetic ]]; then
+    cp -R db/bootstrap "$base/bootstrap"
+    ln -s "$root/db/migrations" "$base/migrations"
+    perl -pi -e "s/ AND site !~ 'synthetic'//; s/ AND host !~ 'synthetic'//" "$base/bootstrap/outlet.sql"
+    bootstrap="$base/bootstrap/outlet.sql"
+  fi
+  psql -Xq -v ON_ERROR_STOP=1 -v site="$site" -v host="$host" \
+    -v merchant='Synthetic Merchant' -v outlet='Synthetic Outlet' -v operator_name='Synthetic Owner' \
+    -f "$bootstrap" >/dev/null
+  psql -Xq -v ON_ERROR_STOP=1 -c 'ALTER ROLE taukei_app LOGIN' -c 'UPDATE installations SET active=true' >/dev/null
+  case "$fixture" in
+    central-baseline) psql -Xq -v ON_ERROR_STOP=1 -f tests/practice-cash.sql >/dev/null ;;
+    central-opening) psql -Xq -v ON_ERROR_STOP=1 -f tests/practice-cash-opening.sql >/dev/null ;;
+    integrated-baseline) node tests/bakaris-synthetic-fixture.mjs baseline | psql -Xq -v ON_ERROR_STOP=1 >/dev/null ;;
+    integrated-opening) node tests/bakaris-synthetic-fixture.mjs opening | psql -Xq -v ON_ERROR_STOP=1 >/dev/null ;;
+    none)
+      # The fixture guard provisions synthetic_site_ready; remove all practice
+      # objects to exercise integrated mode without CASH_LAB/practice grants.
+      node tests/bakaris-synthetic-fixture.mjs baseline | psql -Xq -v ON_ERROR_STOP=1 >/dev/null
+      psql -Xq -v ON_ERROR_STOP=1 <<'SQL'
+DROP FUNCTION practice_cash(text,text,text,integer,text,text,jsonb);
+DROP TABLE practice_inspections, practice_witnesses, practice_attempts, practice_abandonments, practice_receipts CASCADE;
+SQL
+      ;;
+    *) echo "Unknown fixture $fixture" >&2; exit 1 ;;
+  esac
+  psql -Xq -v ON_ERROR_STOP=1 -c 'GRANT EXECUTE ON FUNCTION station_command(text,text,text,integer,text,text,jsonb) TO taukei_app' >/dev/null
+  local port
+  port=$(free_port)
+  local env_args=(
+    "NODE_ENV=test" "TAUKEI_STAFF_CATALOG=enabled" "INSTALLATION_ID=$site" "API_ALLOWED_HOSTS=$host"
+    "API_HOST=127.0.0.1" "PORT=$port" "AUTH_JWT_SECRET=$(openssl rand -hex 32)"
+    "DATABASE_URL=postgresql://taukei_app@localhost/postgres?host=$sock"
+    "TAUKEI_MTLS_PINS=$pin" "TAUKEI_MTLS_KEY=$scratch/server.key" "TAUKEI_MTLS_CA=$scratch/ca.crt"
+    "TAUKEI_MTLS_CERT=$scratch/server.crt"
+  )
+  [[ $cash == 1 ]] && env_args+=("TAUKEI_CASH_LAB=synthetic")
+  [[ $opening == 1 ]] && env_args+=("TAUKEI_OPENING_EVIDENCE=enabled")
+  [[ $integrated == 1 ]] && env_args+=("TAUKEI_SYNTHETIC_INTEGRATED=enabled")
+  start_child api env "${env_args[@]}" node apps/api/dist/main.js >"$base/api.log" 2>&1
+  local i started=0
+  for i in {1..100}; do
+    if grep -q api_started "$base/api.log"; then started=1; break; fi
+    kill -0 "$api" 2>/dev/null || break
+    sleep .1
+  done
+  if [[ $started != 1 ]]; then
+    cat "$base/api.log" >&2
+    echo "API failed to start for $name" >&2
+    exit 1
+  fi
+  local actual
+  actual=$(ready_status "$host" "$port") || { echo "Readiness request failed for $name" >&2; exit 1; }
+  echo "$name fixture=$fixture opening=$opening integrated=$integrated cash=$cash ready=$actual"
+  stop_child "$api"
+  api=
+  [[ $actual == "$expected" ]] || { echo "Expected readiness $expected for $name, got $actual" >&2; exit 1; }
+}
+
+run_case central-baseline central pos.example.org central-baseline 0 0 1 200
+run_case central-opening central pos.example.org central-opening 1 0 1 200
+run_case integrated-baseline bakaris-synthetic pos.bakaris-synthetic.test integrated-baseline 0 1 1 200
+run_case integrated-opening bakaris-synthetic pos.bakaris-synthetic.test integrated-opening 1 1 1 200
+run_case central-baseline-mismatch central pos.example.org central-baseline 1 0 1 503
+run_case central-opening-mismatch central pos.example.org central-opening 0 0 1 503
+run_case integrated-baseline-mismatch bakaris-synthetic pos.bakaris-synthetic.test integrated-baseline 1 1 1 503
+run_case integrated-opening-mismatch bakaris-synthetic pos.bakaris-synthetic.test integrated-opening 0 1 1 503
+run_case integrated-no-practice bakaris-synthetic pos.bakaris-synthetic.test none 0 1 0 200
+echo "opening profile matrix passed"

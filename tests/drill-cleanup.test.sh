@@ -186,4 +186,29 @@ test -d "$tmp/escalation"
 
 expect_success transient_state "scratch='$tmp/transient'; source '$helper'; ps(){ echo \"\$\$ 999999 ?\"; }; group_running 999999 || exit 9"
 
+# A failed process-group readiness check must still stop the recorded child.
+expect_failure startup_failure 1 "set -eu; scratch='$tmp/startup'; mkdir \"\$scratch\"; source '$helper'
+  ps(){ if [ \"\$1\" = -o ] && [ \"\$2\" = pgid= ]; then printf '%s\\n' \"\$4\" > '$tmp/startup.pid'; printf '999999\\n'; else command ps \"\$@\"; fi; }
+  start_child api sleep 60"
+read -r startup_pid < "$tmp/startup.pid"
+! kill -0 "$startup_pid" 2>/dev/null || { echo 'FAIL child survived startup failure' >&2; exit 1; }
+[ -d "$tmp/startup" ] || { echo 'FAIL expected retained startup scratch' >&2; exit 1; }
+
+# Deliver HUP during startup polling while the pre-session child ignores TERM.
+hup_started=$SECONDS
+expect_failure startup_hup 129 "set -eu; scratch='$tmp/hup'; mkdir \"\$scratch\"; source '$helper'
+  perl(){ trap '' TERM; touch '$tmp/hup.ready'; exec sleep 60; }
+  kill(){ if [ \"\$1\" = -KILL ]; then printf '%s\\n' \"\$2\" > '$tmp/hup.killed'; fi; builtin kill \"\$@\"; }
+  ps(){ if [ \"\$1\" = -o ] && [ \"\$2\" = pgid= ]; then
+      for i in {1..100}; do [ -f '$tmp/hup.ready' ] && break; sleep .02; done
+      [ -f '$tmp/hup.ready' ] || exit 8
+      printf '%s\\n' \"\$4\" > '$tmp/hup.pid'; kill -HUP \"\$\$\"; printf '999999\\n'
+    else command ps \"\$@\"; fi; }
+  start_child api sleep 60"
+[ $((SECONDS-hup_started)) -lt 15 ] || { echo 'FAIL pre-session stop exceeded deadline' >&2; exit 1; }
+read -r hup_pid < "$tmp/hup.pid"
+[ "$(<"$tmp/hup.killed")" = "$hup_pid" ] || { echo 'FAIL expected direct PID escalation' >&2; exit 1; }
+! kill -0 "$hup_pid" 2>/dev/null || { echo 'FAIL child survived HUP during startup' >&2; exit 1; }
+[ ! -d "$tmp/hup" ] || { echo 'FAIL HUP scratch not removed' >&2; exit 1; }
+
 echo "drill cleanup tests passed"

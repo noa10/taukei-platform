@@ -1,7 +1,7 @@
 import { ApiProblem } from "./errors";
 import { Inject, Injectable, OnModuleDestroy } from "@nestjs/common";
 import { Pool, PoolClient, QueryResultRow } from "pg";
-import { APP_CONFIG, staffCatalogEnabled, practiceCashEnabled, AppConfig } from "./config";
+import { APP_CONFIG, staffCatalogEnabled, practiceCashEnabled, syntheticIntegratedEnabled, openingEvidenceEnabled, AppConfig } from "./config";
 
 @Injectable()
 export class DatabaseService implements OnModuleDestroy {
@@ -71,7 +71,19 @@ export class DatabaseService implements OnModuleDestroy {
     const drawer = "public.api_drawer(text,text,text,integer,text,timestamptz,text,text,uuid,integer,text,text)";
     const catalog = staffCatalogEnabled;
     const practice = practiceCashEnabled;
+    const syntheticClose = syntheticIntegratedEnabled && process.env.TAUKEI_SYNTHETIC_SHIFT_CLOSE === "enabled";
+    // Exactly four supported practice fixtures. Never accept a permissive set:
+    // the flag combination selects the one digest derived from reviewed SQL.
+    const practiceDigest = syntheticIntegratedEnabled
+      ? (openingEvidenceEnabled
+        ? "beea881598c8ca1eeaa5935fbfa4cf5bde350e9ba3d3704a16820b068c85dadb"
+        : "97ad37ca1dfa64164be41ab220d02d8f1c06df56cd849bd402c706edb4d06325")
+      : (openingEvidenceEnabled
+        ? "73a2af47005db953985cde5976b6e5e19b8828146b7a2d61a78ce779ff8a2ed1"
+        : "8814d03caff25a7d9b15c6e8f12890b729f46db98fd5d4c1e007b5b6ed05420b");
     const required = [
+      ...(syntheticIntegratedEnabled ? ["public.synthetic_site_ready()"] : []),
+      ...(syntheticClose ? ["public.synthetic_shift_close(text,text,text,integer,text,timestamptz,text,uuid,integer)"] : []),
       ...(practice ? ["public.practice_cash(text,text,text,integer,text,text,jsonb)"] : []),
       ...(catalog ? ["public.station_command(text,text,text,integer,text,text,jsonb)"] : []),
       "public.api_installation_ready(text,text[])",
@@ -99,6 +111,39 @@ export class DatabaseService implements OnModuleDestroy {
     try {
       const { rows: [row] } = await (client ?? this.pool).query<{ ready: boolean }>(`
         SELECT current_user = 'taukei_app'
+          ${syntheticIntegratedEnabled ? `
+          AND EXISTS (SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('public.synthetic_site_ready()')
+            AND p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)
+            AND p.prosecdef AND p.provolatile='s'
+            AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='sql')
+            AND p.proconfig=ARRAY['search_path=pg_catalog, public']
+            AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')
+              ='05f3fc67a1837ec21ed8c2847091e600d04d0558cd59ecb81b9e39e52df81382')
+          AND public.synthetic_site_ready()
+          ` : ""}
+          ${syntheticClose ? `
+          AND NOT EXISTS (
+            SELECT FROM (VALUES
+              ('public.synthetic_count_immutable()',false,'v','plpgsql','938ea5a12477afa2497f528f2965d85a11cc8f1942b20d1f7fe6cc073cb41bd6'),
+              ('public.synthetic_intent_guard()',false,'v','plpgsql','8d7f5c257f3198f504dbeca89c341c46eb08d8a00fd7e9757da7bc8137cc1215'),
+              ('public.synthetic_shift_close(text,text,text,integer,text,timestamptz,text,uuid,integer)',true,'v','plpgsql','8e60c7e9191874ce16b528684a5b41e88da6d301686f6f5d47b074e8fc425067')
+            ) expected(signature,definer,volatility,language,digest)
+            LEFT JOIN pg_proc p ON p.oid=to_regprocedure(expected.signature)
+            WHERE p.oid IS NULL OR p.proowner<>(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)
+              OR p.prosecdef<>expected.definer OR p.provolatile::text<>expected.volatility
+              OR p.prolang<>(SELECT oid FROM pg_language WHERE lanname=expected.language)
+              OR p.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, public']
+              OR encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')<>expected.digest
+          )
+          AND EXISTS (SELECT FROM pg_trigger t WHERE t.tgrelid='public.cash_intents'::regclass
+            AND t.tgname='synthetic_intent_guard' AND t.tgenabled IN ('O','A') AND t.tgtype=7
+            AND NOT t.tgisinternal AND t.tgqual IS NULL AND t.tgnargs=0
+            AND t.tgfoid=to_regprocedure('public.synthetic_intent_guard()'))
+          AND EXISTS (SELECT FROM pg_trigger t WHERE t.tgrelid='public.synthetic_shift_counts'::regclass
+            AND t.tgname='synthetic_count_immutable' AND t.tgenabled IN ('O','A') AND t.tgtype=27
+            AND NOT t.tgisinternal AND t.tgqual IS NULL AND t.tgnargs=0
+            AND t.tgfoid=to_regprocedure('public.synthetic_count_immutable()'))
+          ` : ""}
           ${process.env.TAUKEI_TABLE_LAB==="synthetic" ? `
           AND (SELECT count(*) FROM pg_class WHERE relnamespace='table_lab'::regnamespace
             AND relname IN ('proposals','count_basis','retired_proposals') AND relkind='r'
@@ -261,7 +306,62 @@ export class DatabaseService implements OnModuleDestroy {
               AND p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, public, pg_temp']
               AND p.provolatile='v' AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
               AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')
-                ='8814d03caff25a7d9b15c6e8f12890b729f46db98fd5d4c1e007b5b6ed05420b'
+                ='${practiceDigest}'
+          )` : ""}
+          ${openingEvidenceEnabled ? `
+          AND to_regclass('public.practice_opening_intents') IS NOT NULL
+          AND (SELECT count(*)=12 FROM pg_attribute a
+            WHERE a.attrelid='public.practice_opening_intents'::regclass
+              AND a.attnum>0 AND NOT a.attisdropped
+              AND ((a.attnotnull AND a.attname IN (
+                    'site_id','intent_id','outlet_id','staff_id','session_version',
+                    'device_fingerprint','decision','canonical_shift','shift_id',
+                    'opening_sen','opened_at'))
+                OR (NOT a.attnotnull AND a.attname='committed_shift_id')))
+          AND (SELECT count(*)=14 FROM pg_constraint c
+            WHERE c.conrelid='public.practice_opening_intents'::regclass AND c.convalidated
+              AND c.contype<>'n'
+              AND (c.conname,c.contype::text,pg_get_constraintdef(c.oid)) IN (
+                ('practice_opening_intent_pk','p',$q$PRIMARY KEY (site_id, intent_id)$q$),
+                ('practice_opening_canonical_unique','u',$q$UNIQUE (site_id, canonical_shift)$q$),
+                ('practice_opening_shift_unique','u',$q$UNIQUE (site_id, shift_id)$q$),
+                ('practice_opening_committed_shift_unique','u',$q$UNIQUE (committed_shift_id)$q$),
+                ('practice_opening_decision_values','c',$q$CHECK ((decision = ANY (ARRAY['COMMITTED'::text, 'FENCED_NO_OPENING'::text])))$q$),
+                ('practice_opening_decision_binding','c',$q$CHECK ((((decision = 'COMMITTED'::text) AND (committed_shift_id IS NOT NULL) AND (committed_shift_id = shift_id)) OR ((decision = 'FENCED_NO_OPENING'::text) AND (committed_shift_id IS NULL))))$q$),
+                ('practice_opening_canonical_binding','c',$q$CHECK ((canonical_shift = ((((((site_id || ':canonical-shift:'::text) || outlet_id) || ':'::text) || staff_id) || ':'::text) || lower(shift_id))))$q$),
+                ('practice_opening_intents_opening_sen_check','c',$q$CHECK (((opening_sen >= 0) AND (opening_sen <= 99999999)))$q$),
+                ('practice_opening_intents_session_version_check','c',$q$CHECK ((session_version > 0))$q$),
+                ('practice_opening_intents_site_id_fkey','f',$q$FOREIGN KEY (site_id) REFERENCES installations(installation_id)$q$),
+                ('practice_opening_intents_outlet_id_fkey','f',$q$FOREIGN KEY (outlet_id) REFERENCES outlets(id)$q$),
+                ('practice_opening_intents_staff_id_fkey','f',$q$FOREIGN KEY (staff_id) REFERENCES staff(id)$q$),
+                ('practice_opening_intents_committed_shift_id_fkey','f',$q$FOREIGN KEY (committed_shift_id) REFERENCES shifts(id)$q$),
+                ('practice_opening_intents_site_id_device_fingerprint_fkey','f',$q$FOREIGN KEY (site_id, device_fingerprint) REFERENCES station_devices(site_id, fingerprint)$q$)
+              ))
+          AND EXISTS (
+            SELECT FROM pg_index i
+            WHERE i.indexrelid=to_regclass('public.practice_one_live_shift_per_cashier')
+              AND i.indrelid='public.shifts'::regclass
+              AND i.indisunique AND i.indisvalid AND i.indisready AND i.indpred IS NOT NULL
+              AND pg_get_indexdef(i.indexrelid)=$q$CREATE UNIQUE INDEX practice_one_live_shift_per_cashier ON public.shifts USING btree (staff_id, outlet_id) WHERE (closed_at IS NULL)$q$
+          )
+          AND NOT has_table_privilege('public.practice_opening_intents','INSERT,UPDATE,DELETE,TRUNCATE')
+          AND EXISTS (
+            SELECT FROM pg_trigger t
+            WHERE t.tgrelid='public.practice_opening_intents'::regclass
+              AND t.tgname='practice_opening_intent_immutable'
+              AND t.tgfoid=to_regprocedure('public.practice_opening_intent_immutable()')
+              AND t.tgtype=27 AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal
+              AND t.tgqual IS NULL
+              AND pg_get_triggerdef(t.oid)=$q$CREATE TRIGGER practice_opening_intent_immutable BEFORE DELETE OR UPDATE ON public.practice_opening_intents FOR EACH ROW EXECUTE FUNCTION practice_opening_intent_immutable()$q$
+          )
+          AND EXISTS (
+            SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('public.practice_opening_intent_immutable()')
+              AND p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)
+              AND NOT p.prosecdef AND NOT has_function_privilege(p.oid,'EXECUTE')
+              AND p.proconfig=ARRAY['search_path=pg_catalog']
+              AND p.provolatile='v' AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
+              AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')
+                ='951ccca915d82aa58cd979319b0e5f1dcc734a5cae93dcb5124a5c03d7647c70'
           )` : ""}
           ${catalog ? `
           AND EXISTS (
@@ -275,7 +375,8 @@ export class DatabaseService implements OnModuleDestroy {
           AND EXISTS (
             SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('public.staff_catalog(text,text,text,integer)')
               AND p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)
-              AND p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, public']
+              AND p.prosecdef AND NOT has_function_privilege(p.oid,'EXECUTE')
+              AND p.proconfig=ARRAY['search_path=pg_catalog, public']
               AND p.provolatile='v' AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
               AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')
                 ='b15d026823ff855784ea6aa3943763196c63dcfad57882eb9a9529660501e528'

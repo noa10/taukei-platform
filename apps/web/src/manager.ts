@@ -5,6 +5,7 @@ import {checkedDrawer,checkedHistory,drawerEvent} from "./drawer"
 import {SHIFT_ID} from "./types"
 import {parseStationCash,formatSen} from "./money"
 import {cashCheck,businessDay,checkedIntent,summary,validDay,validId} from "./review"
+import {managerMode} from "./manager-mode"
 
 const el=(id:string)=>document.getElementById(id)!
 const input=(id:string)=>el(id) as HTMLInputElement
@@ -13,9 +14,29 @@ const message=el("message")
 const result=el("result")
 const api=createCashierApi()
 const installation=import.meta.env.VITE_TAUKEI_INSTALLATION_ID?.trim()
+const mode=managerMode(import.meta.env.VITE_TAUKEI_MANAGER_MODE)
+if(!mode){
+  document.body.textContent="Manager access locked. Check the manager mode configuration."
+  throw new Error("Unsupported manager mode")
+}
+const readOnly=mode==="read-only"
 let bearer=""
 let active:AbortController|undefined
 let expiry:number|undefined
+
+function applyMode(){
+  if(readOnly){
+    el("drawer").hidden=true
+    el("balance").hidden=true
+    el("uncertain").hidden=true
+    el("counter-note").hidden=true
+    el("expected-label").textContent="Expected receipt ID (optional comparison)"
+    return
+  }
+  el("drawer").hidden=false
+  el("counter-note").hidden=false
+}
+applyMode()
 
 function clearReceipt(){
   result.replaceChildren()
@@ -67,6 +88,7 @@ function entries(list:HTMLElement, values:Record<string,string>){
 }
 
 function offerConfirmation(checkoutId:string,receiptId:string,revision?:string){
+  if(readOnly)return
   const form=document.createElement("form")
   const label=document.createElement("label")
   label.textContent=revision?"Stop all tills. Confirm with cashier and customer that no cash was collected. Record evidence without personal details.":"After checking the drawer and customer handover, record how you verified payment. Omit personal details."
@@ -152,7 +174,7 @@ async function review(action:"refresh"|"export"|"lookup"){
     run.signal.throwIfAborted()
     const receipt=action==="lookup"?await api.getCheckout(bearer,id,run.signal):null
     let intent:ReturnType<typeof checkedIntent>|undefined
-    if(action==="lookup"&&!receipt&&!expected){
+    if(!readOnly&&action==="lookup"&&!receipt&&!expected){
       const response=await fetch("/api/v1/cash/intents/"+id,{credentials:"omit",cache:"no-store",
         redirect:"error",signal:run.signal,headers:{Authorization:"Bearer "+bearer}})
       if(response.status===200){
@@ -170,37 +192,39 @@ async function review(action:"refresh"|"export"|"lookup"){
     })
     if(report.transactions===undefined)el("matches").textContent="History unavailable. Use the daily CSV."
     else showHistory(checkedHistory(report.transactions,totals))
-    el("balance").hidden=false
-    const count=input("counted")
-    let attempt=0
-    const recheck=async()=>{
-      const current=++attempt
-      const valid=()=>count.oninput===recheck&&attempt===current&&day.value===date
-      el("variance").textContent="Checking latest sales…"
-      try{
-        const fresh=summary(await (await get("")).json(),date)
-        if(!valid())return
-        if(fresh.totalSen!==totals.totalSen||fresh.saleCount!==totals.saleCount){
-          count.value=""
-          count.oninput=null
-          el("variance").textContent="Sales changed. Refresh and recount."
-          return
+    if(!readOnly){
+      el("balance").hidden=false
+      const count=input("counted")
+      let attempt=0
+      const recheck=async()=>{
+        const current=++attempt
+        const valid=()=>count.oninput===recheck&&attempt===current&&day.value===date
+        el("variance").textContent="Checking latest sales…"
+        try{
+          const fresh=summary(await (await get("")).json(),date)
+          if(!valid())return
+          if(fresh.totalSen!==totals.totalSen||fresh.saleCount!==totals.saleCount){
+            count.value=""
+            count.oninput=null
+            el("variance").textContent="Sales changed. Refresh and recount."
+            return
+          }
+          el("variance").textContent=cashCheck(count.value,fresh.totalSen)
+        }catch{
+          if(valid())lock("Could not recheck sales. Sign in again.")
         }
-        el("variance").textContent=cashCheck(count.value,fresh.totalSen)
-      }catch{
-        if(valid())lock("Could not recheck sales. Sign in again.")
       }
+      count.oninput=recheck
     }
-    count.oninput=recheck
     el("updated").textContent=(totals.saleCount?"Counter sales for "+date:"No counter sales recorded for "+date)+" · retrieved "+checkedAt
     el("scope").textContent=site.brandName+" · "+installation.toUpperCase()
     el("access").hidden=true
     el("workspace").hidden=el("lock").hidden=false
     if(action==="lookup"){
-      if(intent?.state==="prepared"){
+      if(!readOnly&&intent?.state==="prepared"){
         result.textContent="Pending "+id+" · "+intent.cashier+" · "+intent.shiftId+" · "+intent.preparedAt+" · tender "+formatSen(intent.tenderedSen)
         offerConfirmation(id,"",intent.revision)
-      }else if(intent?.state==="released"){
+      }else if(!readOnly&&intent?.state==="released"){
         result.textContent="No cash release recorded. Late payments blocked."
         if(intent.audit){
           const details=document.createElement("dl")
@@ -218,7 +242,7 @@ async function review(action:"refresh"|"export"|"lookup"){
           "Business date":receipt.businessDate,"Sale":formatSen(receipt.totalSen),
           "Cash received":formatSen(receipt.tenderedSen),"Change":formatSen(receipt.changeSen)})
         result.append(list)
-        if(expected===receipt.receiptId){
+        if(!readOnly&&expected===receipt.receiptId){
           const response=await fetch("/api/v1/cash/reviews/"+encodeURIComponent(id),{
             credentials:"omit",cache:"no-store",redirect:"error",signal:run.signal,
             headers:{Authorization:"Bearer "+bearer}})
@@ -293,6 +317,8 @@ let drawer:ReturnType<typeof checkedDrawer>|undefined
 const recoveryKey=`drawer-pending:${installation}`
 const reconcile=el("reconcile-drawer")
 function pendingDrawer():boolean{
+  // Read-only mode leaves pre-existing legacy recovery evidence untouched.
+  if(readOnly)return false
   reconcile.hidden=true
   try{
     const raw=localStorage.getItem(recoveryKey)
@@ -309,6 +335,7 @@ function pendingDrawer():boolean{
 }
 pendingDrawer()
 reconcile.onclick=()=>{
+  if(readOnly)return
   const shown=el("reference").textContent
   if(active||!drawer||!bearer||!pendingDrawer()||reconcile.hidden||shown!==el("reference").textContent)return
   if(!window.confirm("Verified the event ID against the authoritative ledger and counted the cash?"))return
@@ -329,9 +356,9 @@ function clearDrawer(){
   drawerStatus.textContent=el("preview").textContent=""
 }
 shift.oninput=clearDrawer
-el("load-drawer").onsubmit=e=>{e.preventDefault();void checkDrawer()}
+el("load-drawer").onsubmit=e=>{e.preventDefault();if(readOnly)return;void checkDrawer()}
 eventForm.oninput=()=>{
-  if(!drawer)return
+  if(readOnly||!drawer)return
   const value=parseStationCash(input("amount").value)
   const float=parseStationCash(input("float").value)
   let hint=""
@@ -342,7 +369,7 @@ eventForm.oninput=()=>{
 }
 eventForm.onsubmit=e=>{
   e.preventDefault()
-  if(active||!drawer||!bearer)return
+  if(readOnly||active||!drawer||!bearer)return
   try{
     const event=drawerEvent(drawer,input("float").value,input("amount").value,kind.value,input("note").value)
     const action=event.kind==="count"?`Stop all tills. Permanently close with ${formatSen(event.amountSen)} counted and ${formatSen(event.amountSen-drawer.expectedSen)} variance? A difference creates a hold.`:`Record ${formatSen(event.amountSen)} physical movement?`
@@ -351,7 +378,7 @@ eventForm.onsubmit=e=>{
 }
 
 async function checkDrawer(event?:ReturnType<typeof drawerEvent>){
-  if(active||!bearer||!installation)return
+  if(readOnly||active||!bearer||!installation)return
   const id=shift.value.trim()
   const before=drawer
   clearDrawer()

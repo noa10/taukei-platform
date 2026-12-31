@@ -1,0 +1,3 @@
+declare const __TAUKEI_TEST_SYNTHETIC_STAFF__: boolean
+declare const __TAUKEI_TEST_SYNTHETIC_SITE__: string
+declare const __TAUKEI_TEST_SYNTHETIC_HOST__: string
