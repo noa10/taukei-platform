@@ -128,3 +128,116 @@ Proceed only after the Stage A exact-source/log review and explicit next
 stage authorization. No production, physical cash, signed hardware,
 persistent database, deployment, push or live authority derives from this
 document or test.
+
+## B0: independently selected, still read-only verified-expiry carrier
+
+B0 is a new opt-in `TAUKEI_STRICT_CATALOG_CASH=enabled` on top of the exact
+Stage A test profile. It neither enables cash nor modifies the independently
+reviewed A overlay. The process mounts a separate read-only
+`StrictCatalogCashController` and health; the same two GET paths and public
+response shapes are retained. Every mutation is still absent. No client
+expiry input is accepted. In particular the raw bearer is not re-parsed
+in a controller and is not sent to SQL.
+
+The existing AuthService verifies HS256 using its timing-safe signature
+check, exact claim validation and existing expiry policy. Only for B0 it
+records the *verified* epoch expiry on a private WeakMap keyed by the exact
+authenticated bearer principal object. The existing guard forwards that
+object unchanged. A clone, absent carrier, cookie/nonbearer principal or
+malformed/expired value has no strict authority. The getter is read-only,
+the carrier adds no public field, and the original token, claims, issuance,
+cookie, role and authorization policy are unchanged. The new controller
+passes a bounded integer epoch second as a separate SQL parameter; it is
+never taken from headers (other than the already authenticated bearer),
+query/body, or an unverified decode. The database runtime is the trusted
+API-verification boundary, not a defended compromised-runtime scenario.
+
+The private B0 test fixture installs only a separate immutable
+`strict_cash` marker after the real Stage A enrollments and after stopping
+the earlier API. It keeps the exact A marker/mappings, manifest and source
+unchanged. B0 metadata manifest SHA256
+`88446d0fbda48ad25412d5f1a06b49a48403b6155c8949cc284bd1f37aea8914`
+is derived from the reviewed DDL in PostgreSQL 18.7. Its public readiness
+and command functions and private digest helper are pinned in addition to
+all prior A and existing helper pins; readiness calls the pinned owner-only
+A helper because B0 is also empty and read-only. A future monetary fixture
+cannot reuse the A empty-state predicate. Both readiness helpers are pure
+nonlocking metadata/row reads. B0 revokes the two A runtime RPC grants and
+grants only its own narrow pair; the three pre-existing read/authority
+functions remain permitted. Exact five SECURITY DEFINER runtime functions
+are independently checked. No legacy grant is restored. A/no flag against B0
+and B0 against A/no fixture fail readiness rather than falling back.
+
+SQL checks actual `clock_timestamp()` before the read and again after the
+owner-only A authorization/device row-lock waits, returning 401 on crossed
+expiry. Invalid/null/range errors are fail-closed. The bounded private real
+TLS test deliberately holds a current frozen device row, records an actual
+`pg_blocking_pids` waiter while its valid signed short-lived token has not
+expired, waits until the actual database clock crosses that exact epoch,
+then releases; the read returns 401 and all table and sequence states
+remain identical. Readiness itself completes while the row is locked.
+The separate longer-timeout test client is loopback-only and scratch
+credential-only; it is not a change to the established request helper.
+Tests also cover unit verified-carrier provenance, malformed signature/
+claims, legacy and Stage A shape, full B0 profile/config/ACL poison and
+inverse-mismatch cases, mapped role/peer/revocation/rotation, and mutation
+404s. Run `bash tests/bakaris-strict-cash-authority.sh` and
+`node --test tests/strict-catalog-cash.test.mjs` after `pnpm build`, plus
+the Stage A and original baseline tests.
+
+### Additional mandatory B1/B2 gates (not implemented)
+
+- Classify exact historical replay versus new transition **before inserting
+  any mutation authority/permit**; exact replay/lookup never creates an
+  authorization record, reopens authority or writes. A new operation may
+  have a private current-transaction uncompleted permit after trusted expiry
+  and scope/quote checks, distinct from a deferred terminal decision or
+  ledger outcome. Pin precise op, scope and stable request/intent IDs,
+  checkout ID/idempotency key = rid, both strict quote digest and existing
+  helper checkout fingerprint. No GUC, temporary ambient authority or
+  client-supplied expiry. Keep pure current actionability separate from
+  immutable replay evidence. Expired prepared obligations remain held.
+- Re-authenticate current scope and check **actual** signed expiration and
+  actual quote expiration after relevant waits and immediately before new
+  writes or an authoritative decision. Verify again at the terminal/deferred
+  decision; expiry at decision rejects and rolls back. This is an
+  authenticated decision-before-expiry boundary, not a claim that a
+  PostgreSQL WAL/storage flush has a particular wall-clock completion time.
+  Later lookup with renewed and matching authority is not permission to
+  collect cash again.
+- Pin exact guard/constraint-trigger definitions, owner and execution
+  context including whether owner-owned SECURITY DEFINER is required for
+  narrow deferred validation under the runtime role, its fixed search path
+  and absence of runtime EXECUTE grants. Exercise the actual runtime
+  transaction COMMIT with deferred guards, including intentionally
+  unposted/partial outcomes and rollback; owner-only inline assertions do
+  not substitute for a runtime COMMIT test. Preserve existing 0003
+  scope-population trigger order or use authoritative persisted AFTER joins.
+  Verify every checkout/order/line/payment/allocation/receipt/ledger/
+  disposition row and exact single inert outbox/print pair, not only
+  expected totals; no worker/dispatch processing.
+- Use the separate bounded loopback TLS waiter for both real token expiry
+  barriers and a real five-minute authoritative quote expiration scenario;
+  let the actual test quote expire naturally. Do not override clocks or
+  edit immutable expiration. Test same-amount *different cart*/line/sibling
+  swaps, altered tender/change, cross-intent/request/checkout and legacy
+  path collisions, missing/extra joins, real blocked-PID opposing writers,
+  exact prepared/terminal lost replies and rollback. Full public/private
+  row and sequence fingerprints; ordinary refusals/replay no gaps;
+  nontransactional order/receipt gaps only where demonstrated allocation
+  rolled back. Crash-forward sequence evidence is a separate qualification.
+- Preserve the exact old 0007/0013 fixed-register behavior and independent
+  controls. Historical populated-ledger join cardinality/anti-joins and
+  role settings belong the separately restored clone qualification
+  (Bakaris owner, PostgreSQL 18.7 adjudication only), not this disposable
+  read-only or future B1/B2 lane. Independent fixture ownership, gate
+  containment, leaderless groups and failed-stop quarantine are explicit
+  cleanup/restore (R4) gates; no stronger failure evidence inferred here.
+- C separately requires actual blocked-PID settle/count both orderings,
+  pending-intent close refusal, immutable count basis and ±1 variance hold,
+  distinct current witness/device with revocation-first vs operation-first,
+  full nonmutation fingerprints and exact closed outcome. C is not approved
+  or implemented by B0, B1 or B2. No dynamic witness reassignment,
+  compromised-runtime, physical cash/print, restore or deployment claim.
+
+B0 requires separate exact-source/log review before any B1/B2 change.

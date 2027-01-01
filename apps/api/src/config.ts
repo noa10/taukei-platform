@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 export const staffCatalogEnabled = process.env.TAUKEI_STAFF_CATALOG === "enabled";
 export const syntheticIntegratedEnabled = process.env.TAUKEI_SYNTHETIC_INTEGRATED === "enabled";
 export const strictCatalogEnabled = process.env.TAUKEI_STRICT_CATALOG === "enabled";
+export const strictCatalogCashEnabled = process.env.TAUKEI_STRICT_CATALOG_CASH === "enabled";
 
 export const practiceCashEnabled = staffCatalogEnabled &&
   process.env.NODE_ENV === "test" && process.env.TAUKEI_CASH_LAB === "synthetic";
@@ -125,6 +126,9 @@ export function validStationAddress(site: string, host: string): boolean {
 // Enforce at bootstrap, including production workers that have no HTTP listener.
 export function checkProduction(env: NodeJS.ProcessEnv, worker = false): void {
   const nodeEnv = normalizedNodeEnv(env);
+  if (env.TAUKEI_STRICT_CATALOG_CASH !== undefined &&
+      (env.TAUKEI_STRICT_CATALOG_CASH !== "enabled" || env.TAUKEI_STRICT_CATALOG !== "enabled"))
+    throw Error("Strict cash B0 requires the exact strict catalog test profile");
   if (env.TAUKEI_STRICT_CATALOG !== undefined) {
     const pins = env.TAUKEI_MTLS_PINS?.split(",") ?? [];
     if (worker || env.TAUKEI_STRICT_CATALOG !== "enabled" || env.NODE_ENV !== "test" ||
@@ -199,6 +203,11 @@ export function strictCatalogActive(env: NodeJS.ProcessEnv = process.env): boole
   }
 }
 
+// B0 is an independent read-only expiry-carrier profile.
+export function strictCatalogCashActive(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.TAUKEI_STRICT_CATALOG_CASH === "enabled" && strictCatalogActive(env);
+}
+
 // Opening evidence authority is re-derived at request time; anything other
 // than the exact tested profile fails closed.
 export function openingEvidenceActive(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -218,7 +227,7 @@ export function openingEvidenceActive(env: NodeJS.ProcessEnv = process.env): boo
 // not silently inherit production mode or rehearsal switches.
 export function checkGuestProduction(env: NodeJS.ProcessEnv, site: string, host: string): void {
   const nodeEnv = normalizedNodeEnv(env);
-  if (env.TAUKEI_STRICT_CATALOG !== undefined)
+  if (env.TAUKEI_STRICT_CATALOG !== undefined || env.TAUKEI_STRICT_CATALOG_CASH !== undefined)
     throw Error("Strict catalog mode is unavailable to guest processes");
   if (env.TAUKEI_SYNTHETIC_INTEGRATED !== undefined)
     throw Error("Synthetic integrated mode is unavailable to guest processes");
