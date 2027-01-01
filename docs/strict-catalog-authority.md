@@ -551,3 +551,94 @@ and replay exactly from either session. Reversible private mark and
 public dispatcher/readiness setting drift must refuse readiness,
 including the raw runtime gate; restoration must change no business
 rows or accounting sequences. No global or production settings change.
+
+## C01: authoritative provisional whole-shift basis, read only
+
+C01 adds **one drawer read only**. It is not a count, balance approval,
+variance resolution, witness, shift closure, recount, movement,
+no-cash declaration, release, daily report or production cash
+authority. Those require separate reviewed stages. This test profile
+retains the exact already-qualified B2br synthetic posting operations
+solely for producing disposable observations.
+
+The default-off flag `TAUKEI_STRICT_CATALOG_DRAWER_READ=enabled`
+requires the existing exact A+B0 private synthetic profile; B1, B2a
+and POSTING flags (including empty values) are absent. Start with a
+new, freshly enrolled, stopped fixture: install unchanged B2br and
+verify its exact private contract and public routines/grants. All
+nine business tables in strict_post (permits, terminals, identities,
+openings, quotes, intents, active_claims, ledger, write_marks) and
+public business history must be empty. No installation of the C01
+overlay on populated B2br history or existing C marker. Create only
+the immutable `strict_drawer_read` marker
+`whole-shift-basis-read-c01-v1` and new private/public functions.
+No B2br source, protected table, constraint or trigger is changed.
+
+Within that fresh fixture revoke runtime EXECUTE on the old B2br
+ready/command pair while preserving them as exact owner-private
+functions. Runtime gets exactly the base three plus the new C01
+ready/command definer pair. The C01 wrapper explicitly whitelists and
+delegates the prior B2br operations without exposing the old raw grant.
+C01 needs the exact old B2br source/proconfig/metadata and the new
+marker/hash/grants; old profiles must reject the presence of the C01
+marker and cannot use the revoked old grants. An absent marker,
+unexpected grant or metadata change fails closed. All new functions
+fix canonical UTC/ISO YMD. No production, guest, worker, old drawer,
+legacy cash or added mutation controller is enabled.
+
+Exactly `POST /api/v1/catalog/strict/drawer/read` accepts
+`{shiftId,expectedScope}`, no query options. Only a current mapped
+manager or owner (authenticated bearer plus the distinct enrolled
+mTLS device) from the same server-derived site, outlet, merchant and
+current staff generation may read the original cashier's shift.
+The exact typed COMMITTED opening and shift must match; lookup never
+guesses a site, shift alias or missing evidence. Auth and real
+verified expiry are checked after waits and immediately before
+return. A historical basis can remain structurally healthy when a
+particular manager loses present access.
+
+C01 explicitly uses READ COMMITTED before its first guarded-query
+readiness statement; other profiles retain their existing behavior.
+The raw C01 command denies unsupported isolation levels. The
+volatile drawer read takes the same B2br outlet advisory gate before
+current auth and shift locks, checks readiness again after waiting,
+and reads the newly visible committed state. The read itself creates
+no permit, terminal, business row or allocation. Under an otherwise
+default-REPEATABLE-READ application connection, a waiting read must
+see the settlement decision that actually committed before its gate
+became available, not a stale pre-gate snapshot.
+
+The basis is the **whole shift**, not a KL business-date report.
+Each original immutable ledger row and its exact scope and receipt
+identity, cash payment, allocation, order/items, checkout, request
+and practice receipt association are retained in stable canonical
+order, using actual persisted rows. B2br exact guards, historical
+ledger invariants and inert kitchen/outbox/print assertions remain
+required. Independent money joins, cardinality and anti-joins reject
+partial or orphaned sets. Opening float plus actual settled cash
+sales is expected drawer cash; movement is explicitly zero because
+C01 has no movement authority, and tender less change must equal
+the cash sale. Money aggregation uses checked integer sen, not a
+date-filtered sales total. The canonical basis includes exact
+observed ledger cardinality; its SHA256 is domain separated and
+bound to actual identities and evidence, not just count or amount.
+`observedRevision` returns the basis cardinality and digest, not a
+sequence or persisted count. While an active claim remains unresolved
+the returned known-money basis is incomplete; even an otherwise
+complete basis is provisional, never evidence that cash was counted.
+Count, witness, closure, cash acceptance and settlement availability
+are always false on this drawer read.
+
+The disposable C01 harness verifies an actual B2br-generated whole
+shift (RM200 opening plus RM13, RM13, RM11.50 = RM237.50 expected),
+exact independent arrays/digest, equal-total distinct receipt
+identities, real blocked-PID settlement/read commit and rollback
+order, read-first blocking a new settlement, current actor/device and
+signed expiry after waiting, unsupported raw isolation and actual
+node-pg alternate default isolation, canonical session bytes, and
+exact full row/sequence fingerprints. Previously populated B2br
+fixtures refuse C01 overlay rather than being converted. A fresh
+fixture may still have historical receipt replay through the narrow
+prior op whitelist. No physical output, witnessed intervention,
+cash count, variance threshold, settlement of unresolved intent,
+or actual shift closure is established here.
