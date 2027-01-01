@@ -17,6 +17,7 @@ void main() {
     final messenger = tester.binding.defaultBinaryMessenger;
     var ready = false;
     var wrong = true;
+    var catalogRequests = 0;
     const setup = MethodChannel('taukei/setup');
     const station = MethodChannel('taukei/station');
     messenger.setMockMethodCallHandler(setup, (call) async {
@@ -37,6 +38,7 @@ void main() {
         throw PlatformException(code: 'LOCKED');
       }
       expect(call.arguments['op'], 'catalog');
+      catalogRequests++;
       return '{"installationId":"central","outletId":"outlet-${wrong ? 'other' : 'central'}","products":[{"name":"Rice","priceSen":500,"id":"rice","modifiers":[]}]}';
     });
     final dir = Directory.systemTemp.createTempSync();
@@ -73,13 +75,22 @@ void main() {
     await tap('Enroll device');
     expect(find.textContaining('Enrollment unconfirmed'), findsOneWidget);
     await tap('Already enrolled? Sign in');
-    for (final mismatch in [true, false]) {
-      wrong = mismatch;
+    if (practiceEnabled) {
       await tester.enterText(find.byType(TextField), 'cashier');
       await tap('View menu');
-      expect(find.text('Rice'), wrong ? findsNothing : findsOneWidget);
+      expect(find.text('Open practice shift'), findsOneWidget);
+      expect(find.text('Rice'), findsNothing);
+      expect(catalogRequests, 0);
+    } else {
+      for (final mismatch in [true, false]) {
+        wrong = mismatch;
+        await tester.enterText(find.byType(TextField), 'cashier');
+        await tap('View menu');
+        expect(find.text('Rice'), wrong ? findsNothing : findsOneWidget);
+      }
+      expect(find.text('RM 5.00'), findsOneWidget);
+      expect(catalogRequests, 2);
     }
-    expect(find.text('RM 5.00'), findsOneWidget);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);

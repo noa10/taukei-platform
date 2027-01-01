@@ -7,8 +7,96 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:tauke_merchant/practice_counter.dart';
+import 'package:tauke_merchant/opening.dart';
 import 'package:tauke_merchant/release_profile.dart';
 import 'package:tauke_merchant/station.dart';
+
+final _profile = ReleaseProfile.parse('central', 'pos.example.org', 'mtls')!;
+final _scopeJson = <String, dynamic>{
+  'schemaVersion': 1,
+  'installationId': 'central',
+  'outletId': 'outlet-central',
+  'staffId': 'clerk',
+  'sessionVersion': 1,
+  'deviceFingerprint': List.filled(32, 'AA').join(':'),
+  'openingEvidenceEligible': true,
+};
+final _scope = OpeningScope.parse(_scopeJson, _profile);
+const _intent = OpeningIntent(
+  intentId: '10000000-0000-4000-8000-000000000001',
+  shiftId: 'morning',
+  openingSen: 20000,
+);
+
+Map<String, dynamic> _evidence(
+  Map<String, dynamic> intent, {
+  String status = 'open',
+  String decision = 'COMMITTED',
+}) => {
+  for (final key in [
+    'installationId',
+    'outletId',
+    'staffId',
+    'sessionVersion',
+    'deviceFingerprint',
+  ])
+    key: _scopeJson[key],
+  ...intent,
+  'openedAt': '2027-01-01T00:00:00.000Z',
+  'practice': true,
+  'decision': decision,
+  'status': status,
+};
+
+Future<void> _seedOpen(Database journal) async {
+  final store = OpeningStore(journal);
+  final pending = OpeningRecord.pending(
+    profile: _profile,
+    scope: _scope,
+    intent: _intent,
+  );
+  expect(await store.reserve(pending), true);
+  await store.resolve(
+    pending,
+    OpeningEvidence.verify(
+      _evidence(_intent.toJson()),
+      scope: _scope,
+      intent: _intent,
+    ),
+  );
+}
+
+Object? _openReply(MethodCall call) {
+  final op = call.arguments['op'];
+  if (op == 'opening-scope') return jsonEncode(_scopeJson);
+  if (op == 'opening-lookup') {
+    final body =
+        jsonDecode(utf8.decode(call.arguments['body'])) as Map<String, dynamic>;
+    expect(body, _intent.toJson());
+    return jsonEncode(_evidence(body));
+  }
+  return null;
+}
+
+Widget _counter(
+  StationClient station,
+  Database journal, {
+  String bearer = 'cashier',
+  List<MenuProduct> menu = const [],
+}) => MaterialApp(
+  home: Scaffold(
+    body: SingleChildScrollView(
+      child: PracticeCounter(station, bearer, menu, journal: journal),
+    ),
+  ),
+);
+
+Future<void> _startOpening(WidgetTester tester, {String sen = '500'}) async {
+  await tester.tap(find.text('Open practice shift'));
+  await tester.pumpAndSettle();
+  await tester.enterText(find.byType(TextField).first, 'morning');
+  await tester.enterText(find.byType(TextField).last, sen);
+}
 
 void main() {
   sqfliteFfiInit();
@@ -40,6 +128,7 @@ void main() {
     addTearDown(upgraded.close);
     expect((await upgraded.query('pending')).single['request'], 'original');
     expect(await upgraded.query('pending_opening'), isEmpty);
+    expect(await upgraded.query('opening_intent'), isEmpty);
   });
   test(
     'upgrades a version 2 journal without losing either pending record',
@@ -77,8 +166,192 @@ void main() {
       expect(row['shift'], 'morning');
       expect(row['opening'], 500);
       expect(row['attempt'], '');
+      expect(await upgraded.query('opening_intent'), isEmpty);
     },
   );
+  test(
+    'version 3 migration failure preserves both legacy rows and version',
+    () async {
+      final dir = Directory.systemTemp.createTempSync();
+      addTearDown(() => dir.deleteSync(recursive: true));
+      await databaseFactory.setDatabasesPath(dir.path);
+      final filename = '${dir.path}/taukei-practice.db';
+      final original = await databaseFactory.openDatabase(
+        filename,
+        options: OpenDatabaseOptions(
+          version: 3,
+          onCreate: (db, _) async {
+            await db.execute(
+              'CREATE TABLE pending(slot INTEGER PRIMARY KEY,request TEXT NOT NULL)',
+            );
+            await db.execute(
+              'CREATE TABLE pending_opening(slot INTEGER PRIMARY KEY,origin TEXT NOT NULL,site TEXT NOT NULL,shift TEXT NOT NULL,opening INTEGER NOT NULL,attempt TEXT NOT NULL)',
+            );
+            // Fail the additive new-table migration, after the version transaction begins.
+            await db.execute(
+              'CREATE TABLE opening_intent(incompatible INTEGER)',
+            );
+          },
+        ),
+      );
+      await original.insert('pending', {'slot': 1, 'request': 'prior-sale'});
+      final legacy = {
+        'slot': 1,
+        'origin': 'pos.example.org',
+        'site': 'central',
+        'shift': 'legacy',
+        'opening': 500,
+        'attempt': 'prior-attempt',
+      };
+      await original.insert('pending_opening', legacy);
+      await original.close();
+      await expectLater(
+        openPracticeJournal(),
+        throwsA(isA<DatabaseException>()),
+      );
+      final reopened = await databaseFactory.openDatabase(
+        filename,
+        options: OpenDatabaseOptions(version: 3),
+      );
+      addTearDown(reopened.close);
+      expect(await reopened.getVersion(), 3);
+      expect((await reopened.query('pending')).single['request'], 'prior-sale');
+      expect((await reopened.query('pending_opening')).single, legacy);
+    },
+  );
+
+  for (final refusal in [401, 403, 409]) {
+    testWidgets(
+      'first opening refusal $refusal retains exact intent; no status-only release',
+      (tester) async {
+        final dir = Directory.systemTemp.createTempSync();
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final journal = (await tester.runAsync(() async {
+          await databaseFactory.setDatabasesPath(dir.path);
+          return openPracticeJournal();
+        }))!;
+        addTearDown(journal.close);
+        const channel = MethodChannel('taukei/station');
+        final messenger = tester.binding.defaultBinaryMessenger;
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        final calls = <String>[];
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          final op = call.arguments['op'] as String;
+          calls.add(op);
+          if (op == 'opening-scope') return jsonEncode(_scopeJson);
+          expect(op, 'opening');
+          final exact = (await OpeningStore(journal).read())!;
+          expect(exact.isPending, true);
+          expect(
+            jsonDecode(utf8.decode(call.arguments['body'])),
+            exact.intent.toJson(),
+          );
+          throw PlatformException(
+            code: 'REFUSED',
+            details: {'status': refusal},
+          );
+        });
+        await tester.pumpWidget(
+          _counter(StationClient.hardware(_profile), journal),
+        );
+        await tester.pumpAndSettle();
+        await _startOpening(tester, sen: '0');
+        await tester.tap(find.text('Confirm opening'));
+        await tester.pumpAndSettle();
+        expect(calls, ['opening-scope', 'opening']);
+        expect((await OpeningStore(journal).read())!.isPending, true);
+        expect(find.text('Check opening'), findsOneWidget);
+        expect(find.text('Reconcile opening'), findsOneWidget);
+        expect(find.text('Open practice shift'), findsNothing);
+        expect(find.textContaining('Verify shift'), findsNothing);
+      },
+      skip: !practiceEnabled,
+    );
+  }
+
+  testWidgets('scope revocation between quote and pay blocks new writes', (
+    tester,
+  ) async {
+    final dir = Directory.systemTemp.createTempSync();
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final journal = (await tester.runAsync(() async {
+      await databaseFactory.setDatabasesPath(dir.path);
+      return openPracticeJournal();
+    }))!;
+    addTearDown(journal.close);
+    await _seedOpen(journal);
+    const channel = MethodChannel('taukei/station');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    var revoked = false;
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final op = call.arguments['op'] as String;
+      calls.add(op);
+      if (op == 'opening-scope' && revoked) {
+        throw PlatformException(
+          code: 'REFUSED',
+          details: {'status': 401, 'code': 'SESSION_REVOKED'},
+        );
+      }
+      final reply = _openReply(call);
+      if (reply != null) return reply;
+      expect(op, 'quote');
+      final body = jsonDecode(utf8.decode(call.arguments['body']));
+      return jsonEncode({
+        'installationId': 'central',
+        'outletId': 'outlet-central',
+        'requestId': body['requestId'],
+        'shiftId': 'morning',
+        'totalSen': 500,
+        'currency': 'MYR',
+        'expiresAt': '2099-01-01T00:00:00Z',
+        'items': [
+          {
+            'id': 'rice',
+            'name': 'Rice',
+            'quantity': 1,
+            'priceSen': 500,
+            'lineSen': 500,
+            'modifiers': [],
+          },
+        ],
+      });
+    });
+    await tester.pumpWidget(
+      _counter(
+        StationClient.hardware(_profile),
+        journal,
+        menu: const [
+          (
+            category: 'Food',
+            item: (id: 'rice', name: 'Rice', price: 500),
+            options: [],
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Add Rice'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.textContaining('Verify shift'));
+    await tester.tap(find.textContaining('Verify shift'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Exact'));
+    await tester.tap(find.text('Exact'));
+    await tester.pumpAndSettle();
+    revoked = true;
+    await tester.ensureVisible(find.text('Confirm practice sale'));
+    await tester.tap(find.text('Confirm practice sale'));
+    await tester.pumpAndSettle();
+    expect(calls.where((op) => op == 'practice'), isEmpty);
+    expect(await journal.query('pending'), isEmpty);
+    expect((await OpeningStore(journal).read())!.enablesCheckout, true);
+    expect(find.text('Check opening'), findsOneWidget);
+    expect(find.textContaining('Verify shift'), findsNothing);
+    expect(find.text('Confirm practice sale'), findsNothing);
+  }, skip: !practiceEnabled);
+
   testWidgets('opening accepts zero and rejects mismatched confirmations', (
     tester,
   ) async {
@@ -145,255 +418,257 @@ void main() {
     expect(calls, 0);
   }, skip: practiceEnabled);
   testWidgets(
-    'opening requires opt-in and retries the same authenticated float',
+    'opening lost reply persists binding; only read-only exact recovery enables checkout',
     (tester) async {
       final dir = Directory.systemTemp.createTempSync();
       addTearDown(() => dir.deleteSync(recursive: true));
-      var journal = await tester.runAsync(() async {
+      var journal = (await tester.runAsync(() async {
         await databaseFactory.setDatabasesPath(dir.path);
         return openPracticeJournal();
-      });
-      addTearDown(() => journal!.close());
-      final station = StationClient.hardware(
-        ReleaseProfile.parse('central', 'pos.example.org', 'mtls')!,
-      );
+      }))!;
+      addTearDown(() => journal.close());
+      final station = StationClient.hardware(_profile);
       const channel = MethodChannel('taukei/station');
       final messenger = tester.binding.defaultBinaryMessenger;
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-      const site = {'installationId': 'central', 'outletId': 'outlet-central'};
-      final requests = <Object?>[];
+      final calls = <String>[];
+      Map<String, dynamic>? submitted;
+      var scope = _scopeJson;
+      var lookup = '409';
       messenger.setMockMethodCallHandler(channel, (call) async {
-        expect(call.arguments['op'], 'open');
-        expect(call.arguments['bearer'], 'cashier');
-        requests.add(jsonDecode(utf8.decode(call.arguments['body'])));
-        if (requests.length <= 2 || requests.length == 4) {
-          throw PlatformException(
-            code: 'REFUSED',
-            details: requests.length == 1 ? 403 : 409,
-          );
+        final op = call.arguments['op'] as String;
+        calls.add(op);
+        final body = jsonDecode(
+          utf8.decode(call.arguments['body']),
+        ) as Map<String, dynamic>;
+        if (op == 'opening-scope') return jsonEncode(scope);
+        if (op == 'opening') {
+          submitted = body;
+          final row = (await OpeningStore(journal).read())!;
+          expect(row.isPending, true);
+          expect(row.intent.toJson(), submitted);
+          expect(row.scope.sameBinding(_scope), true);
+          expect(row.encode(), isNot(contains('cashier')));
+          throw PlatformException(code: 'LOST');
         }
-        if (requests.length == 3) throw PlatformException(code: 'lost');
+        if (op == 'opening-lookup') {
+          expect(body, submitted);
+          if (lookup != 'open') {
+            throw PlatformException(
+              code: 'REFUSED',
+              details: {
+                'status': int.parse(lookup),
+                'code': 'REQUEST_INCOMPLETE',
+              },
+            );
+          }
+          return jsonEncode(_evidence(body));
+        }
+        expect(op, 'catalog');
         return jsonEncode({
-          ...site,
-          'shiftId': 'morning',
-          'openingSen': 99999999,
-          'practice': true,
-          'status': 'open',
+          'installationId': 'central',
+          'outletId': 'outlet-central',
+          'products': [],
         });
       });
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: SingleChildScrollView(
-              child: PracticeCounter(
-                station,
-                'cashier',
-                const [],
-                now: tester.binding.clock.now,
-                journal: journal,
-              ),
-            ),
-          ),
-        ),
-      );
+      await tester.pumpWidget(_counter(station, journal));
       await tester.pumpAndSettle();
-      Future<void> tap(Finder target) async {
-        await tester.ensureVisible(target);
-        await tester.tap(target);
-        await tester.pumpAndSettle();
-      }
-
-      await tester.enterText(find.byType(TextField), 'morning');
-      await tap(find.text('Open practice shift'));
+      expect(find.textContaining('Verify shift'), findsNothing);
+      await _startOpening(tester, sen: '99999999');
       for (final bad in ['-1', '1.5', '100000000']) {
         await tester.enterText(find.byType(TextField).last, bad);
-        await tap(find.text('Confirm opening'));
+        await tester.tap(find.text('Confirm opening'));
+        await tester.pumpAndSettle();
         expect(find.textContaining('Enter whole sen'), findsOneWidget);
       }
-      expect(requests, isEmpty);
+      expect(calls, isEmpty);
       await tester.enterText(find.byType(TextField).last, '99999999');
-      await tap(find.text('Confirm opening'));
-      expect(find.textContaining('Check your permissions'), findsOneWidget);
-      expect(find.text('Confirm opening'), findsOneWidget);
-      await tap(find.text('Confirm opening'));
-      expect(find.textContaining('Check the shift ID'), findsOneWidget);
-      await tap(find.text('Confirm opening'));
-      expect(find.textContaining('Opening unconfirmed'), findsOneWidget);
-      expect(find.textContaining('Verify shift and total'), findsNothing);
-      expect(
-        (await journal!.query('pending_opening')).single['opening'],
-        99999999,
-      );
+      await tester.tap(find.text('Confirm opening'));
+      await tester.pumpAndSettle();
+      expect(calls, ['opening-scope', 'opening']);
+      final retained = (await OpeningStore(journal).read())!.encode();
+      expect(find.text('Check opening'), findsOneWidget);
+      expect(find.textContaining('Verify shift'), findsNothing);
       await tester.pumpWidget(const MaterialApp(home: SizedBox()));
       await tester.runAsync(() async {
-        await journal!.close();
+        await journal.close();
         journal = await openPracticeJournal();
       });
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: SingleChildScrollView(
-              child: PracticeCounter(
-                StationClient.hardware(
-                  ReleaseProfile.parse('other', 'other.example.org', 'mtls')!,
-                ),
-                'cashier',
-                const [],
-                journal: journal,
-              ),
-            ),
+        _counter(
+          StationClient.hardware(
+            ReleaseProfile.parse('other', 'other.example.org', 'mtls')!,
           ),
+          journal,
         ),
       );
       await tester.pumpAndSettle();
-      expect(
-        find.textContaining('Pending opening belongs to another station'),
-        findsOneWidget,
-      );
-      expect(find.text('Retry opening'), findsNothing);
+      expect(find.textContaining('belongs to another station'), findsOneWidget);
+      expect(calls.length, 2);
       await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      scope = {..._scopeJson, 'sessionVersion': 2};
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: SingleChildScrollView(
-              child: PracticeCounter(
-                station,
-                'cashier',
-                const [],
-                journal: journal,
-              ),
-            ),
-          ),
-        ),
+        _counter(station, journal, bearer: 'new-session'),
       );
       await tester.pumpAndSettle();
-      expect(find.textContaining('Verify shift and total'), findsNothing);
-      expect(find.text('Retry opening'), findsOneWidget);
-      await tap(find.text('Retry opening'));
+      expect(calls.last, 'opening-scope');
       expect(
-        find.textContaining('Opening remains unconfirmed'),
+        find.textContaining('another staff session or device'),
         findsOneWidget,
       );
-      expect(
-        tester
-            .widget<TextButton>(
-              find.widgetWithText(TextButton, 'Cancel opening'),
-            )
-            .onPressed,
-        isNull,
-      );
-      await tap(find.text('Retry opening'));
-      const expected = {'shiftId': 'morning', 'openingSen': 99999999};
-      expect(requests, List.filled(5, expected));
-      expect(await journal!.query('pending_opening'), isEmpty);
-      expect(
-        find.textContaining('Practice shift morning open'),
-        findsOneWidget,
-      );
+      expect((await OpeningStore(journal).read())!.encode(), retained);
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      scope = _scopeJson;
+      await tester.pumpWidget(_counter(station, journal));
+      await tester.pumpAndSettle();
+      expect(calls.last, 'opening-lookup');
+      expect(find.textContaining('remains unconfirmed'), findsOneWidget);
+      lookup = '403';
+      await tester.tap(find.text('Check opening'));
+      await tester.pumpAndSettle();
+      expect((await OpeningStore(journal).read())!.encode(), retained);
+      lookup = 'open';
+      await tester.tap(find.text('Check opening'));
+      await tester.pumpAndSettle();
+      expect((await OpeningStore(journal).read())!.enablesCheckout, true);
+      expect(calls.where((op) => op == 'opening').length, 1);
+      expect(calls.where((op) => op == 'opening-reconcile'), isEmpty);
+      expect(find.textContaining('Verify shift'), findsOneWidget);
     },
     skip: !practiceEnabled,
   );
-  for (final firstResult in ['403', '409', 'success']) {
+
+  for (final decision in ['COMMITTED', 'FENCED_NO_OPENING']) {
     testWidgets(
-      'stale $firstResult cannot erase an ambiguous replacement retry',
+      'cold historical $decision is terminal; delayed open cannot overwrite it',
       (tester) async {
         final dir = Directory.systemTemp.createTempSync();
         addTearDown(() => dir.deleteSync(recursive: true));
-        var journal = await tester.runAsync(() async {
+        final journal = (await tester.runAsync(() async {
           await databaseFactory.setDatabasesPath(dir.path);
           return openPracticeJournal();
-        });
-        addTearDown(() => journal!.close());
-        final station = StationClient.hardware(
-          ReleaseProfile.parse('central', 'pos.example.org', 'mtls')!,
-        );
+        }))!;
+        addTearDown(journal.close);
+        final station = StationClient.hardware(_profile);
         const channel = MethodChannel('taukei/station');
         final messenger = tester.binding.defaultBinaryMessenger;
         addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-        final first = Completer<String>();
-        final retry = Completer<String>();
-        var calls = 0;
-        messenger.setMockMethodCallHandler(channel, (call) {
-          calls++;
-          return calls == 1 ? first.future : retry.future;
-        });
-        Widget counter() => MaterialApp(
-          home: Scaffold(
-            body: SingleChildScrollView(
-              child: PracticeCounter(
-                station,
-                'cashier',
-                const [],
-                journal: journal,
-              ),
+        final pendingReply = Completer<String>();
+        final calls = <String>[];
+        Map<String, dynamic>? intent;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          final op = call.arguments['op'] as String;
+          calls.add(op);
+          if (op == 'opening-scope') return jsonEncode(_scopeJson);
+          final body = jsonDecode(
+            utf8.decode(call.arguments['body']),
+          ) as Map<String, dynamic>;
+          if (op == 'opening') {
+            intent = body;
+            return pendingReply.future;
+          }
+          expect(op, 'opening-lookup');
+          expect(body, intent);
+          return jsonEncode(
+            _evidence(
+              body,
+              decision: decision,
+              status: decision == 'COMMITTED' ? 'closed' : decision,
             ),
-          ),
-        );
-        await tester.pumpWidget(counter());
+          );
+        });
+        await tester.pumpWidget(_counter(station, journal));
         await tester.pumpAndSettle();
-        await tester.enterText(find.byType(TextField), 'morning');
-        await tester.tap(find.text('Open practice shift'));
-        await tester.pumpAndSettle();
-        await tester.enterText(find.byType(TextField).last, '500');
+        await _startOpening(tester);
         await tester.tap(find.text('Confirm opening'));
         await tester.pump();
-        expect(calls, 1);
+        expect(calls, ['opening-scope', 'opening']);
         await tester.pumpWidget(const MaterialApp(home: SizedBox()));
-        await tester.pumpWidget(counter());
+        await tester.pumpWidget(_counter(station, journal));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Retry opening'));
-        await tester.pump();
-        expect(calls, 2);
-        if (firstResult == 'success') {
-          first.complete(
-            jsonEncode({
-              'installationId': 'central',
-              'outletId': 'outlet-central',
-              'shiftId': 'morning',
-              'openingSen': 500,
-              'practice': true,
-              'status': 'open',
-            }),
-          );
-        } else {
-          first.completeError(
-            PlatformException(code: 'REFUSED', details: int.parse(firstResult)),
-          );
-        }
-        await tester.pump();
-        await tester.pump();
-        retry.completeError(PlatformException(code: 'lost'));
+        final terminal = (await OpeningStore(journal).read())!;
+        expect(terminal.isResolved, true);
+        expect(terminal.enablesCheckout, false);
+        pendingReply.complete(jsonEncode(_evidence(intent!)));
         await tester.pumpAndSettle();
         expect(
-          (await journal!.query('pending_opening')).single['shift'],
-          'morning',
+          (await OpeningStore(journal).read())!.encode(),
+          terminal.encode(),
         );
-        await tester.pumpWidget(const MaterialApp(home: SizedBox()));
-        await tester.runAsync(() async {
-          await journal!.close();
-          journal = await openPracticeJournal();
-        });
-        await tester.pumpWidget(counter());
-        await tester.pumpAndSettle();
-        expect(find.text('Retry opening'), findsOneWidget);
-        expect(
-          tester
-              .widget<TextField>(find.byType(TextField).first)
-              .controller!
-              .text,
-          'morning',
-        );
-        expect(
-          tester
-              .widget<TextField>(find.byType(TextField).last)
-              .controller!
-              .text,
-          '500',
-        );
+        expect(find.textContaining('Verify shift'), findsNothing);
+        expect(find.text('Start another practice shift'), findsOneWidget);
+        expect(calls, [
+          'opening-scope',
+          'opening',
+          'opening-scope',
+          'opening-lookup',
+        ]);
       },
       skip: !practiceEnabled,
     );
   }
+
+  testWidgets('explicit reconciliation only fences the exact held intent', (
+    tester,
+  ) async {
+    final dir = Directory.systemTemp.createTempSync();
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final journal = (await tester.runAsync(() async {
+      await databaseFactory.setDatabasesPath(dir.path);
+      return openPracticeJournal();
+    }))!;
+    addTearDown(journal.close);
+    final store = OpeningStore(journal);
+    final retained = OpeningRecord.pending(
+      profile: _profile,
+      scope: _scope,
+      intent: _intent,
+    );
+    expect(await store.reserve(retained), true);
+    const channel = MethodChannel('taukei/station');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final op = call.arguments['op'] as String;
+      calls.add(op);
+      if (op == 'opening-scope') return jsonEncode(_scopeJson);
+      final body = jsonDecode(
+        utf8.decode(call.arguments['body']),
+      ) as Map<String, dynamic>;
+      expect(body, _intent.toJson());
+      if (op == 'opening-lookup') {
+        throw PlatformException(code: 'REFUSED', details: 409);
+      }
+      expect(op, 'opening-reconcile');
+      return jsonEncode(
+        _evidence(
+          body,
+          decision: 'FENCED_NO_OPENING',
+          status: 'FENCED_NO_OPENING',
+        ),
+      );
+    });
+    await tester.pumpWidget(
+      _counter(StationClient.hardware(_profile), journal),
+    );
+    await tester.pumpAndSettle();
+    expect(calls, ['opening-scope', 'opening-lookup']);
+    await tester.tap(find.text('Reconcile opening'));
+    await tester.pumpAndSettle();
+    expect(calls.length, 2);
+    await tester.tap(find.text('Confirm opening reconciliation'));
+    await tester.pumpAndSettle();
+    expect(calls, [
+      'opening-scope',
+      'opening-lookup',
+      'opening-scope',
+      'opening-reconcile',
+    ]);
+    expect((await store.read())!.decision, 'FENCED_NO_OPENING');
+    expect(find.textContaining('Verify shift'), findsNothing);
+  }, skip: !practiceEnabled);
+
   testWidgets('legacy pending sale and opening recover in order', (
     tester,
   ) async {
@@ -462,11 +737,13 @@ void main() {
     await tester.tap(find.text('Next ticket'));
     await tester.pumpAndSettle();
     expect(await journal.query('pending'), isEmpty);
-    expect(find.text('Retry opening'), findsOneWidget);
     expect(
-      tester.widget<TextField>(find.byType(TextField).last).controller!.text,
-      '500',
+      find.textContaining('Legacy opening has no verified'),
+      findsOneWidget,
     );
+    expect(find.text('Check opening'), findsNothing);
+    expect((await journal.query('pending_opening')).single['opening'], 500);
+    expect(await journal.query('opening_intent'), isEmpty);
   }, skip: !practiceEnabled);
 
   testWidgets('stale counter cannot reserve an opening over a pending sale', (
@@ -504,10 +781,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), 'morning');
-    await tester.tap(find.text('Open practice shift'));
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField).last, '500');
+    await _startOpening(tester);
     await journal!.insert('pending', {
       'slot': 1,
       'request': 'existing',
@@ -541,7 +815,11 @@ void main() {
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     final response = Completer<String>();
     var calls = 0;
-    messenger.setMockMethodCallHandler(channel, (call) {
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.arguments['op'] == 'opening-scope') {
+        return jsonEncode(_scopeJson);
+      }
+      expect(call.arguments['op'], 'opening');
       calls++;
       return response.future;
     });
@@ -583,9 +861,12 @@ void main() {
     );
     await tester.pumpAndSettle();
     for (final key in [first, second]) {
-      await tester.enterText(within(key, find.byType(TextField)), 'morning');
       await tester.tap(within(key, find.text('Open practice shift')));
       await tester.pumpAndSettle();
+      await tester.enterText(
+        within(key, find.byType(TextField)).first,
+        'morning',
+      );
       await tester.enterText(within(key, find.byType(TextField)).last, '500');
     }
     await tester.tap(within(first, find.text('Confirm opening')));
@@ -599,7 +880,7 @@ void main() {
       findsOneWidget,
     );
     expect(within(second, find.textContaining('Verify shift')), findsNothing);
-    expect((await journal!.query('pending_opening')).length, 1);
+    expect((await journal!.query('opening_intent')).length, 1);
     response.completeError(PlatformException(code: 'lost'));
     await tester.pumpAndSettle();
   }, skip: !practiceEnabled);
@@ -612,11 +893,14 @@ void main() {
       return openPracticeJournal();
     });
     addTearDown(() => journal!.close());
+    await _seedOpen(journal!);
     final messenger = tester.binding.defaultBinaryMessenger;
     const channel = MethodChannel('taukei/station');
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     final calls = <String>[];
     messenger.setMockMethodCallHandler(channel, (call) async {
+      final opening = _openReply(call);
+      if (opening != null) return opening;
       final op = call.arguments['op'] as String;
       calls.add(op);
       final body = jsonDecode(utf8.decode(call.arguments['body']));
@@ -659,7 +943,6 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), 'morning');
     await tester.tap(find.byTooltip('Add Rice'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.textContaining('Verify shift'));
@@ -668,7 +951,7 @@ void main() {
     await tester.ensureVisible(find.text('Exact'));
     await tester.tap(find.text('Exact'));
     await tester.pumpAndSettle();
-    await journal!.insert('pending_opening', {
+    await journal.insert('pending_opening', {
       'slot': 1,
       'site': 'central',
       'origin': 'pos.example.org',
@@ -695,6 +978,7 @@ void main() {
       return openPracticeJournal();
     });
     addTearDown(() => journal!.close());
+    await _seedOpen(journal!);
     final station = StationClient.hardware(
       ReleaseProfile.parse('central', 'pos.example.org', 'mtls')!,
     );
@@ -706,6 +990,8 @@ void main() {
     var offset = 1;
     var expiry = '2099-01-01T00:00:00Z';
     messenger.setMockMethodCallHandler(channel, (call) async {
+      final opening = _openReply(call);
+      if (opening != null) return opening;
       if (call.arguments['op'] == 'catalog') {
         return jsonEncode({
           ...site,
@@ -784,7 +1070,6 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    await tester.enterText(find.byType(TextField), 'morning');
     await tap(find.text('Food'));
     expect(find.text('Tea'), findsNothing);
     await tap(find.byTooltip('Add Rice'));
@@ -804,7 +1089,7 @@ void main() {
     await tap(find.text('Exact'));
     await tester.pump(const Duration(minutes: 5));
     await tap(find.text('Confirm practice sale'));
-    expect(await journal!.query('pending'), isEmpty);
+    expect(await journal.query('pending'), isEmpty);
     expect(find.textContaining('Quote expired'), findsOneWidget);
     expiry = '2099-01-01T00:00:00Z';
     await tap(find.textContaining('Verify shift'));
@@ -829,12 +1114,12 @@ void main() {
     expect(find.textContaining('Ticket cleared'), findsOneWidget);
     messenger.setMockMethodCallHandler(
       channel,
-      (call) async => jsonEncode({...site, 'products': []}),
+      (call) async => _openReply(call) ?? jsonEncode({...site, 'products': []}),
     );
     expect(find.text('Refresh availability'), findsOneWidget);
     await tap(find.text('Refresh availability'));
     expect(find.text('No items available'), findsOneWidget);
-  });
+  }, skip: !practiceEnabled);
   testWidgets('lost reply survives reopening and never resubmits', (
     tester,
   ) async {
@@ -845,6 +1130,7 @@ void main() {
       return openPracticeJournal();
     });
     addTearDown(() => journal!.close());
+    await _seedOpen(journal!);
     final station = StationClient.hardware(
       ReleaseProfile.parse('central', 'pos.example.org', 'mtls')!,
     );
@@ -853,6 +1139,8 @@ void main() {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('taukei/station'),
       (call) async {
+        final opening = _openReply(call);
+        if (opening != null) return opening;
         final op = call.arguments['op'] as String;
         calls.add(op);
         final body = jsonDecode(utf8.decode(call.arguments['body']));
@@ -936,7 +1224,6 @@ void main() {
     }
 
     await open();
-    await tester.enterText(find.byType(TextField), 'morning');
     await tap(find.byTooltip('Add Rice'));
     await tap(find.byTooltip('Add Rice'));
     await tap(find.textContaining('Egg'));
@@ -970,7 +1257,7 @@ void main() {
     expect(calls, ['quote', 'practice', 'receipt']);
     await tester.pumpWidget(const SizedBox());
     id = '00000000-0000-4000-8000-000000000008';
-    await journal!.insert('pending', {
+    await journal.insert('pending', {
       'slot': 1,
       'request': id,
       'site': 'central',

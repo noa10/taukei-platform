@@ -143,7 +143,12 @@ class _AccessState extends State<StationAccess> with WidgetsBindingObserver {
           message = 'Enter your staff token.';
           return;
         }
-        final menu = await station.menu(bearer);
+        // PracticeCounter first reads the durable journal. Do not fetch the
+        // catalogue before it has verified a current, exact open disposition.
+        // Legacy pending sales can still recover without opening authority.
+        final menu = practiceEnabled
+            ? const <MenuProduct>[]
+            : await station.menu(bearer);
         if (current(id)) {
           if (practiceEnabled) staff = bearer;
           products = menu;
@@ -178,6 +183,7 @@ class _AccessState extends State<StationAccess> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final accessGeneration = generation;
     final (title, detail, action) = switch (view) {
       StepView.checking => (
         'Checking till',
@@ -366,7 +372,10 @@ class _AccessState extends State<StationAccess> with WidgetsBindingObserver {
                       station,
                       staff,
                       products,
+                      key: ValueKey(accessGeneration),
                       journal: widget.practiceJournal,
+                      isCurrent: () =>
+                          current(accessGeneration) && view == StepView.menu,
                     )
                   else if (view == StepView.menu && products.isEmpty)
                     const Text('No items available'),
