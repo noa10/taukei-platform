@@ -2,6 +2,8 @@
 -- one unresolved outlet claim and strictly synthetic atomic posting.
 -- Apply only after stopping B0 in a NEW clean enrolled disposable fixture.
 -- Never migrate, rewrite, disable or remove B1/B2a or its records.
+-- Every B2b function fixes UTC / ISO,YMD, including private trigger and
+-- deferred-constraint calls after the public RPC has restored caller GUCs.
 \set ON_ERROR_STOP on
 BEGIN;
 DO $$ BEGIN
@@ -142,24 +144,24 @@ CREATE TABLE strict_post.write_marks (
 );
 
 CREATE FUNCTION strict_post.exact_keys(v jsonb, keys text[]) RETURNS boolean
-LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
  SELECT CASE WHEN jsonb_typeof(v)='object' THEN
     (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(v) k)
       IS NOT DISTINCT FROM (SELECT array_agg(k ORDER BY k) FROM unnest(keys) k)
  ELSE false END
 $$;
 CREATE FUNCTION strict_post.valid_id(v jsonb, uuid_only boolean) RETURNS boolean
-LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
  SELECT coalesce(jsonb_typeof(v)='string' AND (v#>>'{}') ~ CASE WHEN uuid_only
     THEN '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' ELSE '^[a-zA-Z0-9_-]{1,100}$' END,false)
 $$;
 CREATE FUNCTION strict_post.valid_sen(v jsonb, lo bigint, hi bigint) RETURNS boolean
-LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
  SELECT CASE WHEN jsonb_typeof(v)='number' AND (v#>>'{}') ~ '^[0-9]{1,10}$'
    THEN (v#>>'{}')::bigint BETWEEN lo AND hi ELSE false END
 $$;
 CREATE FUNCTION strict_post.valid_cart(items jsonb) RETURNS boolean
-LANGUAGE plpgsql IMMUTABLE SET search_path=pg_catalog,strict_post AS $$
+LANGUAGE plpgsql IMMUTABLE SET search_path=pg_catalog,strict_post SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
 DECLARE i jsonb;
 BEGIN
  IF jsonb_typeof(items) IS DISTINCT FROM 'array' THEN RETURN false; END IF;
@@ -175,36 +177,36 @@ BEGIN
  RETURN true;
 END $$;
 CREATE FUNCTION strict_post.check_expiry(exp bigint) RETURNS void
-LANGUAGE plpgsql VOLATILE SET search_path=pg_catalog AS $$
+LANGUAGE plpgsql VOLATILE SET search_path=pg_catalog SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
 BEGIN
  IF exp IS NULL OR exp NOT BETWEEN 1 AND 9007199254740991 OR extract(epoch FROM clock_timestamp())>=exp
  THEN RAISE EXCEPTION 'INVALID_SESSION'; END IF;
 END $$;
 
 CREATE FUNCTION strict_post.quote_digest(scope jsonb, merchant_id text, rid uuid, shift_id text, cart jsonb, snapshot jsonb) RETURNS text
-LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
  SELECT encode(sha256(convert_to(jsonb_build_array('strict-post-quote-v3',scope||jsonb_build_object('merchantId',merchant_id),rid,shift_id,cart,snapshot)::text,'UTF8')),'hex')
 $$;
 CREATE FUNCTION strict_post.basket_for(cart jsonb) RETURNS jsonb
-LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
  SELECT jsonb_agg(jsonb_build_object('productId',i->'productId','quantity',i->'quantity','modifierIds',i->'modifiers') ORDER BY n)
  FROM jsonb_array_elements(cart->'items') WITH ORDINALITY a(i,n)
 $$;
 CREATE FUNCTION strict_post.lines_for(snapshot jsonb) RETURNS jsonb
-LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
  SELECT jsonb_agg(jsonb_build_object('productId',i->'id','name',i->'name','quantity',i->'quantity','modifiers',i->'modifiers',
    'lineNumber',n,'lineTotalSen',i->'lineSen','unitPriceSen',(i->>'lineSen')::int/(i->>'quantity')::int) ORDER BY n)
  FROM jsonb_array_elements(snapshot->'items') WITH ORDINALITY a(i,n)
 $$;
 CREATE FUNCTION strict_post.helper_digest(rid uuid,basket jsonb,tender integer) RETURNS text
-LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
  SELECT encode(sha256(convert_to(jsonb_build_array(rid,basket,tender)::text,'UTF8')),'hex')
 $$;
 
 -- Validate snapshot against the exact ordered request and numerical authority,
 -- not today's catalog nor a same-total sibling. Helper remains pinned.
 CREATE FUNCTION strict_post.valid_snapshot(cart jsonb, snapshot jsonb, scope jsonb, rid uuid, shift_id text) RETURNS boolean
-LANGUAGE plpgsql STABLE SET search_path=pg_catalog,strict_post AS $$
+LANGUAGE plpgsql STABLE SET search_path=pg_catalog,strict_post SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
 DECLARE i jsonb; l jsonb; m jsonb; n int:=0; k int; unit_sen bigint; total bigint:=0;
 BEGIN
  IF NOT valid_cart(cart->'items') OR NOT exact_keys(snapshot,ARRAY['installationId','outletId','requestId','shiftId','items','totalSen','currency','expiresAt'])
@@ -237,7 +239,7 @@ BEGIN
 END $$;
 
 CREATE FUNCTION strict_post.live_quote_matches(q strict_post.quotes) RETURNS boolean
-LANGUAGE plpgsql VOLATILE SET search_path=pg_catalog,public,strict_post,pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SET search_path=pg_catalog,public,strict_post,pg_temp SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
 DECLARE pid text; mid text; item jsonb; mod jsonb; n int:=0; k int;
  p public.menu_items%ROWTYPE; m public.modifiers%ROWTYPE; category text; l jsonb;
  unit_sen bigint; total bigint:=0;
@@ -280,14 +282,14 @@ BEGIN
 END $$;
 
 CREATE FUNCTION strict_post.opening_scope(o public.practice_opening_intents) RETURNS jsonb
-LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
  SELECT jsonb_build_object('installationId',o.site_id,'outletId',o.outlet_id,'staffId',o.staff_id,
   'sessionVersion',o.session_version,'deviceFingerprint',o.device_fingerprint)
 $$;
 
 -- Canonical marks use the actual persisted row identity and actual OLD/NEW.
 CREATE FUNCTION strict_post.mark_key(kind text,j jsonb) RETURNS jsonb
-LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
  SELECT CASE kind
   WHEN 'active_claims' THEN jsonb_build_array(j->'site_id',j->'outlet_id',j->'intent_id',j->'request_id',j->'tx')
   WHEN 'order_items' THEN jsonb_build_array(j->'order_id',j->'line_number')
@@ -300,23 +302,23 @@ LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
   ELSE jsonb_build_array(j->'id') END
 $$;
 CREATE FUNCTION strict_post.mark(kind text,action text,o jsonb,n jsonb) RETURNS jsonb
-LANGUAGE sql IMMUTABLE SET search_path=pg_catalog,strict_post AS $$
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog,strict_post SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
  SELECT jsonb_build_object('kind',kind,'action',action,'row_key',mark_key(kind,coalesce(n,o)),'old_row',o,'new_row',n)
 $$;
 CREATE FUNCTION strict_post.marks_match(t xid8,expected jsonb) RETURNS boolean
-LANGUAGE sql STABLE SET search_path=pg_catalog,strict_post AS $$
+LANGUAGE sql STABLE SET search_path=pg_catalog,strict_post SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
  SELECT (SELECT coalesce(jsonb_agg(to_jsonb(m)-'tx' ORDER BY (to_jsonb(m)-'tx')::text),'[]'::jsonb)
   FROM write_marks m WHERE m.tx=t)=(SELECT coalesce(jsonb_agg(v ORDER BY v::text),'[]'::jsonb) FROM jsonb_array_elements(expected) v)
 $$;
 CREATE FUNCTION strict_post.claim_row(i strict_post.intents) RETURNS jsonb
-LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
  SELECT jsonb_build_object('site_id',i.site_id,'outlet_id',i.outlet_id,'intent_id',i.intent_id,'request_id',i.request_id,'tx',i.tx)
 $$;
 
 -- Historical posting validation uses the original quote, never today's menu,
 -- bearer generation, quote time or device revocation.
 CREATE FUNCTION strict_post.valid_ledger(l strict_post.ledger) RETURNS boolean
-LANGUAGE plpgsql STABLE SET search_path=pg_catalog,public,strict_post,pg_temp AS $$
+LANGUAGE plpgsql STABLE SET search_path=pg_catalog,public,strict_post,pg_temp SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
 DECLARE i strict_post.intents%ROWTYPE; q strict_post.quotes%ROWTYPE; p strict_post.permits%ROWTYPE;
  c public.checkouts%ROWTYPE; o public.orders%ROWTYPE; pay public.payments%ROWTYPE;
  r public.receipts%ROWTYPE; a public.payment_allocations%ROWTYPE; req public.checkout_requests%ROWTYPE;
@@ -390,7 +392,7 @@ BEGIN
 END $$;
 
 CREATE FUNCTION strict_post.posting_marks(l strict_post.ledger) RETURNS jsonb
-LANGUAGE sql STABLE SET search_path=pg_catalog,public,strict_post,pg_temp AS $$
+LANGUAGE sql STABLE SET search_path=pg_catalog,public,strict_post,pg_temp SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
  SELECT coalesce(jsonb_agg(v),'[]'::jsonb) FROM (
   SELECT strict_post.mark('checkouts','INSERT',NULL,to_jsonb(c)||jsonb_build_object('status','pending','order_id',NULL,'paid_at',NULL)) v FROM public.checkouts c WHERE c.id=l.checkout_id
   UNION ALL SELECT strict_post.mark('checkouts','UPDATE',to_jsonb(c)||jsonb_build_object('status','pending','order_id',NULL,'paid_at',NULL),to_jsonb(c)) FROM public.checkouts c WHERE c.id=l.checkout_id
@@ -410,7 +412,7 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,public,strict_post,pg_temp AS $$
 $$;
 
 CREATE FUNCTION strict_post.valid_transition(p_tx xid8) RETURNS boolean
-LANGUAGE plpgsql STABLE SET search_path=pg_catalog,public,strict_post,pg_temp AS $$
+LANGUAGE plpgsql STABLE SET search_path=pg_catalog,public,strict_post,pg_temp SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
 DECLARE p strict_post.permits%ROWTYPE; t strict_post.terminals%ROWTYPE;
  o public.practice_opening_intents%ROWTYPE; sh public.shifts%ROWTYPE;
  q strict_post.quotes%ROWTYPE; sq public.station_quotes%ROWTYPE; i strict_post.intents%ROWTYPE;
@@ -497,7 +499,7 @@ END $$;
 
 -- Historical cardinality/anti-joins, independent of current revocation/expiry.
 CREATE FUNCTION strict_post.valid_state() RETURNS boolean
-LANGUAGE sql STABLE SET search_path=pg_catalog,public,strict_post,pg_temp AS $$
+LANGUAGE sql STABLE SET search_path=pg_catalog,public,strict_post,pg_temp SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
  SELECT NOT EXISTS(SELECT FROM strict_post.permits p WHERE strict_post.valid_transition(p.tx) IS NOT TRUE)
  AND (SELECT count(*) FROM strict_post.permits)=(SELECT count(*) FROM strict_post.terminals)
  AND NOT EXISTS(SELECT FROM public.practice_opening_intents o LEFT JOIN strict_post.openings x USING(site_id,intent_id) WHERE x.tx IS NULL)
@@ -542,7 +544,7 @@ $$;
 -- All financial writes must be in an exact, still active SETTLE transaction.
 -- Association checks below intentionally precede the stronger terminal oracle.
 CREATE FUNCTION strict_post.guard_finance(p strict_post.permits, kind text,j jsonb) RETURNS void
-LANGUAGE plpgsql VOLATILE SET search_path=pg_catalog,public,strict_post,pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SET search_path=pg_catalog,public,strict_post,pg_temp SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
 DECLARE i strict_post.intents%ROWTYPE; q strict_post.quotes%ROWTYPE;
  o public.orders%ROWTYPE; pay public.payments%ROWTYPE; v jsonb;
 BEGIN
@@ -620,7 +622,7 @@ END $$;
 -- Every new business row requires a current, uncompleted matching permit.
 -- The deferred guard below independently validates exact joins/cardinalities.
 CREATE FUNCTION strict_post.guard_insert() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,strict_post,pg_temp AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,strict_post,pg_temp SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
 DECLARE p strict_post.permits%ROWTYPE; j jsonb:=to_jsonb(NEW); t xid8:=pg_current_xact_id();
 BEGIN
  IF TG_TABLE_SCHEMA='strict_post' AND TG_TABLE_NAME='permits' THEN
@@ -681,7 +683,7 @@ BEGIN
 END $$;
 
 CREATE FUNCTION strict_post.guard_change() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,strict_post,pg_temp AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,strict_post,pg_temp SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
 DECLARE p strict_post.permits%ROWTYPE; l strict_post.ledger%ROWTYPE; i strict_post.intents%ROWTYPE;
  t xid8:=pg_current_xact_id(); prior jsonb;
 BEGIN
@@ -710,7 +712,7 @@ BEGIN
 END $$;
 
 CREATE FUNCTION strict_post.record_mark() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,strict_post,pg_temp AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,strict_post,pg_temp SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
 DECLARE o jsonb; n jsonb;
 BEGIN
  IF TG_OP<>'INSERT' THEN o:=to_jsonb(OLD); END IF;
@@ -720,7 +722,7 @@ BEGIN
 END $$;
 
 CREATE FUNCTION strict_post.guard_commit() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,strict_post,pg_temp AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,strict_post,pg_temp SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
 DECLARE t xid8:=pg_current_xact_id(); p strict_post.permits%ROWTYPE; ctx jsonb;
 BEGIN
  SELECT * INTO p FROM strict_post.permits WHERE tx=t;
@@ -779,7 +781,7 @@ BEGIN
 END $$;
 
 CREATE FUNCTION strict_post.contract_digest() RETURNS text
-LANGUAGE sql STABLE SET search_path=pg_catalog,public,strict_catalog,strict_post,pg_temp AS $$
+LANGUAGE sql STABLE SET search_path=pg_catalog,public,strict_catalog,strict_post,pg_temp SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
 SELECT encode(sha256(convert_to(jsonb_build_object(
  'relations',(SELECT jsonb_agg(jsonb_build_array(c.relname,c.relkind,c.relpersistence,c.relrowsecurity,c.relforcerowsecurity,
    c.relowner=(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)) ORDER BY c.relname)
@@ -875,11 +877,16 @@ REVOKE ALL ON FUNCTION strict_post.contract_digest() FROM PUBLIC,taukei_app;
 -- Pure B2b readiness: prior schemas/mappings exact; use complete historical
 -- invariants, not the empty B0 cutover condition.
 CREATE FUNCTION public.strict_post_ready() RETURNS text[]
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,strict_catalog,strict_cash,strict_post,pg_temp AS $$
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,strict_catalog,strict_cash,strict_post,pg_temp SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
 SELECT CASE WHEN
  strict_catalog.contract_digest()='ebc5139735469226d39d7d32078fb73ad86dd44893f5e878915bfe5f05fffa9c'
  AND strict_cash.contract_digest()='88446d0fbda48ad25412d5f1a06b49a48403b6155c8949cc284bd1f37aea8914'
- AND strict_post.contract_digest()='ed7335761be42993babd07423fadd8722cafda1c849268e985a62a660f5a5757'
+ AND strict_post.contract_digest()='e0bdbca821e41f46be77907fb61a42031fd4bc0a7ca661885457faf110b9f4d2'
+ -- Protect direct runtime entry too, not just the HTTP guardedQuery check.
+ AND (SELECT count(*) FROM pg_proc p WHERE p.oid IN (to_regprocedure('public.strict_post_ready()'),
+    to_regprocedure('public.strict_post_command(text,text,text,integer,text,bigint,text,jsonb)'))
+    AND p.proconfig=ARRAY['search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, pg_temp',
+      'TimeZone=UTC','DateStyle=ISO, YMD'])=2
  AND NOT EXISTS (SELECT FROM pg_namespace n WHERE n.nspname IN ('strict_catalog','strict_cash','strict_post')
   AND (n.nspowner<>(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)
     OR has_schema_privilege('taukei_app',n.oid,'USAGE,CREATE')))
@@ -936,7 +943,7 @@ SELECT CASE WHEN
 $$;
 
 CREATE FUNCTION strict_post.auth(site text, hostname text, actor text, ver integer, pin text, exp bigint)
-RETURNS jsonb LANGUAGE plpgsql VOLATILE SET search_path=pg_catalog,public,strict_catalog,strict_post,pg_temp AS $$
+RETURNS jsonb LANGUAGE plpgsql VOLATILE SET search_path=pg_catalog,public,strict_catalog,strict_post,pg_temp SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
 DECLARE ctx jsonb;
 BEGIN
  PERFORM strict_post.check_expiry(exp);
@@ -950,12 +957,12 @@ BEGIN
  RETURN ctx;
 END $$;
 CREATE FUNCTION strict_post.new_scope(ctx jsonb,pin text) RETURNS jsonb
-LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
  SELECT jsonb_build_object('installationId',ctx->>'installationId','outletId',ctx->>'outletId',
    'staffId',ctx->>'staffId','sessionVersion',(ctx->>'sessionVersion')::integer,'deviceFingerprint',pin)
 $$;
 CREATE FUNCTION strict_post.quote_result(q strict_post.quotes) RETURNS jsonb
-LANGUAGE sql VOLATILE SET search_path=pg_catalog,strict_post AS $$
+LANGUAGE sql VOLATILE SET search_path=pg_catalog,strict_post SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
  SELECT q.snapshot || jsonb_build_object('scope',q.scope,'quoteFingerprint',q.fingerprint,
   'quoteStatus',CASE WHEN clock_timestamp()<q.expires_at THEN 'valid' ELSE 'expired' END,
   'shiftStatus',(SELECT CASE WHEN closed_at IS NULL THEN 'open' ELSE 'closed' END FROM public.shifts WHERE id=q.shift_id),
@@ -964,7 +971,7 @@ LANGUAGE sql VOLATILE SET search_path=pg_catalog,strict_post AS $$
 $$;
 
 CREATE FUNCTION strict_post.intent_result(i strict_post.intents,q strict_post.quotes) RETURNS jsonb
-LANGUAGE plpgsql VOLATILE SET search_path=pg_catalog,public,strict_post,pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SET search_path=pg_catalog,public,strict_post,pg_temp SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
 DECLARE l strict_post.ledger%ROWTYPE; held boolean; eligible boolean:=false; shift_status text;
 BEGIN
  SELECT * INTO l FROM strict_post.ledger WHERE site_id=i.site_id AND intent_id=i.intent_id;
@@ -989,7 +996,7 @@ BEGIN
    'cashAcceptanceAvailable',false,'settlementAvailable',false,'practice',true);
 END $$;
 CREATE FUNCTION strict_post.record_ledger(t xid8,i strict_post.intents,result jsonb) RETURNS strict_post.ledger
-LANGUAGE plpgsql VOLATILE SET search_path=pg_catalog,public,strict_post,pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SET search_path=pg_catalog,public,strict_post,pg_temp SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
 DECLARE l strict_post.ledger%ROWTYPE;
 BEGIN
  INSERT INTO strict_post.ledger
@@ -1006,7 +1013,7 @@ BEGIN
 END $$;
 
 CREATE FUNCTION public.strict_post_command(site text,hostname text,actor text,ver integer,pin text,bearer_exp bigint,op text,args jsonb)
-RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,strict_catalog,strict_cash,strict_post,pg_temp AS $$
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,strict_catalog,strict_cash,strict_post,pg_temp SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
 DECLARE ctx jsonb; sc jsonb; merchant text; rid uuid; iid uuid; req_shift text; t xid8; permit_op text;
  o public.practice_opening_intents%ROWTYPE; sh public.shifts%ROWTYPE;
  q strict_post.quotes%ROWTYPE; i strict_post.intents%ROWTYPE; l strict_post.ledger%ROWTYPE; live_matches boolean;

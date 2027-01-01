@@ -523,3 +523,31 @@ selected-row and natural quote/bearer expiration boundaries, revocation
 and rotation ordering, operation-first selected-menu lock, previous
 populated B1/B2a marker refusal and legacy tombstones. Test-only fixtures
 use real clock and deliberately record no live cash or physical proof.
+
+### B2b canonical session serialization
+
+All B2b-only functions pin `TimeZone=UTC` and
+`DateStyle=ISO, YMD`, alongside the already pinned search path. This
+covers the public dispatcher and readiness, historical ledger/mark
+reconstruction, actual OLD/NEW mark and checkout comparison, and the
+deferred COMMIT guard. The original helper inherits the dispatcher
+settings; its source and all earlier profiles remain untouched. A
+public function's settings are restored on return, so its pin alone
+does not establish the deferred constraint's serialization. Private
+functions have independent pins in the metadata digest; public
+ready/command settings also have explicit exact metadata checks in
+both guarded API readiness and the private database's runtime gate.
+An altered or absent canonical setting fails closed.
+
+The `canonical` disposable mode explicitly posts under UTC/ISO YMD,
+then uses separate actual current runtime connections with
+Asia/Kuala_Lumpur and SQL, DMY, recording their settings before/after
+each RPC and after COMMIT. Historical prepare, lookup and settle
+must return identical JSON bytes, readiness true and no row or
+sequence changes. Actual new quote, prepare and settlement under
+the alternate caller settings must retain canonical UTC timestamps
+and ISO business date, commit successfully through the deferred guard,
+and replay exactly from either session. Reversible private mark and
+public dispatcher/readiness setting drift must refuse readiness,
+including the raw runtime gate; restoration must change no business
+rows or accounting sequences. No global or production settings change.

@@ -12,7 +12,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
 fi
 [[ $# -le 1 ]] || exit 2
 mode=${1:-full}
-case "$mode" in full|smoke|expiry|quote-commit-expiry|negative|revoke-order|rotation-first|rotation-order|price-order|retired-before|retired-after|b1-marker|b2a-marker) ;; *) exit 2 ;; esac
+case "$mode" in full|smoke|canonical|expiry|quote-commit-expiry|negative|revoke-order|rotation-first|rotation-order|price-order|retired-before|retired-after|b1-marker|b2a-marker) ;; *) exit 2 ;; esac
 umask 077
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd "$root"
@@ -267,7 +267,7 @@ if [[ $mode == b1-marker || $mode == b2a-marker ]]; then
 fi
 sql -f tests/bakaris-strict-posting-authority.sql >/dev/null
 printf 'Observed B2b sibling fixture contract SHA256: %s\n' "$(sql -c 'SELECT strict_post.contract_digest()')"
-sql -c "SELECT n.nspname||'.'||p.proname,encode(sha256(convert_to(p.prosrc,'UTF8')),'hex') FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE (n.nspname='public' AND p.proname IN ('strict_post_ready','strict_post_command')) OR (n.nspname='strict_post' AND p.proname='contract_digest') ORDER BY 1"
+sql -c "SELECT n.nspname||'.'||p.proname,encode(sha256(convert_to(p.prosrc,'UTF8')),'hex'),p.proconfig FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE (n.nspname='public' AND p.proname IN ('strict_post_ready','strict_post_command')) OR (n.nspname='strict_post' AND p.proname='contract_digest') ORDER BY 1"
 snapshot clean
 cat "$scratch/clean.seq"
 export TAUKEI_STRICT_CATALOG=enabled TAUKEI_STRICT_CATALOG_CASH=enabled TAUKEI_STRICT_CATALOG_POSTING=enabled
@@ -595,6 +595,120 @@ if [[ $mode == smoke ]]; then
   echo 'B2b smoke PASS'
   exit 0
 fi
+
+# Real current runtime sessions, not changing server/global settings. A
+# function's SET applies inside its body only: explicitly observe the
+# caller's noncanonical session before/after RPC and after actual COMMIT.
+if [[ $mode == canonical ]]; then
+ session_rpc(){
+  local zone=$1 style=$2 op=$3 body=$4 label=$5 exp
+  exp=$(verified_expiry cashier)
+  psql "$DATABASE_URL" -XAt -v ON_ERROR_STOP=1 -v zone="$zone" -v style="$style" -v op="$op" \
+    -v body="$(cat "$scratch/$body")" -v pin="$pin" -v exp="$exp" <<'SQL' >"$scratch/$label.out"
+SET TIME ZONE :'zone';
+SET SESSION DateStyle TO :'style';
+SELECT 'BEFORE',current_user,current_setting('TimeZone'),current_setting('DateStyle');
+BEGIN;
+SELECT 'READY',public.strict_post_ready() IS NOT NULL;
+SELECT public.strict_post_command('bakaris-synthetic','pos.bakaris-synthetic.test','clerk-bakaris-synthetic',1,:'pin',:'exp'::bigint,:'op',:'body'::jsonb);
+SELECT 'AFTER_RPC',current_user,current_setting('TimeZone'),current_setting('DateStyle');
+COMMIT;
+SELECT 'AFTER_COMMIT',current_user,current_setting('TimeZone'),current_setting('DateStyle');
+SQL
+  grep -Fx "BEFORE|taukei_app|$zone|$style" "$scratch/$label.out"
+  grep -qx 'READY|t' "$scratch/$label.out"
+  grep -Fx "AFTER_RPC|taukei_app|$zone|$style" "$scratch/$label.out"
+  grep -qx COMMIT "$scratch/$label.out"
+  grep -Fx "AFTER_COMMIT|taukei_app|$zone|$style" "$scratch/$label.out"
+  grep '^{' "$scratch/$label.out" >"$scratch/$label.json"
+  [[ $(wc -l <"$scratch/$label.json" | tr -d ' ') == 1 ]]
+ }
+ # First *actual* new posting in an explicitly UTC/ISO YMD runtime session.
+ session_rpc UTC 'ISO, YMD' settle prep1 utc-post
+ jq -e '.decision=="COMMITTED" and .receipt.totalSen==1300 and
+   (.preparedAt|test("(Z|\\+00:00)$")) and (.quoteExpiresAt|test("(Z|\\+00:00)$")) and
+   (.receipt.businessDate|test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))' "$scratch/utc-post.json" >/dev/null
+ snapshot utc_posted
+ seq_one held utc_posted
+ oracle 1 1300
+ # Actual separate sessions with noncanonical zone and DateStyle must return
+ # the *exact byte-expressed JSON* and leave all rows/sequence state unchanged.
+ for op in prepare lookup settle; do
+   session_rpc Asia/Kuala_Lumpur 'SQL, DMY' "$op" prep1 "kl-$op"
+   cmp "$scratch/utc-post.json" "$scratch/kl-$op.json"
+ done
+ session_rpc UTC 'ISO, YMD' lookup prep1 utc-replay
+ cmp "$scratch/utc-post.json" "$scratch/utc-replay.json"
+ snapshot alternate_history
+ unchanged utc_posted alternate_history
+ echo 'Separate current authorized Asia/Kuala_Lumpur SQL,DMY sessions: readiness true, identical COMMITTED history bytes, unchanged rows+seq'
+
+ # Exact config drift detection. Change only private disposable definitions;
+ # restore literal order and values, never weaken or bypass readiness.
+ sql -c "ALTER FUNCTION strict_post.record_mark() RESET TimeZone" >/dev/null
+ request 503 client pos.bakaris-synthetic.test /health/ready -
+ post 503 /catalog/strict/lookup prep1
+ [[ $(psql "$DATABASE_URL" -XAt -v ON_ERROR_STOP=1 -c "SELECT public.strict_post_ready() IS NULL") == t ]]
+ sql -c "ALTER FUNCTION strict_post.record_mark() RESET DateStyle; ALTER FUNCTION strict_post.record_mark() SET TimeZone TO 'UTC'; ALTER FUNCTION strict_post.record_mark() SET DateStyle TO 'ISO, YMD'" >/dev/null
+ request 200 client pos.bakaris-synthetic.test /health/ready -
+ sql -c "ALTER FUNCTION public.strict_post_command(text,text,text,integer,text,bigint,text,jsonb) RESET DateStyle" >/dev/null
+ request 503 client pos.bakaris-synthetic.test /health/ready -
+ post 503 /catalog/strict/lookup prep1
+ [[ $(psql "$DATABASE_URL" -XAt -v ON_ERROR_STOP=1 -c "SELECT public.strict_post_ready() IS NULL") == t ]]
+ exp=$(verified_expiry cashier)
+ if psql "$DATABASE_URL" -XAt -v ON_ERROR_STOP=1 -v body="$(cat "$scratch/prep1")" -v pin="$pin" -v exp="$exp" <<'SQL' >"$scratch/poison-rpc.out" 2>"$scratch/poison-rpc.err"
+SELECT public.strict_post_command('bakaris-synthetic','pos.bakaris-synthetic.test','clerk-bakaris-synthetic',1,:'pin',:'exp'::bigint,'lookup',:'body'::jsonb);
+SQL
+ then echo 'Raw runtime command accepted after public config drift' >&2; exit 1; fi
+ grep -q 'STAFF_FORBIDDEN' "$scratch/poison-rpc.err"
+ sql -c "ALTER FUNCTION public.strict_post_command(text,text,text,integer,text,bigint,text,jsonb) SET DateStyle TO 'ISO, YMD'" >/dev/null
+ request 200 client pos.bakaris-synthetic.test /health/ready -
+ sql -c "ALTER FUNCTION public.strict_post_ready() RESET TimeZone" >/dev/null
+ request 503 client pos.bakaris-synthetic.test /health/ready -
+ [[ $(psql "$DATABASE_URL" -XAt -v ON_ERROR_STOP=1 -c "SELECT public.strict_post_ready() IS NULL") == t ]]
+ sql -c "ALTER FUNCTION public.strict_post_ready() RESET DateStyle; ALTER FUNCTION public.strict_post_ready() SET TimeZone TO 'UTC'; ALTER FUNCTION public.strict_post_ready() SET DateStyle TO 'ISO, YMD'" >/dev/null
+ request 200 client pos.bakaris-synthetic.test /health/ready -
+ snapshot restored_pins
+ unchanged utc_posted restored_pins
+ echo 'Private mark and public command/readiness canonical GUC drift failed closed; raw command refused; exact restoration unchanged'
+
+ # New quote, preparation and settlement from actual alternate runtime
+ # sessions. Each RPC must restore caller GUCs; deferred COMMIT must validate
+ # canonical historical marks even after dispatcher settings have gone.
+ quote_json 24 rival alt-quote-base
+ jq '.items=[{productId:"rival",quantity:2,modifiers:["egg"]}]' "$scratch/alt-quote-base" >"$scratch/alt-quote"
+ session_rpc Asia/Kuala_Lumpur 'SQL, DMY' quote alt-quote alt-new-quote
+ jq -e '.totalSen==1300 and (.expiresAt|test("(Z|\\+00:00)$"))' "$scratch/alt-new-quote.json" >/dev/null
+ prepare_json 33 alt-new-quote.json 1800 alt-prep
+ session_rpc Asia/Kuala_Lumpur 'SQL, DMY' prepare alt-prep alt-new-prepare
+ jq -e '.decision=="PREPARED" and .hold and (.preparedAt|test("(Z|\\+00:00)$"))' "$scratch/alt-new-prepare.json" >/dev/null
+ snapshot alt_held
+ session_rpc Asia/Kuala_Lumpur 'SQL, DMY' settle alt-prep alt-new-settle
+ jq -e '.decision=="COMMITTED" and .receipt.totalSen==1300 and
+    (.preparedAt|test("(Z|\\+00:00)$")) and (.quoteExpiresAt|test("(Z|\\+00:00)$")) and
+    (.receipt.businessDate|test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))' "$scratch/alt-new-settle.json" >/dev/null
+ snapshot alt_committed
+ seq_one alt_held alt_committed
+ oracle 2 2600
+ session_rpc UTC 'ISO, YMD' lookup alt-prep second-utc
+ cmp "$scratch/alt-new-settle.json" "$scratch/second-utc.json"
+ session_rpc Asia/Kuala_Lumpur 'SQL, DMY' settle alt-prep second-kl
+ cmp "$scratch/alt-new-settle.json" "$scratch/second-kl.json"
+ snapshot alt_replayed
+ unchanged alt_committed alt_replayed
+ # HTTP guarded readiness + exact raw historical receipt still valid.
+ request 200 client pos.bakaris-synthetic.test /health/ready -
+ post 200 /catalog/strict/lookup alt-prep
+ jq -S . "$scratch/alt-new-settle.json" >"$scratch/alt-canonical.sorted"
+ jq -S . "$scratch/response" >"$scratch/alt-http.sorted"
+ cmp "$scratch/alt-canonical.sorted" "$scratch/alt-http.sorted"
+ snapshot final_canonical
+ unchanged alt_committed final_canonical
+ stop_api
+ echo 'B2b canonical TimeZone/DateStyle PASS: UTC then actual alternate-session new posting/COMMIT and exact historical bytes, no config drift acceptance'
+ exit 0
+fi
+
 # Distinct owner-only negative transactions call the real original helper.
 # Nothing disables a guard, grants a new runtime capability or edits a quote.
 if [[ $mode == negative ]]; then

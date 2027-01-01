@@ -162,7 +162,7 @@ export class DatabaseService implements OnModuleDestroy {
               ,('strict_settle','contract_digest','','text',false,false,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_settle, pg_temp','b897826e0a5fe57e292860c4548120a86496e4081a1d0a6235c339e5b3417741')
               ` : ""}
               ${strictCatalogPostingEnabled ? `
-              ,('public','strict_post_ready','','text[]',true,true,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, pg_temp','e04390cc7468c49ba1bf2ee59b6bbc0bf41b64060ffb5e2b84f3871375f02c9a')
+              ,('public','strict_post_ready','','text[]',true,true,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, pg_temp','622bb18f793bd99634210e80c9667d31fdbede7f8ee8efde571c82e80458f9a0')
               ,('public','strict_post_command','text, text, text, integer, text, bigint, text, jsonb','jsonb',true,true,'v','plpgsql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, pg_temp','edda80dbdc89499451e75f2797d632c6d2486782024c678c2e8072e10ce1a22b')
               ,('strict_post','contract_digest','','text',false,false,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_post, pg_temp','5ad9d44f9c21fb29afc0aa23f854d1c88bd80a25f12c00cefb70f12cd109a793')
               ` : ""}
@@ -174,7 +174,11 @@ export class DatabaseService implements OnModuleDestroy {
                 AND p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)
                 AND p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.payments'::regclass)
                 AND p.prosecdef=expected.definer AND p.provolatile::text=expected.volatility
-                AND l.lanname=expected.language AND p.proconfig=ARRAY[expected.path]
+                AND l.lanname=expected.language AND p.proconfig=
+                  CASE WHEN expected.namespace='strict_post' OR (expected.namespace='public' AND
+                    expected.name IN ('strict_post_ready','strict_post_command'))
+                    THEN ARRAY[expected.path,'TimeZone=UTC','DateStyle=ISO, YMD']
+                    ELSE ARRAY[expected.path] END
                 AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')=expected.digest
                 AND has_function_privilege(p.oid,'EXECUTE')=expected.granted)
           ) THEN ${strictCatalogPostingEnabled ? 'public.strict_post_ready()' : strictCatalogSettlementEnabled ? 'public.strict_settle_ready()' : strictCatalogPrepareEnabled ? 'public.strict_prepare_ready()' : strictCatalogCashEnabled ? 'public.strict_cash_ready()' : 'public.strict_catalog_ready()'} = $7::text[] ELSE false END
