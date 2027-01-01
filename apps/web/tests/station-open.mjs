@@ -218,6 +218,49 @@ try{
     await cold.evaluate(()=>sessionStorage.clear())
     await cold.click('#lock')
 
+    // Presence, not truthiness, is the recovery boundary: even an empty
+    // quote/pending/amounts key may be incomplete sale evidence. Each key
+    // independently blocks both the initial form and a previously visible form.
+    for(const suffix of ['', '.pending', '.pending.amounts']){
+      const saleEvidenceKey=saleKey+suffix
+      const before={scope:paths('/opening/scope').length,open:paths('/opening').length}
+      await cold.evaluate(k=>sessionStorage.setItem(k,''),saleEvidenceKey)
+      await cold.reload()
+      assert.equal(await cold.isVisible('#openShift'),false,saleEvidenceKey)
+      assert.equal(await cold.locator('#openShift').isDisabled(),true,saleEvidenceKey)
+      assert.equal(await cold.isVisible('#workspace'),false)
+      assert.equal(await cold.evaluate(k=>sessionStorage.getItem(k),saleEvidenceKey),'')
+      assert.deepEqual({scope:paths('/opening/scope').length,open:paths('/opening').length},before)
+      assert.equal(await read(cold),null)
+      await cold.evaluate(k=>sessionStorage.removeItem(k),saleEvidenceKey)
+      await cold.reload()
+      await cold.fill('#shift','pending-sale')
+      await cold.check('#openShift');await cold.fill('#opening','1')
+      // Evidence appears after choosing Open, before clicking Connect.
+      await cold.evaluate(k=>sessionStorage.setItem(k,''),saleEvidenceKey)
+      await submit(cold)
+      assert.match(await cold.textContent('#notice'),/opening not sent/i)
+      assert.deepEqual({scope:paths('/opening/scope').length,open:paths('/opening').length},before)
+      assert.equal(await read(cold),null)
+      assert.equal(await cold.isVisible('#workspace'),false)
+      assert.equal(await cold.evaluate(k=>sessionStorage.getItem(k),saleEvidenceKey),'')
+      await cold.evaluate(k=>sessionStorage.removeItem(k),saleEvidenceKey)
+      await cold.reload()
+    }
+    const beforeSaleRead={scope:paths('/opening/scope').length,open:paths('/opening').length}
+    await cold.fill('#shift','unreadable-sale')
+    await cold.check('#openShift');await cold.fill('#opening','1')
+    await cold.evaluate(k=>{
+      const get=Storage.prototype.getItem
+      Storage.prototype.getItem=function(key){if(this===sessionStorage&&key===k)throw new DOMException('blocked','SecurityError');return get.call(this,key)}
+    },saleKey+'.pending')
+    await submit(cold)
+    assert.match(await cold.textContent('#notice'),/opening not sent/i)
+    assert.deepEqual({scope:paths('/opening/scope').length,open:paths('/opening').length},beforeSaleRead)
+    assert.equal(await read(cold),null)
+    assert.equal(await cold.isVisible('#workspace'),false)
+    await cold.reload()
+
     // A post-commit response delivered to a stale page cannot erase its pending intent.
     beforeOpen=async(route,body)=>{
       await route.request().frame().page().evaluate(()=>window.dispatchEvent(new Event('pagehide')))

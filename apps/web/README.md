@@ -191,6 +191,21 @@ reconciliation after an incomplete exact lookup can request a durable fence.
 Legacy/unreadable storage is held for manager review. A committed, currently
 open decision can continue; a closed or fenced decision cannot start checkout.
 Existing sale recovery remains a separate path, including ordinary Connect.
+The presence of any saved sale quote, pending key or amounts key (even an empty
+value), or an unreadable sale journal, blocks a new practice opening; none is
+cleared by this guard.
+
+The current opening request carries only intent ID, shift ID and float. If the
+authenticated enrolled device or session authority changes between scope GET
+and opening POST, the server may commit under the new binding before the
+browser rejects the mismatched typed result. The browser retains the original
+intent and does not enable checkout in that case; this is detection, not a
+guarantee of no server write. A separately reviewed server contract must bind
+the expected installation, outlet, staff, session version and device to the
+opening intent and compare them to fresh authority atomically before creating
+an opening. Until that is implemented and the scope-to-POST change is tested
+with an independent database oracle (no new opening/intent or financial
+writes), this cross-contract boundary is not qualified.
 
 From the repository root, after the frozen dependency install, run `pnpm build`,
 `pnpm --filter @taukei/web typecheck`, `pnpm --filter @taukei/web test`,

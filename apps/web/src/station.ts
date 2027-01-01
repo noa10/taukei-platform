@@ -59,7 +59,7 @@ function sameJournalRecord(left:OpeningJournalState,right:OpeningJournalState):b
 }
 // Unreadable or incomplete sale storage also forbids a new opening.
 function saleHeld():boolean{
-  try{return !!(sessionStorage.getItem(recoveryKey)||sessionStorage.getItem(pendingKey)||sessionStorage.getItem(amountsKey))}
+  try{return [recoveryKey,pendingKey,amountsKey].some(key=>sessionStorage.getItem(key)!==null)}
   catch{return true}
 }
 const busyNotice="Another station tab is busy. Retry when it finishes."
