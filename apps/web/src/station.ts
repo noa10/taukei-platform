@@ -178,6 +178,11 @@ function reset(){
   el("login").hidden=connect.disabled=false
   showOpeningRecovery()
 }
+// Only a complete refusal of the opening POST (not catalog GET or transport failure)
+// establishes that this particular attempt made no opening write.
+class OpeningRefused extends Error {
+  constructor(readonly status:number){super(String(status))}
+}
 async function call(body?:object,path="/quote"){
   const response=await fetch("/api/v1/catalog"+(body?path:""),{
     method:body?"POST":"GET",credentials:"same-origin",redirect:"error",cache:"no-store",
@@ -185,7 +190,13 @@ async function call(body?:object,path="/quote"){
     headers:{Authorization:"Bearer "+bearer,"Content-Type":"application/json"},
     body:body?JSON.stringify(body):undefined
   })
-  if(!response.ok)throw new Error(String(response.status))
+  if(!response.ok){
+    if(body&&path==="/open"&&[400,403,409].includes(response.status)){
+      await response.text()
+      throw new OpeningRefused(response.status)
+    }
+    throw new Error(String(response.status))
+  }
   const data=await response.json()
   if(data.installationId!==site||data.outletId!=="outlet-"+site)throw Error("scope")
   return data
@@ -427,7 +438,7 @@ el("login").onsubmit=e=>{
   shift=saved?saved.shiftId:input("shift").value
   const openingRequested=!!saved||(lab&&!openingOptions.disabled&&openShift.checked)
   const openingSen=saved?saved.openingSen:parseStationCash(opening.value)
-  let freshOpening=false
+  let freshOpening:string|undefined
   if(openingRequested&&(openingSen===null||openingSen>99999999||!/^[a-zA-Z0-9_-]{1,100}$/.test(shift))){
     bearer=shift=""
     connect.disabled=false
@@ -444,10 +455,10 @@ el("login").onsubmit=e=>{
     if(openingRequested){
       if(!saved&&(sessionStorage.getItem(recoveryKey)||sessionStorage.getItem(pendingKey)))throw Error("recovery")
       if(!saved){
-        localStorage.setItem(openingKey,JSON.stringify({shiftId:shift,openingSen}))
-        freshOpening=true
-        const stored=savedOpening()
-        if(!stored||stored.shiftId!==shift||stored.openingSen!==openingSen)throw Error("recovery")
+        const record=JSON.stringify({shiftId:shift,openingSen})
+        localStorage.setItem(openingKey,record)
+        freshOpening=record
+        if(localStorage.getItem(openingKey)!==record)throw Error("recovery")
       }
       const result=await call({shiftId:shift,openingSen},"/open")
       if(current!==epoch)return
@@ -482,17 +493,23 @@ el("login").onsubmit=e=>{
   }catch(error){
     if(current!==epoch)return
     if(openingRequested){
-      // Only a first attempt's explicit validation rejection proves no opening occurred.
-      if(freshOpening&&error instanceof Error&&error.message==="400"){
-        const stored=savedOpening()
-        if(stored&&stored.shiftId===shift&&stored.openingSen===openingSen){
-          try{localStorage.removeItem(openingKey)}catch{}
-        }
+      // A definitive first POST refusal can release only the exact fresh record.
+      // A refused retry cannot resolve a previous possibly committed opening.
+      let declined=false
+      if(freshOpening&&error instanceof OpeningRefused){
+        try{
+          if(localStorage.getItem(openingKey)===freshOpening){
+            localStorage.removeItem(openingKey)
+            declined=localStorage.getItem(openingKey)===null
+          }
+        }catch{/* Keep recovery held if storage cannot be verified. */}
       }
       bearer=shift=""
       openingOptions.disabled=input("shift").disabled=connect.disabled=false
-      el("notice").textContent=error instanceof Error&&error.message==="409"
-        ?"Shift conflict. Hold for review and retry the saved opening."
+      el("notice").textContent=declined&&error instanceof OpeningRefused
+        ?error.status===403?"Practice opening refused. Check your permissions."
+          :error.status===409?"Practice opening refused. Check the shift ID and existing shift."
+          :"Practice opening rejected. Check the shift ID and float."
         :"Practice opening unconfirmed. Re-enter your token and retry."
       showOpeningRecovery()
       return

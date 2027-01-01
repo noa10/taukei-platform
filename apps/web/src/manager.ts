@@ -361,17 +361,22 @@ async function checkDrawer(event?:ReturnType<typeof drawerEvent>){
   const timeout=setTimeout(()=>run.abort(),12000)
   busy(true)
   drawerStatus.textContent="Checking drawer…"
+  let writeDispatched=false
   let writeValidated=false
   const clearPending=()=>{
     if(event&&JSON.parse(localStorage.getItem(recoveryKey)??"null")?.eventId===event.eventId)localStorage.removeItem(recoveryKey)
   }
   try{
     const request=async(write?:typeof event)=>{
-      const response=await fetch("/api/v1/cash/drawer/"+id,{
+      const options:RequestInit={
         credentials:"omit",cache:"no-store",redirect:"error",signal:run.signal,
         method:write?"POST":"GET",body:write?JSON.stringify(write):undefined,
         headers:{Authorization:"Bearer "+bearer,...(write?{"Content-Type":"application/json"}:{})},
-      })
+      }
+      // The write is uncertain only once fetch may have sent it to the server.
+      run.signal.throwIfAborted()
+      if(write)writeDispatched=true
+      const response=await fetch("/api/v1/cash/drawer/"+id,options)
       run.signal.throwIfAborted()
       if(write&&[400,401,403,404,409,422].includes(response.status))clearPending()
       if(response.status===401||response.status===403){lock("Drawer access denied. Sign in again.");return}
@@ -385,7 +390,9 @@ async function checkDrawer(event?:ReturnType<typeof drawerEvent>){
     }
     if(event){
       if(pendingDrawer())return
-      localStorage.setItem(recoveryKey,JSON.stringify({shiftId:id,eventId:event.eventId}))
+      const record=JSON.stringify({shiftId:id,eventId:event.eventId})
+      localStorage.setItem(recoveryKey,record)
+      if(localStorage.getItem(recoveryKey)!==record)throw Error("storage")
       const saved=await request(event)
       if(!saved)return
       if(!before||saved.eventId!==event.eventId||saved.observed!==event.observed||
@@ -404,7 +411,7 @@ async function checkDrawer(event?:ReturnType<typeof drawerEvent>){
     eventForm.hidden=pendingDrawer()||current.state!=="open"
     drawerStatus.textContent=current.state==="open"?(event?"Movement recorded. ":"")+"Shift open. Count all cash including float for final close.":current.state==="hold"?"Shift closed · variance on hold. Preserve evidence for independent manager and owner review.":"Shift closed · "+current.state
   }catch{
-    if(active===run)lock(event&&!writeValidated?"Drawer outcome uncertain. Do not repeat. Check the drawer and event record: "+event.eventId:writeValidated?"Drawer event recorded, but the latest drawer could not be loaded. Sign in and reload.":"Cannot verify drawer. Sign in again.")
+    if(active===run)lock(event&&!writeDispatched?"Drawer event not sent. Browser storage unavailable. Sign in and reload before trying again.":event&&!writeValidated?"Drawer outcome uncertain. Do not repeat. Check the drawer and event record: "+event.eventId:writeValidated?"Drawer event recorded, but the latest drawer could not be loaded. Sign in and reload.":"Cannot verify drawer. Sign in again.")
   }finally{
     clearTimeout(timeout)
     if(active===run){active=undefined;busy(false)}

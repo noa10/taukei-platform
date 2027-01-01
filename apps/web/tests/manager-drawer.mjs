@@ -23,6 +23,10 @@ try{
   })
   let drawer={installationId:'a',shiftId:'shift-synthetic-001',state:'open',openingSen:1000,counterSen:1500,webSen:0,cashSalesSen:1500,movementSen:0,expectedSen:2500,observed:'1:0'}
   const writes=[]
+  let postAttempts=0
+  page.on('request',request=>{
+    if(request.method()==='POST'&&new URL(request.url()).pathname.endsWith('/cash/drawer/shift-synthetic-001'))postAttempts++
+  })
   await page.route('**/cash/drawer/shift-synthetic-001',route=>{
     const request=route.request()
     assert.equal(request.headers().authorization,'Bearer synthetic')
@@ -80,10 +84,33 @@ try{
   }
   await login()
   drawer={...drawer,state:'open',countedSen:undefined,varianceSen:undefined,eventId:undefined}
+  const prepareMovement=async()=>{
+    await page.fill('#float','10')
+    await page.selectOption('#kind','out')
+    await page.fill('#amount','1')
+    await page.fill('#note','Verified transfer')
+  }
+  // Storage failure is before network dispatch, not an uncertain drawer write.
   await page.click('#load-drawer button')
-  await page.fill('#float','10')
-  await page.selectOption('#kind','out')
-  await page.fill('#amount','1')
+  await prepareMovement()
+  const beforeStorageFailure=postAttempts
+  await page.evaluate(()=>{
+    const setItem=Storage.prototype.setItem
+    Storage.prototype.setItem=function(key,value){
+      if(this===localStorage&&key==='drawer-pending:a')throw new DOMException('Injected storage failure','QuotaExceededError')
+      return setItem.call(this,key,value)
+    }
+  })
+  await page.click('#drawer-event button')
+  await page.getByText(/Drawer event not sent.*Browser storage unavailable/).waitFor()
+  assert.equal(postAttempts,beforeStorageFailure)
+  assert.equal(writes.length,2)
+  assert.equal(await page.evaluate(()=>localStorage.getItem('drawer-pending:a')),null)
+  assert.equal(await page.isVisible('#workspace'),false)
+  await page.reload()
+  await login()
+  await page.click('#load-drawer button')
+  await prepareMovement()
   await page.fill('#note','Private transfer note')
   const submitted=new Promise(resolve=>page.route('**/cash/drawer/shift-synthetic-001',resolve,{times:1}))
   await page.click('#drawer-event button')
@@ -108,12 +135,6 @@ try{
   assert(await warning.isHidden())
   assert.equal(writes.length,2)
 
-  const prepareMovement=async()=>{
-    await page.fill('#float','10')
-    await page.selectOption('#kind','out')
-    await page.fill('#amount','1')
-    await page.fill('#note','Verified transfer')
-  }
   await prepareMovement()
   await page.route('**/cash/drawer/shift-synthetic-001',route=>
     route.request().method()==='POST'?route.fulfill({status:409}):route.fallback(),{times:1})

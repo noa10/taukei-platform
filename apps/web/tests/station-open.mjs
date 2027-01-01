@@ -14,7 +14,7 @@ try{
     page.setDefaultTimeout(3000)
     const scope={installationId:'demo',outletId:'outlet-demo'}
     const attempts=[],quotes=[]
-    let reply={practice:true,status:'open'}, status=200, abort=true, releaseOpen, startedOpen
+    let reply={practice:true,status:'open'}, status=200, catalogStatus=200, abort=true, releaseOpen, startedOpen, beforeOpenResponse
     const openingStarted=new Promise(resolve=>{startedOpen=resolve})
     const openingRelease=new Promise(resolve=>{releaseOpen=resolve})
     await page.context().route('**/*',async route=>{
@@ -22,7 +22,7 @@ try{
       assert.equal(url.origin,'https://pos.example.org')
       const asset=output.find(file=>'/'+file.fileName===url.pathname)
       if(asset)return route.fulfill({body:asset.code??asset.source,contentType:asset.code?'text/javascript':url.pathname.endsWith('.css')?'text/css':'text/html'})
-      if(url.pathname==='/api/v1/catalog')return route.fulfill({json:{...scope,products:[{id:'rice',name:'Rice',priceSen:500,modifiers:[]}]}})
+      if(url.pathname==='/api/v1/catalog')return catalogStatus===200?route.fulfill({json:{...scope,products:[{id:'rice',name:'Rice',priceSen:500,modifiers:[]}]}}):route.fulfill({status:catalogStatus})
       if(url.pathname==='/api/v1/catalog/quote'){
         quotes.push(request.postDataJSON())
         return route.abort()
@@ -33,6 +33,7 @@ try{
       const body=request.postDataJSON()
       attempts.push(body)
       if(abort){abort=false;startedOpen();await openingRelease;return route.abort()}
+      if(beforeOpenResponse){const action=beforeOpenResponse;beforeOpenResponse=undefined;await action()}
       if(status!==200)return route.fulfill({status})
       return route.fulfill({json:{...scope,...body,...reply}})
     })
@@ -91,11 +92,24 @@ try{
         document.querySelector('#shift').value='other'
         document.querySelector('#opening').value='0'
       })
-      status=400
+      const savedAfterLoss=await page.evaluate(()=>localStorage.getItem('taukei.opening.demo'))
+      assert.equal(savedAfterLoss,JSON.stringify(expected))
+      for(const refusal of [400,403,409]){
+        status=refusal
+        await submit()
+        assert.deepEqual(attempts.at(-1),expected)
+        assert.equal(await page.isVisible('#workspace'),false)
+        assert.equal(await page.evaluate(()=>localStorage.getItem('taukei.opening.demo')),savedAfterLoss)
+        assert.equal(await page.locator('#shift').isDisabled(),true)
+      }
+      // A failed catalog GET on a previously uncertain opening is not an opening refusal.
+      const beforeGet=attempts.length
+      catalogStatus=409
       await submit()
-      assert.deepEqual(attempts.at(-1),expected)
+      assert.equal(attempts.length,beforeGet)
+      assert.equal(await page.evaluate(()=>localStorage.getItem('taukei.opening.demo')),savedAfterLoss)
       assert.equal(await page.isVisible('#workspace'),false)
-      assert.notEqual(await page.evaluate(()=>localStorage.getItem('taukei.opening.demo')),null)
+      catalogStatus=200
       status=200
       for(const invalid of [{practice:false},{status:'closed'},{shiftId:'other'},{openingSen:0},{outletId:'other'}]){
         reply={practice:true,status:'open',...invalid}
@@ -147,10 +161,25 @@ try{
       for(const pending of [false,true]){
         await other.evaluate(({expected,pending})=>{
           sessionStorage.setItem('taukei.quote.demo','saved-ticket')
-          if(pending)sessionStorage.setItem('taukei.quote.demo.pending','saved-ticket')
+          if(pending){
+            sessionStorage.setItem('taukei.quote.demo.pending','saved-ticket')
+            sessionStorage.setItem('taukei.quote.demo.pending.amounts','["saved-ticket",500,1000]')
+          }
           localStorage.setItem('taukei.opening.demo',JSON.stringify(expected))
         },{expected,pending})
         await other.reload()
+        status=409
+        await other.fill('#token','staff')
+        await other.click('#connect')
+        await other.waitForSelector('#connect:enabled')
+        assert.equal(await other.isVisible('#workspace'),false)
+        assert.equal(await other.evaluate(()=>localStorage.getItem('taukei.opening.demo')),JSON.stringify(expected))
+        assert.equal(await other.evaluate(()=>sessionStorage.getItem('taukei.quote.demo')),'saved-ticket')
+        if(pending){
+          assert.equal(await other.evaluate(()=>sessionStorage.getItem('taukei.quote.demo.pending')),'saved-ticket')
+          assert.equal(await other.evaluate(()=>sessionStorage.getItem('taukei.quote.demo.pending.amounts')),'["saved-ticket",500,1000]')
+        }
+        status=200
         await other.fill('#token','staff')
         await other.click('#connect')
         await other.waitForFunction(()=>document.querySelector('#notice').textContent.includes('original shift'))
@@ -170,10 +199,34 @@ try{
       await page.fill('#shift','rejected')
       await page.check('#openShift')
       await page.fill('#opening','1')
-      status=400
-      await submit()
-      assert.equal(await page.evaluate(()=>localStorage.getItem('taukei.opening.demo')),null)
-      assert.equal(await page.locator('#opening').isDisabled(),false)
+      // First explicit, complete refusals of the POST do not strand a fresh intent.
+      for(const refusal of [400,403,409]){
+        status=refusal
+        const before=attempts.length
+        await submit()
+        assert.equal(attempts.length,before+1)
+        assert.deepEqual(attempts.at(-1),{shiftId:'rejected',openingSen:100})
+        assert.equal(await page.evaluate(()=>localStorage.getItem('taukei.opening.demo')),null)
+        assert.equal(await page.locator('#opening').isDisabled(),false)
+        assert.equal(await page.locator('#shift').isDisabled(),false)
+        assert.equal(await page.isVisible('#workspace'),false)
+        assert.match(await page.textContent('#notice'),/Practice opening (rejected|refused)/)
+      }
+      // A 409 can release only the exact raw record written by this first attempt.
+      for(const changed of [JSON.stringify({shiftId:'rejected',openingSen:100,extra:true}),'invalid']){
+        beforeOpenResponse=()=>page.evaluate(value=>localStorage.setItem('taukei.opening.demo',value),changed)
+        await page.fill('#shift','rejected')
+        await page.fill('#opening','1')
+        await page.fill('#token','staff')
+        await page.click('#connect')
+        await page.waitForFunction(()=>document.querySelector('#notice').textContent.includes('unconfirmed')||document.querySelector('#notice').textContent.includes('unavailable'))
+        assert.equal(await page.evaluate(()=>localStorage.getItem('taukei.opening.demo')),changed)
+        assert.equal(await page.isVisible('#workspace'),false)
+        // Dispose the deliberately corrupted synthetic fixture before the next test.
+        await page.evaluate(()=>localStorage.removeItem('taukei.opening.demo'))
+        await page.reload()
+        await page.check('#openShift')
+      }
       status=200
       await page.uncheck('#openShift')
       await page.fill('#shift','morning')
