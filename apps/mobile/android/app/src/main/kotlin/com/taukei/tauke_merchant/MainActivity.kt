@@ -61,6 +61,8 @@ class MainActivity : FlutterActivity() {
                     try {
                         val response = StationTransport.post(noBackupFilesDir, site, host, op, bearer, body, started)
                         runOnUiThread { result.success(response) }
+                    } catch (failure: StationRefused) {
+                        runOnUiThread { result.error("REFUSED", "Station refused opening", failure.status) }
                     } catch (failure: Exception) {
                         // Record only the exception type. Never log bearers or request bodies.
                         Log.w("TaukeiStation", "Station request failed: ${failure.javaClass.simpleName}")

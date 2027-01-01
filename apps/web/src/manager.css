@@ -30,3 +30,13 @@ dd{font-size:1.55rem;font-weight:700;margin:4px 0;overflow-wrap:anywhere}
 .notice,#message:not(:empty){background:#fff0cd;padding:14px;border-radius:10px;color:#633b05}
 #updated{color:#496457}
 @media(max-width:560px){header,main{padding:16px}form button{width:100%}header img{width:108px}#scope{font-size:.8rem}}
+
+[hidden]{display:none!important}
+article,#balance{margin:24px 0}
+select{display:block;width:100%;margin-top:6px;padding:10px;min-height:48px;border-radius:12px;background:white;color:inherit;border:1px solid #8ba698;font:inherit}
+#preview{flex-basis:100%;font-weight:bold}
+#history{max-height:26rem;overflow:auto;overflow-wrap:anywhere}
+#history details{padding:14px 0;border-top:1px solid #c7d4c7}
+#history summary{cursor:pointer;font-weight:bold}
+#history dd,#drawer-values dd{font-size:1.1rem}
+#drawer-status:not(:empty),#preview:not(:empty){color:#633b05;background:#fff0cd;padding:14px;border-radius:10px;overflow-wrap:anywhere}

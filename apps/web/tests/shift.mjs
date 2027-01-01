@@ -59,7 +59,7 @@ try {
   const ticket={schemaVersion:1,type:'order.updated',stage:'queued',revision:1,orderNumber:'42',
     createdAt:'2026-01-01T10:00:00Z',items:[{name:'Meal',quantity:1,modifiers:[]}],
     eventId:'00000000-0000-4000-8000-000000000001',orderId:'00000000-0000-4000-8000-000000000002'}
-  await page.route('**/kitchen/tickets',route=>route.fulfill({json:{...scope,tickets:[ticket]}}))
+  await page.route('**/kitchen/tickets',route=>route.fulfill({json:{...scope,serverTime:new Date().toISOString(),tickets:[ticket]}}))
   await page.route('**/advance',route=>route.fulfill({status:403}))
   await page.reload()
   await page.locator('#signout').waitFor()

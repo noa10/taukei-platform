@@ -51,8 +51,13 @@ function status(text: string, live = false) {
   connection.toggleAttribute("data-live", live)
 }
 
+const pending = new Map<string, number>()
+let serverClock: { time: number; monotonic: number } | undefined
+
 function disconnect() {
   recovery.disconnect()
+  pending.clear()
+  serverClock = undefined
   stream?.close()
   stream = undefined
   workspace.hidden = true
@@ -92,6 +97,16 @@ function element(tag: string, text: string, className = "") {
   return node
 }
 
+function updateElapsed() {
+  if (!serverClock) return
+  const now = serverClock.time + (performance.now() - serverClock.monotonic)
+  workspace.querySelectorAll<HTMLElement>(".elapsed").forEach(node => {
+    const minutes = Math.max(0, Math.floor((now - Number(node.dataset.start)) / 60000))
+    const label = minutes + " min since order"
+    if (node.textContent !== label) node.textContent = label
+  })
+}
+
 function render(board: KitchenBoard, current: number) {
   const tickets = board.list()
   const focus = document.activeElement?.closest("article")?.dataset.order
@@ -105,9 +120,21 @@ function render(board: KitchenBoard, current: number) {
       const card = element("article", "")
       card.dataset.order = ticket.orderId
       card.dataset.revision = String(ticket.revision)
+      card.setAttribute("aria-label", "Order " + ticket.orderNumber)
       const top = element("div", "", "ticket-top")
-      top.append(element("h3", "#" + ticket.orderNumber), element("time", clock.format(new Date(ticket.createdAt))))
-      card.append(top)
+      const placed = element("time", clock.format(new Date(ticket.createdAt)))
+      placed.setAttribute("datetime", ticket.createdAt)
+      top.append(element("h3", "#" + ticket.orderNumber), placed)
+      const meta = element("div", "", "ticket-meta")
+      const count = ticket.items.reduce((sum, item) => sum + item.quantity, 0)
+      meta.append(element("span", count === 1 ? "1 item" : count + " items"))
+      if (stage === "ready") meta.append(element("span", "Ready for pickup", "pickup"))
+      else {
+        const elapsed = element("span", "", "elapsed")
+        elapsed.dataset.start = String(Date.parse(ticket.createdAt))
+        meta.append(elapsed)
+      }
+      card.append(top, meta)
       for (const item of ticket.items) {
         const row = element("div", "", "item")
         const detail = element("div", item.name)
@@ -115,21 +142,29 @@ function render(board: KitchenBoard, current: number) {
         row.append(element("span", String(item.quantity), "qty"), detail)
         card.append(row)
       }
+      if (pending.get(ticket.orderId) !== ticket.revision) pending.delete(ticket.orderId)
       if (stage !== "ready") {
         const button = document.createElement("button")
-        button.textContent = stage === "queued" ? "Start preparing" : "Mark ready"
+        button.disabled = pending.has(ticket.orderId)
+        button.textContent = button.disabled ? "Updating…" : stage === "queued" ? "Start preparing" : "Mark ready"
         button.setAttribute("aria-label", button.textContent + " order " + ticket.orderNumber)
         button.onclick = () => void advance(ticket, button, current)
         card.append(button)
       }
       lane.append(card)
-      if (ticket.orderId === focus) (card.querySelector("button") ?? refresh).focus({ preventScroll: true })
+      if (ticket.orderId === focus) {
+        const button = card.querySelector("button")
+        ;(button && !button.disabled ? button : refresh).focus({ preventScroll: true })
+      }
     }
   }
+  updateElapsed()
 }
 
 async function advance(ticket: Ticket, button: HTMLButtonElement, current: number) {
-  if (!session || current !== recovery.current()) return
+  if (!session || current !== recovery.current() || !button.isConnected || pending.has(ticket.orderId)) return
+  pending.set(ticket.orderId, ticket.revision)
+  button.setAttribute("aria-label", "Updating… order " + ticket.orderNumber)
   button.disabled = true
   button.textContent = "Updating…"
   try {
@@ -139,7 +174,7 @@ async function advance(ticket: Ticket, button: HTMLButtonElement, current: numbe
     })
     // The outbox is asynchronous. Never infer the next stage from a click.
     window.setTimeout(() => {
-      if (current === recovery.current() && button.isConnected) void connect()
+      if (current === recovery.current() && pending.get(ticket.orderId) === ticket.revision) void connect()
     }, 5000)
   } catch (error) {
     lost(error, current)
@@ -178,7 +213,11 @@ async function connect() {
       try {
         verify(JSON.parse(event.data))
         if (!snapshotLoaded) return
-        if (ready) return recovery.heartbeat(current)
+        if (ready) {
+          recovery.heartbeat(current)
+          updateElapsed()
+          return
+        }
         ready = true
         recovery.live(current)
         render(board, current)
@@ -209,6 +248,9 @@ async function connect() {
         const snapshot = await request("/kitchen/tickets")
         if (recovery.current() !== current) return
         verify(snapshot)
+        const serverTime = typeof snapshot.serverTime === "string" ? Date.parse(snapshot.serverTime) : NaN
+        if (!Number.isFinite(serverTime)) throw new Error("Missing kitchen server time")
+        serverClock = { time: serverTime, monotonic: performance.now() }
         board.merge(snapshot.tickets)
         snapshotLoaded = true
       } catch (error) {

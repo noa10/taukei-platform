@@ -18,8 +18,8 @@ WITH ledger AS (
   WHERE s.id='morning' AND s.staff_id='clerk' AND s.outlet_id='outlet-central'
   GROUP BY s.opening_float_sen
 )
-SELECT CASE WHEN matched AND sales=2 AND tender=4000 AND returned=1400
-    AND receipts=2600 AND allocated=receipts AND opening_float_sen=0
+SELECT CASE WHEN matched AND sales=3 AND tender=6000 AND returned=2250
+    AND receipts=3750 AND allocated=receipts AND opening_float_sen=20000
     AND (SELECT count(*) FROM payments)=sales AND (SELECT count(*) FROM receipts)=sales
     AND (SELECT count(*) FROM orders)=sales AND (SELECT count(*) FROM payment_allocations)=sales
     AND (SELECT count(*) FROM practice_receipts)=sales

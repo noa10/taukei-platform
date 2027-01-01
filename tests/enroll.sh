@@ -12,9 +12,10 @@ trap 'echo "Enrollment fixture failed at line $LINENO (status $?)" >&2' ERR
 initdb -D "$dir/db" -A trust --no-locale -E UTF8 >/dev/null
 export PGHOST=$dir PGDATABASE=postgres
 start_cluster db "$dir"
-[[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SHOW data_directory") -ef "$dir/db" ]]
+sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c "SHOW data_directory") || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
+[[ $sql_result -ef "$dir/db" ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
 enroll() {
-  psql -Xq -v site="$1" -v host="$2" -v merchant="Chef's" -v outlet=Central \
+  psql -Xq -v ON_ERROR_STOP=1 -v site="$1" -v host="$2" -v merchant="Chef's" -v outlet=Central \
     -v operator_name="Operator One" -f db/bootstrap/outlet.sql
 }
 for bad in 'a pos.example.org' 'central synthetic.example.org' 'central localhost' 'central pos.example.org/path' 'central 127.0.0.1'; do
@@ -32,7 +33,7 @@ SELECT (SELECT count(*) FROM merchants),(SELECT count(*) FROM outlets),
 SELECT rolcanlogin FROM pg_roles WHERE rolname='taukei_app';
 SELECT has_function_privilege('taukei_app','admin_bind_installation(text,text,text,text)','EXECUTE');
 SQL
-)
+) || { echo "SQL query failed at line $LINENO" >&2; exit 1; }
 echo "$result"
 test "$result" = 'f|central|pos.example.org|merchant-central|outlet-central|owner-central|owner
 1|1|1|0|0
@@ -52,7 +53,7 @@ DECLARE v integer; data jsonb; bad text;
 BEGIN
   SELECT session_version INTO STRICT v FROM staff;
   data := staff_catalog('central','pos.example.org','owner-central',v);
-  IF data IS DISTINCT FROM '{"installationId":"central","outletId":"outlet-central","tables":["T1"],"products":[{"id":"rice","name":"Rice","priceSen":500,"modifiers":[{"id":"egg","name":"Egg","priceSen":150}]}]}'::jsonb THEN
+  IF data IS DISTINCT FROM '{"installationId":"central","outletId":"outlet-central","tables":["T1"],"products":[{"id":"rice","name":"Rice","category":"General","priceSen":500,"modifiers":[{"id":"egg","name":"Egg","priceSen":150}]}]}'::jsonb THEN
     RAISE EXCEPTION 'Unexpected catalog %',data;
   END IF;
   FOREACH bad IN ARRAY ARRAY['anonymous','site','host','revoked'] LOOP
@@ -87,7 +88,7 @@ ALTER ROLE taukei_app LOGIN;
 UPDATE installations SET active=true;
 INSERT INTO dining_tables VALUES ('outlet-central','T1');
 SQL
-ver=$(psql -XAtc 'select session_version from staff')
+ver=$(psql -XAt -v ON_ERROR_STOP=1 -c 'select session_version from staff') || { echo "SQL query failed at line $LINENO" >&2; exit 1; }
 repo=$PWD
 tmp=$dir
 cd "$tmp"
@@ -116,9 +117,9 @@ req(){
  curl -q -sS --noproxy '*' --max-time 4 --cacert "$dir/ca.crt" --cert "$dir/$1.crt" --key "$dir/$1.key" -H "Host: $2" -H "@$dir/h" ${body[@]+"${body[@]}"} "https://127.0.0.1:$PORT/api/v1/catalog$endpoint" -o "$output" -w '%{http_code}'
 }
 expect_status(){
-  actual=$(req "$2" "$3")
+  actual=$(req "$2" "$3") || { echo "Catalog request failed" >&2; exit 1; }
   echo "catalog$endpoint $2 $3 expected $1 got $actual"
-  [[ $actual == "$1" ]]
+  [[ $actual == "$1" ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
 }
 expect_status 503 till pos.example.org
 psql -X -v ON_ERROR_STOP=1 -c "GRANT EXECUTE ON FUNCTION station_command(text,text,text,integer,text,text,jsonb) TO taukei_app"
@@ -141,9 +142,9 @@ printf '{"challenge":"%s"}' "$challenge" >"$dir/body"
 req till pos.example.org "$dir/race-one.json" >"$dir/one" & first=$!
 req till pos.example.org "$dir/race-two.json" >"$dir/two" & second=$!
 wait "$first"; wait "$second"
-[[ -s "$dir/race-one.json" && -s "$dir/race-two.json" ]]
+[[ -s "$dir/race-one.json" && -s "$dir/race-two.json" ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
 pair=$(cat "$dir/one" "$dir/two")
-[[ $pair == 200403 || $pair == 403200 ]]
+[[ $pair == 200403 || $pair == 403200 ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
 echo "one-use enrollment race $pair"
 expect_status 403 till pos.example.org
 endpoint=""
@@ -157,16 +158,74 @@ expect_status 401 till pos.example.org
 psql -X -v ON_ERROR_STOP=1 <<'SQL'
 INSERT INTO staff(id,display_name,role) VALUES('clerk','Clerk','cashier');
 INSERT INTO outlet_memberships VALUES('clerk','outlet-central','cashier',true);
-INSERT INTO shifts(id,staff_id,opened_at,opening_float_sen,outlet_id)
- VALUES('morning','clerk',now(),0,'outlet-central');
 INSERT INTO menu_items VALUES ('rice','Rice',500,true);
 INSERT INTO outlet_products VALUES ('outlet-central','rice');
 INSERT INTO modifiers VALUES ('egg','Egg',150,true);
 INSERT INTO product_modifiers VALUES ('rice','egg');
 SQL
 node --input-type=module -e "import {token} from '$dir/token.mjs';console.log('Authorization: Bearer '+token(process.env.AUTH_JWT_SECRET,'central','clerk',1))" >"$dir/h"
-endpoint=/quote
 body=(-H 'Content-Type: application/json' --data-binary "@$dir/body")
+opening='{"shiftId":"morning","openingSen":20000}'
+endpoint=/open
+printf %s "$opening" >"$dir/body"
+expect_status 404 till pos.example.org
+if [[ ${CASH_BROWSER_TEST:-} == yes ]]; then
+  stop_child "$api"
+  api=
+  psql -X -v ON_ERROR_STOP=1 -f tests/practice-cash.sql
+  start_child api env NODE_ENV=test TAUKEI_CASH_LAB=synthetic node apps/api/dist/main.js >"$dir/open.log" 2>&1
+  for i in {1..50};do grep -q api_started "$dir/open.log" && break; sleep .1;done
+  grep -q api_started "$dir/open.log"
+  printf %s "${opening/20000/0.5}" >"$dir/body"
+  expect_status 400 till pos.example.org
+  printf %s "$opening" >"$dir/body"
+  expect_status 403 other pos.example.org
+  sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM shifts') || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
+  [[ $sql_result == 0 ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
+  # Different shift IDs must serialize so a cashier cannot have two open shifts.
+  printf '%s' '{"shiftId":"race-one","openingSen":20000}' >"$dir/open-one"
+  printf '%s' '{"shiftId":"race-two","openingSen":20000}' >"$dir/open-two"
+  (body=(-H 'Content-Type: application/json' --data-binary "@$dir/open-one"); req till pos.example.org "$dir/race-open-one") >"$dir/race-status-one" & first=$!
+  (body=(-H 'Content-Type: application/json' --data-binary "@$dir/open-two"); req till pos.example.org "$dir/race-open-two") >"$dir/race-status-two" & second=$!
+  wait "$first"; wait "$second"
+  pair=$(cat "$dir/race-status-one" "$dir/race-status-two")
+  [[ $pair == 200409 || $pair == 409200 ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
+  if [[ $pair == 200409 ]]; then winner=race-one; loser=race-two; else winner=race-two; loser=race-one; fi
+  jq -e --arg winner "$winner" '.=={installationId:"central",outletId:"outlet-central",shiftId:$winner,openingSen:20000,practice:true,status:"open"}' "$dir/race-open-${winner#race-}" >/dev/null
+  race_state=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM shifts), (SELECT count(*) FROM shifts WHERE id='$winner' AND staff_id='clerk' AND outlet_id='outlet-central' AND opening_float_sen=20000 AND closed_at IS NULL), (SELECT count(*) FROM shifts WHERE id='$loser'), (SELECT count(*) FROM station_quotes WHERE shift_key IN ('race-one','race-two')), to_regclass('public.drawer_events') IS NULL") || exit 1
+  [[ $race_state == '1|1|0|0|t' ]] || { echo "Unexpected opening race state: $race_state" >&2; exit 1; }
+  psql -X -v ON_ERROR_STOP=1 -c "DELETE FROM shifts WHERE id IN ('race-one','race-two')"
+  req till pos.example.org "$dir/op1" >"$dir/status1" & first=$!
+  req till pos.example.org "$dir/op2" >"$dir/status2" & second=$!
+  wait "$first"; wait "$second"
+  [[ $(cat "$dir/status1" "$dir/status2") == 200200 ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
+  cmp "$dir/op1" "$dir/op2"
+  jq -e '.=={installationId:"central",outletId:"outlet-central",shiftId:"morning",openingSen:20000,practice:true,status:"open"}' "$dir/op1" >/dev/null
+  printf %s "${opening/20000/20001}" >"$dir/body"
+  expect_status 409 till pos.example.org
+  printf %s "${opening/morning/another}" >"$dir/body"
+  expect_status 409 till pos.example.org
+  sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT id,opening_float_sen FROM shifts') || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
+  [[ $sql_result == 'morning|20000' ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
+  stop_child "$api"
+  api=
+  psql -X -v ON_ERROR_STOP=1 -c "REVOKE EXECUTE ON FUNCTION practice_cash(text,text,text,integer,text,text,jsonb) FROM taukei_app"
+  start_child api env NODE_ENV=test TAUKEI_CASH_LAB=synthetic node apps/api/dist/main.js >"$dir/revoked.log" 2>&1
+  for i in {1..50};do grep -q api_started "$dir/revoked.log" && break; sleep .1;done
+  grep -q api_started "$dir/revoked.log"
+  expect_status 503 till pos.example.org
+  stop_child "$api"
+  api=
+  start_child api node apps/api/dist/main.js >"$dir/api.log" 2>&1
+  for i in {1..50};do grep -q api_started "$dir/api.log" && break; sleep .1;done
+  grep -q api_started "$dir/api.log"
+else
+  psql -X -v ON_ERROR_STOP=1 <<'SQL'
+INSERT INTO shifts(id,staff_id,opened_at,opening_float_sen,outlet_id)
+ VALUES('morning','clerk',now(),20000,'outlet-central');
+SQL
+fi
+endpoint=/quote
 cart='{"requestId":"00000000-0000-4000-8000-000000000001","shiftId":"morning","items":[{"productId":"rice","quantity":2,"modifiers":["egg"]}]}'
 printf %s "$cart" >"$dir/body"
 expect_status 200 till pos.example.org
@@ -174,7 +233,7 @@ grep -q '"totalSen":1300' "$dir/resp"
 cp "$dir/resp" "$dir/original"
 # Pin the provisional quote used by the replay/recovery checks. The separate
 # negative expiry check below deliberately ages this copy.
-pinned=$(psql -XqAt -v ON_ERROR_STOP=1 -c "UPDATE station_quotes SET snapshot=jsonb_set(snapshot,'{expiresAt}',to_jsonb(now()+interval '1 day')) WHERE request_id='00000000-0000-4000-8000-000000000001' RETURNING snapshot->>'expiresAt'")
+pinned=$(psql -XqAt -v ON_ERROR_STOP=1 -c "UPDATE station_quotes SET snapshot=jsonb_set(snapshot,'{expiresAt}',to_jsonb(now()+interval '1 day')) WHERE request_id='00000000-0000-4000-8000-000000000001' RETURNING snapshot->>'expiresAt'") || { echo "SQL query failed at line $LINENO" >&2; exit 1; }
 node -e 'const fs=require("node:fs");const p=process.argv[1];const original=fs.readFileSync(p,"utf8");const v=JSON.parse(original);v.expiresAt=process.argv[2];fs.writeFileSync(p,JSON.stringify(v)+(original.endsWith("\n")?"\n":""))' "$dir/original" "$pinned"
 quotes=2
 if [[ ${STATION_BROWSER_TEST:-} == yes ]]; then
@@ -193,7 +252,7 @@ if [[ ${PRICE_BROWSER_TEST:-} == yes ]]; then
   expect_status 403 till pos.example.org
   cp "$dir/h" "$dir/cashier"
   psql -X -v ON_ERROR_STOP=1 -c "UPDATE outlet_memberships SET active=true WHERE staff_id='owner-central'"
-  ver=$(psql -XAtc "SELECT session_version FROM staff WHERE id='owner-central'")
+  ver=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT session_version FROM staff WHERE id='owner-central'") || { echo "SQL query failed at line $LINENO" >&2; exit 1; }
   node --input-type=module -e "import {token} from '$dir/token.mjs';console.log('Authorization: Bearer '+token(process.env.AUTH_JWT_SECRET,'central','owner-central',$ver))" >"$dir/h"
   expect_status 403 till pos.example.org
   psql -X -v ON_ERROR_STOP=1 -c "UPDATE station_devices SET price_editor=true"
@@ -201,7 +260,8 @@ if [[ ${PRICE_BROWSER_TEST:-} == yes ]]; then
   mv "$dir/cashier" "$dir/h"
   expect_status 403 till pos.example.org
   psql -X -v ON_ERROR_STOP=1 -c "UPDATE station_devices SET price_editor=false"
-  [[ $(psql -XAtc 'SELECT count(*) FROM menu_price_history') == 7 ]]
+  sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM menu_price_history') || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
+  [[ $sql_result == 7 ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
   endpoint=/quote
   body=(-H 'Content-Type: application/json' --data-binary "@$dir/body")
 fi
@@ -241,7 +301,8 @@ psql -X -v ON_ERROR_STOP=1 -f tests/quote-settlement.sql
 psql -X -v ON_ERROR_STOP=1 -c 'UPDATE shifts SET closed_at=now()'
 printf %s "${cart/000001/000003}" >"$dir/body"
 expect_status 403 till pos.example.org
-[[ $(psql -XAtc 'SELECT (SELECT count(*) FROM station_quotes),(SELECT count(*) FROM payments),(SELECT count(*) FROM receipts)') == "$quotes|0|0" ]]
+sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT (SELECT count(*) FROM station_quotes),(SELECT count(*) FROM payments),(SELECT count(*) FROM receipts)') || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
+[[ $sql_result == "$quotes|0|0" ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
 printf %s "$cart" >"$dir/body"
 expect_status 403 till pos.example.org
 endpoint=/recover
@@ -286,9 +347,9 @@ grep -q guest_started "$dir/guest.log"
 start_guest
 guest(){
   expected=$1; shift
-  actual=$(curl -q -sS --noproxy '*' --max-time 4 -d '' -H "@$dir/guest" -H "Host: $1" "http://127.0.0.1:14352$2" "${@:3}" -o "$dir/resp" -w '%{http_code}')
+  actual=$(curl -q -sS --noproxy '*' --max-time 4 -d '' -H "@$dir/guest" -H "Host: $1" "http://127.0.0.1:14352$2" "${@:3}" -o "$dir/resp" -w '%{http_code}') || { echo "Guest request failed" >&2; exit 1; }
   echo "guest $1 $2 expected $expected got $actual"
-  [[ $actual == "$expected" ]]
+  [[ $actual == "$expected" ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
 }
 if [[ ${GUEST_BROWSER_TEST:-} == yes ]]; then node apps/web/tests/guest-menu.mjs "$dir/guest"; fi
 guest 200 guest.example.org /menu
@@ -320,7 +381,8 @@ printf 'X-Table-Session: %s\n' "$guestkey" >"$dir/guest"
 guest 200 guest.example.org /menu
 psql -X -v ON_ERROR_STOP=1 -c "UPDATE guest_tables SET issued_at=now(),token_hash=sha256(gen_random_uuid()::text::bytea)"
 guest 404 guest.example.org /menu
-[[ $(psql -XAtc 'SELECT (SELECT count(*) FROM orders),(SELECT count(*) FROM payments),(SELECT count(*) FROM receipts),(SELECT count(*) FROM outbox_events)') == '0|0|0|0' ]]
+sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT (SELECT count(*) FROM orders),(SELECT count(*) FROM payments),(SELECT count(*) FROM receipts),(SELECT count(*) FROM outbox_events)') || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
+[[ $sql_result == '0|0|0|0' ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
 echo "No orders, payments, receipts or outbox events"
 
 if [[ ${CASH_BROWSER_TEST:-} == yes ]]; then
@@ -331,8 +393,8 @@ if [[ ${CASH_BROWSER_TEST:-} == yes ]]; then
   expect_status 404 till pos.example.org
   stop_child "$api"
   api=
-  psql -X -v ON_ERROR_STOP=1 -f tests/practice-cash.sql
   psql -X -v ON_ERROR_STOP=1 -c 'UPDATE station_devices SET revoked=false; UPDATE menu_items SET price_sen=500'
+  psql -X -v ON_ERROR_STOP=1 -c "GRANT EXECUTE ON FUNCTION practice_cash(text,text,text,integer,text,text,jsonb) TO taukei_app"
   witness=$(openssl x509 -in "$dir/other.crt" -noout -fingerprint -sha256|cut -d= -f2)
   start_child api env TAUKEI_MTLS_PINS="$TAUKEI_MTLS_PINS,$witness" NODE_ENV=test TAUKEI_CASH_LAB=synthetic node apps/api/dist/main.js >"$dir/cash.log" 2>&1
   for i in {1..50};do grep -q api_started "$dir/cash.log" && break; sleep .1;done
@@ -361,9 +423,9 @@ SQL
   echo "Pair failure rolled back sale and publications"
   PRACTICE_SALE=yes timeout -k 5 30 node apps/web/tests/station.mjs "$dir"
   STATION_HARNESS_FAULT=while-gated PRACTICE_SALE=yes timeout -k 5 30 node apps/web/tests/station.mjs "$dir"
-  rid=$(psql -XAtc 'SELECT request_id FROM practice_receipts')
-  abandoned=$(psql -XAtc 'SELECT request_id FROM practice_abandonments')
-  [[ -n $abandoned && $abandoned != "$rid" ]]
+  rid=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT request_id FROM practice_receipts') || { echo "SQL query failed at line $LINENO" >&2; exit 1; }
+  abandoned=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT request_id FROM practice_abandonments') || { echo "SQL query failed at line $LINENO" >&2; exit 1; }
+  [[ -n $abandoned && $abandoned != "$rid" ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
   endpoint=/reconcile
   printf '{"requestId":"%s","shiftId":"morning"}' "$abandoned" >"$dir/body"
   expect_status 403 other pos.example.org
@@ -376,7 +438,7 @@ SQL
   printf '{"requestId":"%s","shiftId":"morning","tenderedSen":2000}' "$abandoned" >"$dir/body"
   expect_status 409 till pos.example.org
   if [[ ${STATION_FLUTTER_TEST:-} == yes ]]; then
-    receipt=$(psql -XAtc "SELECT result->>'receiptId' FROM practice_receipts")
+    receipt=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT result->>'receiptId' FROM practice_receipts") || { echo "SQL query failed at line $LINENO" >&2; exit 1; }
     (cd apps/mobile && STATION_FIXTURE="$dir" PRACTICE_REQUEST="$rid" PRACTICE_RECEIPT="$receipt" flutter test --no-pub -r expanded test/station_test.dart)
   fi
   endpoint=/practice
@@ -384,10 +446,11 @@ SQL
   expect_status 409 till pos.example.org
   printf '{"requestId":"%s","shiftId":"morning","tenderedSen":2000}' "$rid" >"$dir/body"
   expect_status 200 till pos.example.org
-  [[ $(psql -XAtc 'SELECT (SELECT count(*) FROM orders),(SELECT count(*) FROM payments),(SELECT count(*) FROM receipts),(SELECT count(*) FROM outbox_events),(SELECT count(*) FROM kitchen_tickets)') == '1|1|1|1|1' ]]
+  sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT (SELECT count(*) FROM orders),(SELECT count(*) FROM payments),(SELECT count(*) FROM receipts),(SELECT count(*) FROM outbox_events),(SELECT count(*) FROM kitchen_tickets)') || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
+  [[ $sql_result == '1|1|1|1|1' ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
   psql -X -v ON_ERROR_STOP=1 -c "INSERT INTO kitchen_access VALUES ('central','merchant-central','outlet-central','clerk')"
   endpoint=/dispatch
-  receipt=$(psql -XAtc "SELECT result->>'receiptId' FROM practice_receipts")
+  receipt=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT result->>'receiptId' FROM practice_receipts") || { echo "SQL query failed at line $LINENO" >&2; exit 1; }
   dispatch_body(){
     printf '{"requestId":"%s","shiftId":"morning","receiptId":"%s"}' "$rid" "$1" >"$dir/body"
   }
@@ -395,7 +458,7 @@ SQL
   expect_status 403 till pos.example.org
   psql -X -v ON_ERROR_STOP=1 -c "UPDATE outlet_memberships SET active=true WHERE staff_id='owner-central'"
   grant_print(){
-    psql -X -v site=central -v owner="$1" -v pin="$TAUKEI_MTLS_PINS" -f scripts/enable-station-print.sql
+    psql -X -v ON_ERROR_STOP=1 -v site=central -v owner="$1" -v pin="$TAUKEI_MTLS_PINS" -f scripts/enable-station-print.sql
   }
   if grant_print clerk >"$dir/denied" 2>&1; then exit 1; fi
   grep -q 'Station not eligible' "$dir/denied"
@@ -413,13 +476,13 @@ SQL
   psql -X -v ON_ERROR_STOP=1 -c "UPDATE outlets SET active=true WHERE id='outlet-central'"
   # Negative role checks rotate the owner session. Continue as the cashier
   # with a fresh bearer at the cashier's current session version.
-  clerkver=$(psql -XAtc "SELECT session_version FROM staff WHERE id='clerk'")
+  clerkver=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT session_version FROM staff WHERE id='clerk'") || { echo "SQL query failed at line $LINENO" >&2; exit 1; }
   node --input-type=module -e "import {token} from '$dir/token.mjs';console.log('Authorization: Bearer '+token(process.env.AUTH_JWT_SECRET,'central','clerk',$clerkver))" >"$dir/h"
   grant_print owner-central
   expect_status 409 till pos.example.org
-  paper_receipt=$(psql -XAtc 'SELECT receipt_id FROM station_print_pairs')
-  paper_order=$(psql -XAtc 'SELECT order_id FROM station_print_pairs')
-  paper_number=$(psql -XAtc "SELECT result->>'orderNumber' FROM practice_receipts")
+  paper_receipt=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT receipt_id FROM station_print_pairs') || { echo "SQL query failed at line $LINENO" >&2; exit 1; }
+  paper_order=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT order_id FROM station_print_pairs') || { echo "SQL query failed at line $LINENO" >&2; exit 1; }
+  paper_number=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT result->>'orderNumber' FROM practice_receipts") || { echo "SQL query failed at line $LINENO" >&2; exit 1; }
   receipt_attempt=$rid
   kitchen_attempt=$rid
   inspection(){
@@ -432,7 +495,7 @@ SQL
   }
   cp "$dir/h" "$dir/cashier"
   reviewer_token(){
-    ver=$(psql -XAtc "SELECT session_version FROM staff WHERE id='owner-central'")
+    ver=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT session_version FROM staff WHERE id='owner-central'") || { echo "SQL query failed at line $LINENO" >&2; exit 1; }
     node --input-type=module -e "import {token} from '$dir/token.mjs';console.log('Authorization: Bearer '+token(process.env.AUTH_JWT_SECRET,'central','owner-central',$ver))" >"$dir/reviewer"
   }
   reviewer_token
@@ -455,7 +518,8 @@ SQL
   printf '%s' '{"requestId":"00000000-0000-4000-8000-000000000068","shiftId":"morning","tenderedSen":2000}' >"$dir/body"
   expect_status 403 other pos.example.org
   for stage in queued preparing ready; do
-    [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT worker_complete_event(id,'test') FROM worker_claim_events('central','test',1)") == t ]]
+    sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT worker_complete_event(id,'test') FROM worker_claim_events('central','test',1)") || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
+    [[ $sql_result == t ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
     psql -XAt -v ON_ERROR_STOP=1 -c "SELECT api_kitchen_tickets('central','pos.example.org','clerk',$clerkver,NULL,now())" >"$dir/ticket"
     if [[ $stage == queued ]]; then
       psql -XAt -v ON_ERROR_STOP=1 -f tests/practice-snapshot.sql >"$dir/before-print"
@@ -469,7 +533,8 @@ SQL
       expect_status 400 till pos.example.org
       dispatch_body 00000000-0000-4000-8000-000000000099
       expect_status 409 till pos.example.org
-      [[ $(psql -XAtc 'SELECT count(claimed_at),(SELECT count(*) FROM practice_attempts) FROM station_print_pairs') == '0|0' ]]
+      sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT count(claimed_at),(SELECT count(*) FROM practice_attempts) FROM station_print_pairs') || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
+      [[ $sql_result == '0|0' ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
       echo "Wrong receipt refused before claim"
       dispatch_body "$receipt"
       psql -X -v ON_ERROR_STOP=1 -c 'UPDATE station_devices SET revoked=true'
@@ -482,11 +547,12 @@ SQL
         cp "$dir/resp" "$dir/claimed"
       fi
       expect_status 409 till pos.example.org
-      [[ $(psql -XAtc 'SELECT count(*) FROM station_print_pairs WHERE claimed_at IS NOT NULL') == 1 ]]
+      sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM station_print_pairs WHERE claimed_at IS NOT NULL') || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
+      [[ $sql_result == 1 ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
       cp "$dir/first-sale" "$dir/resp"
       node tests/practice-dispatch.mjs "$dir" "$rid"
-      receipt_attempt=$(psql -XAtc "SELECT attempt FROM practice_attempts WHERE kind='receipt'")
-      kitchen_attempt=$(psql -XAtc "SELECT attempt FROM practice_attempts WHERE kind='kitchen'")
+      receipt_attempt=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT attempt FROM practice_attempts WHERE kind='receipt'") || { echo "SQL query failed at line $LINENO" >&2; exit 1; }
+      kitchen_attempt=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT attempt FROM practice_attempts WHERE kind='kitchen'") || { echo "SQL query failed at line $LINENO" >&2; exit 1; }
       inspection receipt "$paper_receipt" complete 403
       cp "$dir/reviewer" "$dir/h"
       inspector=till inspection receipt "$paper_receipt" complete 403
@@ -522,7 +588,8 @@ SQL
       cmp "$dir/inspection" "$dir/resp"
       inspection kitchen "$paper_order" partial 200
       inspection kitchen "$paper_order" complete 409
-      [[ $(psql -XAtc "SELECT string_agg(kind||'-'||observed,',' ORDER BY kind) FROM practice_inspections WHERE reviewer='owner-central'") == 'kitchen-partial,receipt-complete' ]]
+      sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT string_agg(kind||'-'||observed,',' ORDER BY kind) FROM practice_inspections WHERE reviewer='owner-central'") || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
+      [[ $sql_result == 'kitchen-partial,receipt-complete' ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
       cp "$dir/cashier" "$dir/h"
       echo "Owner inspections retained independently, including a disputed kitchen slip"
       psql -XAt -v ON_ERROR_STOP=1 -f tests/practice-snapshot.sql >"$dir/after-print"
@@ -551,14 +618,51 @@ JS
   endpoint=/practice
   printf '%s' '{"requestId":"00000000-0000-4000-8000-000000000058","shiftId":"morning","tenderedSen":2000}' >"$dir/body"
   expect_status 200 till pos.example.org
-  [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT worker_complete_event(id,'test') FROM worker_claim_events('central','test',1)") == t ]]
+  sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT worker_complete_event(id,'test') FROM worker_claim_events('central','test',1)") || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
+  [[ $sql_result == t ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
   psql -XAt -v ON_ERROR_STOP=1 -c "SELECT t FROM api_kitchen_tickets('central','pos.example.org','clerk',$clerkver,NULL,now()) t WHERE t->>'stage'='queued'" >"$dir/ticket"
   psql -XAt -v ON_ERROR_STOP=1 -v rid=00000000-0000-4000-8000-000000000058 -v pin="$TAUKEI_MTLS_PINS" -f tests/practice-authority.sql >"$dir/second"
   node tests/practice-mixed.mjs "$dir" "$rid"
-  for count in 2599 2600 2601; do
-    verdict=$(psql -XAtq -v ON_ERROR_STOP=1 -v counted="$count" -f tests/practice-count.sql)
+  # One plain rice and one with egg. Replay the same tender after losing the response.
+  endpoint=/quote
+  printf '%s' '{"requestId":"00000000-0000-4000-8000-000000000059","shiftId":"morning","items":[{"productId":"rice","quantity":1,"modifiers":[]},{"productId":"rice","quantity":1,"modifiers":["egg"]}]}' >"$dir/body"
+  expect_status 200 till pos.example.org
+  endpoint=/practice
+  printf '%s' '{"requestId":"00000000-0000-4000-8000-000000000059","shiftId":"morning","tenderedSen":2000}' >"$dir/body"
+  expect_status 200 till pos.example.org
+  cp "$dir/resp" "$dir/mixed-sale"
+  expect_status 200 till pos.example.org
+  node --input-type=module - "$dir" <<'JS'
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+const read=name=>JSON.parse(readFileSync(`${process.argv[2]}/${name}`))
+const sale=read('mixed-sale')
+assert.deepEqual(read('resp'),sale)
+assert.equal(sale.totalSen,1150)
+assert.deepEqual(sale.lines.map(line=>line.lineTotalSen),[500,650])
+JS
+  sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT worker_complete_event(id,'test') FROM worker_claim_events('central','test',1)") || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
+  [[ $sql_result == t ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
+  for stage in queued preparing; do
+    sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM kitchen_tickets WHERE stage='$stage'") || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
+    [[ $sql_result == 2 ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
+    psql -X -v ON_ERROR_STOP=1 -c "SELECT api_advance_kitchen('central','pos.example.org','clerk',$clerkver,NULL,now(),order_id,revision) FROM kitchen_tickets WHERE stage='$stage'"
+    # Advance publishes an event per order; project both before reading the next stage.
+    for ticket_index in 1 2; do
+      sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT worker_complete_event(id,'test') FROM worker_claim_events('central','test',1)") || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
+      [[ $sql_result == t ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
+    done
+  done
+  sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM kitchen_tickets WHERE stage='ready'") || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
+  [[ $sql_result == 3 ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
+  for count in 23749 23750 23751; do
+    verdict=$(psql -XAtq -v ON_ERROR_STOP=1 -v counted="$count" -f tests/practice-count.sql) || { echo "SQL query failed at line $LINENO" >&2; exit 1; }
     echo "Practice drawer $count sen $verdict"
-    if [[ $count == 2600 ]]; then [[ $verdict == MATCH ]]; else [[ $verdict == HOLD ]]; fi
+    if [[ $count == 23750 ]]; then
+      [[ $verdict == MATCH ]] || { echo "Unexpected drawer verdict: $verdict" >&2; exit 1; }
+    else
+      [[ $verdict == HOLD ]] || { echo "Unexpected drawer verdict: $verdict" >&2; exit 1; }
+    fi
   done
   psql -X -v ON_ERROR_STOP=1 -f tests/practice-close.sql
   endpoint=/practice
@@ -573,7 +677,8 @@ JS
   endpoint=/dispatch
   dispatch_body "$receipt"
   expect_status 403 till pos.example.org
-  [[ $(psql -XAtc 'SELECT count(*),count(claimed_at) FROM station_print_pairs') == '2|1' ]]
+  sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT count(*),count(claimed_at) FROM station_print_pairs') || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
+  [[ $sql_result == '3|1' ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
   # The inactive-owner close test rotates the session. Exercise both guards.
   cp "$dir/reviewer" "$dir/h"
   inspection receipt "$paper_receipt" complete 401
@@ -585,7 +690,11 @@ JS
 
   # Keep a fresh shift open for two independent database sessions. The real
   # transaction lock must serialize a sale against explicit closure.
-  psql -X -v ON_ERROR_STOP=1 -c "INSERT INTO shifts(id,staff_id,opened_at,opening_float_sen,outlet_id) VALUES('concurrency','clerk',clock_timestamp(),0,'outlet-central')"
+  endpoint=/open
+  printf %s "$opening" >"$dir/body"
+  expect_status 409 till pos.example.org
+  printf %s '{"shiftId":"concurrency","openingSen":0}' >"$dir/body"
+  expect_status 200 till pos.example.org
   endpoint=/quote
   for number in 006 007 008 009 010; do
     quoted=${cart/000001/000$number}
@@ -596,14 +705,16 @@ JS
   printf '%s' '{"requestId":"00000000-0000-4000-8000-000000000010","shiftId":"concurrency"}' >"$dir/body"
   expect_status 403 other pos.example.org
   jq -e '.code=="STAFF_FORBIDDEN"' "$dir/resp"
-  [[ $(psql -XAtc "SELECT (SELECT count(*) FROM practice_abandonments WHERE request_id='00000000-0000-4000-8000-000000000010')||'|'||(SELECT count(*) FROM practice_receipts WHERE request_id='00000000-0000-4000-8000-000000000010')") == '0|0' ]]
+  sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM practice_abandonments WHERE request_id='00000000-0000-4000-8000-000000000010')||'|'||(SELECT count(*) FROM practice_receipts WHERE request_id='00000000-0000-4000-8000-000000000010')") || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
+  [[ $sql_result == '0|0' ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
   timeout -k 5 30 node tests/practice-concurrency.mjs "$dir" central pos.example.org clerk "$clerkver" "$TAUKEI_MTLS_PINS"
   PRACTICE_HARNESS_FAULT=while-blocked timeout -k 5 30 node tests/practice-concurrency.mjs "$dir" central pos.example.org clerk "$clerkver" "$TAUKEI_MTLS_PINS"
   PRACTICE_HARNESS_FAULT=while-blocked-termination timeout -k 5 30 node tests/practice-concurrency.mjs "$dir" central pos.example.org clerk "$clerkver" "$TAUKEI_MTLS_PINS"
   late_abandoned=00000000-0000-4000-8000-000000000007
-  [[ $(psql -XAtc "SELECT count(*) FROM practice_abandonments WHERE request_id='$late_abandoned'") == 1 ]]
-  paid_request=$(psql -XAtc "SELECT request_id FROM practice_receipts WHERE request_id IN ('00000000-0000-4000-8000-000000000006','00000000-0000-4000-8000-000000000008','00000000-0000-4000-8000-000000000009') ORDER BY request_id LIMIT 1")
-  [[ -n $paid_request ]]
+  sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM practice_abandonments WHERE request_id='$late_abandoned'") || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
+  [[ $sql_result == 1 ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
+  paid_request=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT request_id FROM practice_receipts WHERE request_id IN ('00000000-0000-4000-8000-000000000006','00000000-0000-4000-8000-000000000008','00000000-0000-4000-8000-000000000009') ORDER BY request_id LIMIT 1") || { echo "SQL query failed at line $LINENO" >&2; exit 1; }
+  [[ -n $paid_request ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
   psql -XAt -v ON_ERROR_STOP=1 -c "SELECT to_jsonb(a) FROM practice_abandonments a WHERE request_id='$late_abandoned'" >"$dir/abandoned-record"
   psql -XAt -v ON_ERROR_STOP=1 -c "SELECT result FROM practice_receipts WHERE request_id='$paid_request'" >"$dir/paid-record"
   psql -XAt -v ON_ERROR_STOP=1 -f tests/practice-state.sql >"$dir/before-late"
@@ -624,7 +735,9 @@ JS
   jq -e --slurpfile expected "$dir/paid-record" '.==$expected[0]' "$dir/resp" >/dev/null
   psql -XAt -v ON_ERROR_STOP=1 -f tests/practice-state.sql >"$dir/after-readback"
   cmp "$dir/before-late" "$dir/after-readback"
-  [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT to_jsonb(a) FROM practice_abandonments a WHERE request_id='$late_abandoned'") == "$(cat "$dir/abandoned-record")" ]]
-  [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT result FROM practice_receipts WHERE request_id='$paid_request'") == "$(cat "$dir/paid-record")" ]]
+  sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT to_jsonb(a) FROM practice_abandonments a WHERE request_id='$late_abandoned'") || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
+  [[ $sql_result == "$(cat "$dir/abandoned-record")" ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
+  sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT result FROM practice_receipts WHERE request_id='$paid_request'") || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
+  [[ $sql_result == "$(cat "$dir/paid-record")" ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
   echo "Practice concurrency, cleanup failure, late denial and settled receipt readback verified without control changes"
 fi

@@ -24,6 +24,18 @@ async function drawer(data,code=data?201:200,cashier=false,csv=false,endpoint='c
   assert.equal(res.statusCode,code,body.code)
   return body
 }
+if(process.env.REPORT_DAY){
+  const day=process.env.REPORT_DAY
+  assert.match(day,/^\d{4}-\d{2}-\d{2}$/)
+  const endpoint='reports/sales?businessDate='+day+'&include=transactions'
+  await drawer(undefined,403,true,false,endpoint)
+  const history=await drawer(undefined,200,false,false,endpoint)
+  assert.ok(history.saleCount>0)
+  assert.equal(history.transactions.length,history.saleCount)
+  assert.equal(new Set(history.transactions.map(row=>row.receiptId)).size,history.saleCount)
+  assert.equal(history.transactions.reduce((sum,row)=>sum+row.totalSen,0),history.totalSen)
+  console.log('Manager history reconciled; cashier denied',SITE,history.saleCount,history.totalSen)
+}
 if(process.env.DRAWER_CHECK==='observe'){
   const held=await drawer(undefined,200,'owner')
   assert.ok(held.observed)

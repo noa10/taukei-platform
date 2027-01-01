@@ -8,7 +8,7 @@ Plan for the Singapore 2 vCPU, 4 GB, 60 GB Starter configuration. The supplied 2
 
 ## Disposable enrollment
 
-For the disposable Android counter only, compile with `--dart-define=TAUKEI_CASH_LAB=synthetic` and use the synthetic cash API fixture. The default Android build keeps the catalog read-only. Run `flutter test --dart-define=TAUKEI_CASH_LAB=synthetic test/practice_counter_test.dart` from apps/mobile to exercise the SQLite hold and receipt lookup.
+For the disposable Android counter only, compile with `--dart-define=TAUKEI_CASH_LAB=synthetic` and use the synthetic cash API fixture. The default Android build keeps the catalog read-only. Run both `flutter test test/practice_counter_test.dart` and `flutter test --dart-define=TAUKEI_CASH_LAB=synthetic test/practice_counter_test.dart` from apps/mobile. The default run checks the disabled guard; the synthetic run exercises the SQLite hold and receipt lookup.
 
 Enter the assigned open shift ID. Modifiers apply to every unit of that product. Verify the shift and total before entering play cash. If the reply is lost, sign back in on the same till and check the receipt. Never collect again. Check the original paper and confirm Close if unpaid only after reviewing the ticket. Closure permanently blocks a delayed sale on that request. Choose Next ticket after checking the paid receipt or confirmed closure.
 
@@ -96,13 +96,17 @@ Serve prices.html only on the staff origin. The API requires TAUKEI_OWNER_PRICES
 
 The application has no direct execution grant on owner_price. The station command checks the current owner against the authorizing and enrolling identities. The helper checks outlet publication and the previous price in sen, refuses shared products and shared modifiers and records successful edits in menu_price_history. The editor handles one price at a time. Saving refreshes the menu and clears other drafts.
 
-The synthetic cash test creates two independent practice sales. A read-only comparison of payment, allocation, order and receipt records checks exact, short and excess counts. No physical drawer is opened or closed.
+The synthetic cash test creates three independent practice sales: two equal totals and a mixed ticket with plain and modified portions. For this disposable fixture only, build the web app with `VITE_TAUKEI_INSTALLATION_ID=central VITE_TAUKEI_STAFF_HOST=pos.example.org VITE_TAUKEI_CASH_LAB=synthetic` and run `CATALOG_TLS_TEST=yes CASH_BROWSER_TEST=yes STATION_BROWSER_TEST=yes bash tests/enroll.sh` in the prepared isolated test environment. Never distribute this bundle. A read-only comparison of payment, allocation, order and receipt records checks exact, short and excess counts. No physical drawer is opened or closed.
 
 ### Product publishing and shift rehearsal
 
 The price editor also creates unavailable products, edits their categories and publishes or withdraws them. Publishing changes the active menu for new cashier and guest reads. The server rejects outdated category and availability revisions, records the owner and device in menu_changes and refuses publication of shared items. These changes target a fresh bootstrap. Existing databases require a separate migration before enabling this build.
 
-The disposable two-sale test simulates a supervisor independently of the cashier. It denies self-approval and inactive owners, holds short or excess counts and closes the practice shift once. Receipt recovery remains available. This test does not authorize real shift closure.
+The disposable three-sale test opens RM200 through `POST /api/v1/catalog/open` with the enrolled cashier certificate and staff token. In the synthetic web station, tick the explicit “Open a practice shift · synthetic cash only” option and enter the RM float; Android uses its own explicit opt-in and integer sen input, and production builds refuse practice opening. Only Central synthetic test mode accepts this command. Retry the identical shift ID and integer openingSen (0–99999999) after a lost response. A changed amount, another active shift or reuse after close returns 409. This is not manager authorization or live cash. The catalogue-only test without the cash lab still seeds a shift. RM60 tender less RM22.50 change yields RM37.50 sales and RM237.50 expected cash. The SQL supervisor fixture denies self-approval and inactive owners, models a one-sen discrepancy in either direction, and closes once on an exact count. Receipt recovery remains available. This is not the drawer API: `tests/rotate.sh` separately exercises real synthetic close, hold and resolution on installations A and B.
+
+Daily history and CSV cover counter receipts, not table allocations. In the rotation fixture, RM15 counter plus RM85 table sales plus RM200 float equals RM300 expected drawer. Do not compare the whole till against the RM15 daily report.
+
+Use one manager tab per installation. Before a drawer write the browser retains only the shift ID and event UUID in installation-specific local storage. After an interruption do not repeat the movement or clear storage. Sign back in, load that shift, independently verify the event in the authoritative ledger and recount before acknowledging. Acknowledgement only clears the local warning; it does not reverse a movement, resolve a variance or coordinate other devices. If the outcome cannot be verified, stop and escalate.
 
 ### Hardware transport and printer recovery
 

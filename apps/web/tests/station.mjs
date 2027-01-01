@@ -20,6 +20,8 @@ try {
   const context=await browser.newContext({viewport:{width:1100,height:760}})
   const page=await context.newPage()
   page.setDefaultTimeout(5000)
+  const waitForStationLockRelease=target=>target.waitForFunction(async()=>
+    (await navigator.locks.query()).held.every(lock=>lock.name!=='taukei.station.central'),undefined,{timeout:5000})
   const attempts=[]
   const sales=[]
   const receipts=[]
@@ -27,14 +29,14 @@ try {
   const practiceRequests=[]
   const quoteRequests=[]
   let lookups=0, dropPractice=false, dropReconciliation=true
-  await context.route('**/*',async route=>{
+  const routeHandler=async route=>{
     const r=route.request(), url=new URL(r.url())
     try {
       assert.equal(url.origin,'https://pos.example.org')
       if(/^\/(station\.html|tauke-receipt-logo\.svg|assets\/[\w.-]+)$/.test(url.pathname)){
         return await route.fulfill({path:new URL('../dist'+url.pathname,import.meta.url).pathname})
       }
-      if(!['/api/v1/catalog','/api/v1/catalog/quote','/api/v1/catalog/recover','/api/v1/catalog/practice','/api/v1/catalog/receipt','/api/v1/catalog/reconcile'].includes(url.pathname))return await route.abort()
+      if(!['/api/v1/catalog','/api/v1/catalog/open','/api/v1/catalog/quote','/api/v1/catalog/recover','/api/v1/catalog/practice','/api/v1/catalog/receipt','/api/v1/catalog/reconcile'].includes(url.pathname))return await route.abort()
       if(url.pathname.endsWith('/receipt'))receipts.push(r.postDataJSON())
       if(url.pathname.endsWith('/reconcile'))reconciles.push(r.postDataJSON())
       if(url.pathname.endsWith('/practice'))practiceRequests.push(r.postDataJSON())
@@ -79,10 +81,15 @@ try {
       reconciliationDropped.reject(error)
       throw error
     }
-  })
+  }
+  await context.route('**/*',routeHandler)
   await page.goto('https://pos.example.org/station.html')
   const ownerToken=fixture('h').toString().trim().split(' ').at(-1)
   await page.fill('#shift','morning')
+  if(process.env.PRACTICE_SALE==='yes'){
+    await page.check('#openShift')
+    await page.fill('#opening','200.00')
+  }
   await page.fill('#token',ownerToken)
   await page.click('#connect')
   await page.fill('#search','none')
@@ -91,6 +98,21 @@ try {
   await page.getByRole('checkbox').check()
   for(let i=0;i<2;i++)await page.getByText('Add to ticket').click()
   await page.getByText('2 × Rice + Egg').waitFor()
+  await page.locator('#categories button').nth(1).click()
+  assert.equal(await page.locator('#categories button').nth(1).getAttribute('aria-pressed'),'true')
+  await page.getByRole('checkbox').uncheck()
+  await page.getByText('Add to ticket').click()
+  assert.equal(await page.locator('#lines .row').count(),2)
+  assert.equal(await page.textContent('#estimate'),'Estimated total · RM18.00')
+  await page.getByRole('button',{name:'Remove Rice',exact:true}).click()
+  await page.getByRole('button',{name:'Edit Rice + Egg'}).click()
+  await page.locator('#products input[type=checkbox]').uncheck()
+  await page.getByText('Save changes').click()
+  assert.equal(await page.textContent('#estimate'),'Estimated total · RM10.00')
+  await page.getByRole('button',{name:'Edit Rice',exact:true}).click()
+  await page.locator('#products input[type=checkbox]').check()
+  await page.getByText('Save changes').click()
+  assert.equal(await page.textContent('#estimate'),'Estimated total · RM13.00')
   await page.click('#quote')
   await page.getByText('Retry price check').click()
   await page.getByText('Quoted total · RM13.00').waitFor()
@@ -125,42 +147,91 @@ try {
     await clone.fill('#token',ownerToken)
     await clone.click('#connect')
     await clone.click('#recover')
+    await clone.getByText('Quoted total · RM13.00').waitFor()
     await clone.fill('#tender','30')
     const started=page.waitForRequest('**/catalog/practice')
     await page.click('#practice')
     await started
     if(fault==='while-gated')
       throw new Error('Injected early assertion failure while sale reply is gated')
-    // A reload can query before the original POST reaches the database.
-    const early=await context.newPage()
-    early.setDefaultTimeout(5000)
-    await early.goto(page.url())
-    await early.evaluate(entries=>Object.assign(sessionStorage,entries),
-      await page.evaluate(()=>({...sessionStorage})))
-    await early.fill('#shift','morning')
-    await early.fill('#token',ownerToken)
-    await early.click('#connect')
-    await early.getByText(/Hold for review/).waitFor()
-    assert(await early.isHidden('#next'))
-    const pending=await early.evaluate(()=>sessionStorage.getItem('taukei.quote.central.pending'))
-    await early.close()
-    console.log('Receipt lookup returned 409 before delayed sale reached server, pending reference held')
+    // The in-flight sale holds the app's exclusive station lock, so another
+    // tab in this browser session cannot start a second operation.
+    assert.deepEqual(await page.evaluate(async()=>(await navigator.locks.query()).held.map(lock=>lock.name)),
+      ['taukei.station.central'])
+    const blocked={practiceRequests:practiceRequests.length,sales:sales.length}
+    await clone.click('#practice')
+    await clone.getByText('Another station tab is busy. Retry when it finishes.').waitFor()
+    assert.equal(practiceRequests.length,blocked.practiceRequests)
+    assert.equal(sales.length,blocked.sales)
+    assert.equal(await clone.evaluate(()=>sessionStorage.getItem('taukei.quote.central.pending')),null)
+    assert(await clone.isVisible('#workspace'))
+    assert.deepEqual(await page.evaluate(async()=>(await navigator.locks.query()).held.map(lock=>lock.name)),
+      ['taukei.station.central'])
+    // Synthetic race injection: a separate browser context has its own lock
+    // manager. Copying the pending reference into it simulates a reload/client
+    // looking up the receipt before the gated POST reaches the database; this
+    // injected state does not test Web Lock behavior.
+    const raceContext=await browser.newContext({viewport:{width:1100,height:760}})
+    let pending
+    try {
+      await raceContext.route('**/*',routeHandler)
+      const racePage=await raceContext.newPage()
+      racePage.setDefaultTimeout(5000)
+      await racePage.goto(page.url())
+      await racePage.evaluate(entries=>Object.assign(sessionStorage,entries),
+        await page.evaluate(()=>({...sessionStorage})))
+      await racePage.fill('#shift','morning')
+      await racePage.fill('#token',ownerToken)
+      await racePage.click('#connect')
+      await racePage.getByText(/Hold for review/).waitFor()
+      assert(await racePage.isHidden('#next'))
+      pending=await racePage.evaluate(()=>sessionStorage.getItem('taukei.quote.central.pending'))
+      console.log('Receipt lookup returned 409 before delayed sale reached server, pending reference held')
+    } finally {
+      await raceContext.close()
+    }
     upstream.release()
     await page.getByText('Practice sale unconfirmed').waitFor()
     assert.equal(sales[0].requestId,pending)
+    // The unconfirmed UI appears before stationOperation releases its lock.
+    await waitForStationLockRelease(page)
     const conflict=clone.waitForResponse(r=>r.url().endsWith('/practice'))
     await clone.click('#practice')
     assert.equal((await conflict).status(),409)
-    await clone.getByText(/Hold for review/).waitFor()
+    await clone.getByText('Hold for review. Check the original receipt before continuing.').waitFor()
+    assert.equal(await clone.locator('#notice').textContent(),'')
     assert(await clone.isHidden('#next'))
     assert.equal(await clone.evaluate(()=>sessionStorage.getItem('taukei.quote.central.pending')),sales[0].requestId)
     await clone.close()
+    // Lock-release check only: a fresh tab without copied session data logs in
+    // after the owner finishes. It has no pending reference, so receipt
+    // recovery is checked on the original page below.
+    await waitForStationLockRelease(page)
+    const freshLogin=await context.newPage()
+    freshLogin.setDefaultTimeout(5000)
+    await freshLogin.goto(page.url())
+    await freshLogin.fill('#shift','morning')
+    await freshLogin.fill('#token',ownerToken)
+    await freshLogin.click('#connect')
+    await freshLogin.locator('#workspace').waitFor({state:'visible'})
+    assert(await freshLogin.isHidden('#login'))
+    assert.equal(await freshLogin.getByText('Another station tab is busy. Retry when it finishes.').count(),0)
+    // The workspace appears before that login callback releases its lock.
+    await waitForStationLockRelease(freshLogin)
+    assert.deepEqual(await freshLogin.evaluate(async()=>(await navigator.locks.query()).held),[])
+    await freshLogin.close()
+    // Authentic recovery path: the original page still holds the pending
+    // reference written by its own sale. A mismatched receipt must hold
+    // unresolved without clearing that reference or creating another sale;
+    // a second lookup must verify the exact receipt.
     await page.reload()
     await page.fill('#shift','morning')
     await page.fill('#token',fixture('h').toString().trim().split(' ').at(-1))
     await page.click('#connect')
     await page.getByText('Practice sale unconfirmed').waitFor()
     assert(await page.isHidden('#next'))
+    assert.equal(await page.evaluate(()=>sessionStorage.getItem('taukei.quote.central.pending')),sales[0].requestId)
+    assert.equal(sales.length,1)
     await page.click('#lookup')
     await page.getByText('Total RM13.00 · Tender RM20.00 · Change RM7.00').waitFor()
     assert.equal(sales.length,1)

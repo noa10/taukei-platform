@@ -16,7 +16,24 @@ try {
   await page.goto(url)
   await page.evaluate(()=>{
     const scope={installationId:'a',outletId:'test',csrfToken:'test',staffId:'test'}
-    window.fetch=async()=>Response.json({...scope,tickets:[]})
+    const id=n=>`00000000-0000-4000-8000-00000000000${n}`
+    window.now=Date.parse('2027-01-01T00:05:00Z')
+    window.elapsed=0
+    Date.now=()=>window.now
+    performance.now=()=>window.elapsed
+    const ticket={schemaVersion:1,type:'order.updated',orderId:id(1),eventId:id(2),orderNumber:'42',
+      revision:1,stage:'queued',createdAt:'2026-01-01T00:00:00Z',
+      items:[{name:'Tea',quantity:2,modifiers:['Less sugar']},{name:'Rice',quantity:1,modifiers:[]}]}
+    window.posts=[]
+    window.fetch=async(path,options)=>{
+      if(options.method==='POST') posts.push([path,JSON.parse(options.body),options.headers['X-CSRF-Token']])
+      return Response.json({...scope,serverTime:'2026-01-01T00:05:00Z',tickets:[ticket]})
+    }
+    window.update=(revision,other=false)=>{
+      const data={...ticket,eventId:id(other?5:revision+1),revision,stage:['queued','preparing','ready'][revision-1]}
+      if(other) Object.assign(data,{orderId:id(6),orderNumber:'43'})
+      source.dispatchEvent(new MessageEvent('order.updated',{data:JSON.stringify(data),lastEventId:data.eventId}))
+    }
     window.EventSource=class extends EventTarget {
       constructor(){ super(); window.source=this }
       close(){}
@@ -34,7 +51,24 @@ try {
   assert.deepEqual(await state(),[true,false])
   await page.evaluate(()=>source.send('heartbeat'))
   assert.deepEqual(await state(),[false,true])
+  const order=page.getByRole('article',{name:'Order 42',exact:true})
+  assert.equal(await order.count(),1)
+  assert.match(await order.innerText(),/5 min since order/)
+  assert.match(await order.innerText(),/3 items/)
+  assert.match(await order.innerText(),/Less sugar/)
+  await order.getByRole('button',{name:'Start preparing order 42'}).click()
+  await page.evaluate(()=>update(1,true))
+  assert.equal(await order.getByRole('button').isDisabled(),true)
+  await page.evaluate(()=>{update(2); window.now+=86400000; window.elapsed+=60000; source.send('heartbeat')})
+  assert.match(await order.innerText(),/6 min since order/)
+  await order.getByRole('button',{name:'Mark ready order 42'}).click()
+  const path='/api/v1/kitchen/tickets/00000000-0000-4000-8000-000000000001/advance'
+  assert.deepEqual(await page.evaluate(()=>posts),[[path,{revision:1},'test'],[path,{revision:2},'test']])
+  await page.evaluate(()=>update(3))
+  assert.equal(await order.getByRole('button').count(),0)
+  assert.match(await order.innerText(),/Ready for pickup/)
   await page.evaluate(()=>source.send('heartbeat',{installationId:'b',outletId:'test'}))
+  assert.equal(await page.locator('article').count(),0)
   assert.deepEqual(await state(),[true,false])
   console.log('Kitchen visibility and scoped heartbeat passed')
 } finally { await browser.close() }

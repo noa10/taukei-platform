@@ -102,7 +102,7 @@ export class KitchenController {
     const staff = request.staff!;
     const tickets = await this.tickets(staff);
     response.setHeader("Cache-Control", "no-store");
-    response.json({ installationId: staff.installationId, outletId: staff.outletId, tickets });
+    response.json({ installationId: staff.installationId, outletId: staff.outletId, serverTime: new Date().toISOString(), tickets });
   }
 
   @Post("tickets/:orderId/advance")

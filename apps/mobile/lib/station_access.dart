@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:sqflite/sqflite.dart';
 
 import 'release_profile.dart';
 import 'station.dart';
@@ -14,9 +15,11 @@ class StationAccess extends StatefulWidget {
     this.profile, {
     super.key,
     this.ca = const String.fromEnvironment('TAUKEI_CA_DER'),
+    this.practiceJournal,
   });
   final ReleaseProfile profile;
   final String ca;
+  final Database? practiceJournal;
   @override
   State<StationAccess> createState() => _AccessState();
 }
@@ -359,7 +362,12 @@ class _AccessState extends State<StationAccess> with WidgetsBindingObserver {
                       ),
                     ),
                   if (view == StepView.menu && practiceEnabled)
-                    PracticeCounter(station, staff, products)
+                    PracticeCounter(
+                      station,
+                      staff,
+                      products,
+                      journal: widget.practiceJournal,
+                    )
                   else if (view == StepView.menu && products.isEmpty)
                     const Text('No items available'),
                   if (!practiceEnabled)
@@ -376,6 +384,7 @@ class _AccessState extends State<StationAccess> with WidgetsBindingObserver {
                                   fontWeight: FontWeight.bold,
                                 ),
                               ),
+                              subtitle: Text(product.category),
                               trailing: Text(money(product.item.price)),
                             ),
                             for (final option in product.options)

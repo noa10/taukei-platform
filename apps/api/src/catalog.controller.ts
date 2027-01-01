@@ -95,6 +95,17 @@ export class CatalogController {
     return this.command(req,"recover",body);
   }
 
+  @Post("open")
+  @HttpCode(200)
+  @Header("Cache-Control","no-store")
+  open(@Req() req: AuthenticatedRequest,@Body() body: unknown) {
+    if (!exact(body,["shiftId","openingSen"]) || !id(body.shiftId) ||
+        typeof body.openingSen !== "number" || !Number.isInteger(body.openingSen) ||
+        body.openingSen < 0 || body.openingSen > 99999999)
+      throw new ApiProblem("INVALID_REQUEST","Invalid opening float",400);
+    return this.command(req,"open",body);
+  }
+
   @Post("practice")
   @HttpCode(200)
   @Header("Cache-Control","no-store")
@@ -165,7 +176,7 @@ export class CatalogController {
       throw new ApiProblem("DISABLED","Catalog unavailable",404);
     if (["prices","price","create","publish"].includes(op) && process.env.TAUKEI_OWNER_PRICES!=="enabled")
       throw new ApiProblem("DISABLED","Price editor unavailable",404);
-    const practice = op==="practice" || op==="receipt" || op==="reconcile" || op==="dispatch" || op==="inspection" || op==="consume";
+    const practice = op==="open" || op==="practice" || op==="receipt" || op==="reconcile" || op==="dispatch" || op==="inspection" || op==="consume";
     if (practice && !practiceCashEnabled)
       throw new ApiProblem("DISABLED","Practice unavailable",404);
     const staff=req.staff!;

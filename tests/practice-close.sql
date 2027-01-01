@@ -20,13 +20,13 @@ BEGIN
 END $$;
 DO $$
 BEGIN
-  IF pg_temp.close_practice('clerk',2600)<>'DENIED' THEN RAISE EXCEPTION 'self approval'; END IF;
+  IF pg_temp.close_practice('clerk',23750)<>'DENIED' THEN RAISE EXCEPTION 'self approval'; END IF;
   UPDATE outlet_memberships SET active=false WHERE staff_id='owner-central';
-  IF pg_temp.close_practice('owner-central',2600)<>'DENIED' THEN RAISE EXCEPTION 'inactive owner'; END IF;
+  IF pg_temp.close_practice('owner-central',23750)<>'DENIED' THEN RAISE EXCEPTION 'inactive owner'; END IF;
   UPDATE outlet_memberships SET active=true WHERE staff_id='owner-central';
-  IF pg_temp.close_practice('owner-central',2599)<>'HOLD' THEN RAISE EXCEPTION 'short'; END IF;
-  IF pg_temp.close_practice('owner-central',2601)<>'HOLD' THEN RAISE EXCEPTION 'over'; END IF;
-  IF pg_temp.close_practice('owner-central',2600)<>'MATCH' THEN RAISE EXCEPTION 'exact'; END IF;
-  IF pg_temp.close_practice('owner-central',2600)<>'CLOSED' THEN RAISE EXCEPTION 'double close'; END IF;
+  IF pg_temp.close_practice('owner-central',23749)<>'HOLD' THEN RAISE EXCEPTION 'short'; END IF;
+  IF pg_temp.close_practice('owner-central',23751)<>'HOLD' THEN RAISE EXCEPTION 'over'; END IF;
+  IF pg_temp.close_practice('owner-central',23750)<>'MATCH' THEN RAISE EXCEPTION 'exact'; END IF;
+  IF pg_temp.close_practice('owner-central',23750)<>'CLOSED' THEN RAISE EXCEPTION 'double close'; END IF;
 END $$;
 COMMIT;

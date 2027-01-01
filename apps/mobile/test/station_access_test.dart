@@ -1,10 +1,16 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:tauke_merchant/practice_counter.dart';
 import 'package:tauke_merchant/release_profile.dart';
 import 'package:tauke_merchant/station_access.dart';
 
 void main() {
+  sqfliteFfiInit();
+  databaseFactory = databaseFactoryFfiNoIsolate;
   testWidgets('device approval, lost reply, scoped menu and background lock', (
     tester,
   ) async {
@@ -33,10 +39,18 @@ void main() {
       expect(call.arguments['op'], 'catalog');
       return '{"installationId":"central","outletId":"outlet-${wrong ? 'other' : 'central'}","products":[{"name":"Rice","priceSen":500,"id":"rice","modifiers":[]}]}';
     });
+    final dir = Directory.systemTemp.createTempSync();
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final journal = (await tester.runAsync(() async {
+      await databaseFactory.setDatabasesPath(dir.path);
+      return openPracticeJournal();
+    }))!;
+    addTearDown(() => journal.close());
     await tester.pumpWidget(
       StationAccess(
         ReleaseProfile.parse('central', 'pos.example.org', 'mtls')!,
         ca: 'AQ==',
+        practiceJournal: journal,
       ),
     );
     await tester.pumpAndSettle();
@@ -66,7 +80,11 @@ void main() {
       expect(find.text('Rice'), wrong ? findsNothing : findsOneWidget);
     }
     expect(find.text('RM 5.00'), findsOneWidget);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
     expect(find.text('Rice'), findsNothing);
