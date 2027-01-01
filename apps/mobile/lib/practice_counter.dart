@@ -390,8 +390,8 @@ class _CounterState extends State<PracticeCounter>
     try {
       final evidence = await widget.station.submitOpening(
         widget.staff,
-        scope,
-        intent,
+        record.scope,
+        record.intent,
       );
       if (!current) return;
       if (!evidence.enablesCheckout) {
@@ -455,12 +455,12 @@ class _CounterState extends State<PracticeCounter>
       final evidence = reconcile
           ? await widget.station.reconcileOpening(
               widget.staff,
-              scope,
+              record.scope,
               record.intent,
             )
           : await widget.station.lookupOpening(
               widget.staff,
-              scope,
+              record.scope,
               record.intent,
             );
       if (!current) return false;

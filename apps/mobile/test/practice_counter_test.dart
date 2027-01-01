@@ -28,6 +28,17 @@ const _intent = OpeningIntent(
   openingSen: 20000,
 );
 
+Map<String, dynamic> _expectedRequest(OpeningIntent intent) => {
+  ...intent.toJson(),
+  'expectedScope': {
+    'installationId': 'central',
+    'outletId': 'outlet-central',
+    'staffId': 'clerk',
+    'sessionVersion': 1,
+    'deviceFingerprint': List.filled(32, 'AA').join(':'),
+  },
+};
+
 Map<String, dynamic> _evidence(
   Map<String, dynamic> intent, {
   String status = 'open',
@@ -41,7 +52,8 @@ Map<String, dynamic> _evidence(
     'deviceFingerprint',
   ])
     key: _scopeJson[key],
-  ...intent,
+  // The request-only scope is not part of the authoritative response.
+  for (final key in ['intentId', 'shiftId', 'openingSen']) key: intent[key],
   'openedAt': '2027-01-01T00:00:00.000Z',
   'practice': true,
   'decision': decision,
@@ -72,7 +84,7 @@ Object? _openReply(MethodCall call) {
   if (op == 'opening-lookup') {
     final body =
         jsonDecode(utf8.decode(call.arguments['body'])) as Map<String, dynamic>;
-    expect(body, _intent.toJson());
+    expect(body, _expectedRequest(_intent));
     return jsonEncode(_evidence(body));
   }
   return null;
@@ -244,7 +256,7 @@ void main() {
           expect(exact.isPending, true);
           expect(
             jsonDecode(utf8.decode(call.arguments['body'])),
-            exact.intent.toJson(),
+            _expectedRequest(exact.intent),
           );
           throw PlatformException(
             code: 'REFUSED',
@@ -377,6 +389,59 @@ void main() {
         skip: !practiceEnabled,
       );
     }
+  }
+
+  for (final invalidScope in [
+    {'sessionVersion': 0},
+    {'deviceFingerprint': List.filled(32, 'aa').join(':')},
+  ]) {
+    testWidgets(
+      'old invalid scope ${invalidScope.keys.single} remains opaque and held',
+      (tester) async {
+        final dir = Directory.systemTemp.createTempSync();
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final journal = (await tester.runAsync(() async {
+          await databaseFactory.setDatabasesPath(dir.path);
+          return openPracticeJournal();
+        }))!;
+        addTearDown(journal.close);
+        final original = OpeningRecord.pending(
+          profile: _profile,
+          scope: _scope,
+          intent: _intent,
+        );
+        final raw = jsonEncode({
+          ...jsonDecode(original.encode()) as Map<String, dynamic>,
+          'scope': {..._scopeJson, ...invalidScope},
+        });
+        await journal.insert('opening_intent', {'slot': 1, 'record': raw});
+        const channel = MethodChannel('taukei/station');
+        final messenger = tester.binding.defaultBinaryMessenger;
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        final calls = <String>[];
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          calls.add(call.arguments['op'] as String);
+          return jsonEncode(_scopeJson);
+        });
+        await tester.pumpWidget(
+          _counter(StationClient.hardware(_profile), journal),
+        );
+        await tester.pumpAndSettle();
+        expect(calls, isEmpty);
+        expect(find.textContaining('Contact your manager'), findsOneWidget);
+        for (final hidden in [
+          _intent.intentId,
+          'Original opening reference',
+          'Reconcile opening',
+          'Open practice shift',
+          'Verify shift',
+        ]) {
+          expect(find.textContaining(hidden), findsNothing);
+        }
+        expect((await journal.query('opening_intent')).single['record'], raw);
+      },
+      skip: !practiceEnabled,
+    );
   }
 
   testWidgets(
@@ -590,26 +655,30 @@ void main() {
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
       final calls = <String>[];
       Map<String, dynamic>? submitted;
+      String? submittedBytes;
       var scope = _scopeJson;
       var lookup = '409';
       messenger.setMockMethodCallHandler(channel, (call) async {
         final op = call.arguments['op'] as String;
         calls.add(op);
-        final body = jsonDecode(
-          utf8.decode(call.arguments['body']),
-        ) as Map<String, dynamic>;
+        final wire = utf8.decode(call.arguments['body']);
+        final body = jsonDecode(wire) as Map<String, dynamic>;
         if (op == 'opening-scope') return jsonEncode(scope);
         if (op == 'opening') {
           submitted = body;
+          submittedBytes = wire;
           final row = (await OpeningStore(journal).read())!;
           expect(row.isPending, true);
-          expect(row.intent.toJson(), submitted);
+          expect(submitted, _expectedRequest(row.intent));
+          expect(call.arguments['expectedFingerprint'], row.scope.deviceFingerprint);
           expect(row.scope.sameBinding(_scope), true);
           expect(row.encode(), isNot(contains('cashier')));
           throw PlatformException(code: 'LOST');
         }
         if (op == 'opening-lookup') {
+          expect(wire, submittedBytes);
           expect(body, submitted);
+          expect(call.arguments['expectedFingerprint'], _scope.deviceFingerprint);
           if (lookup != 'open') {
             throw PlatformException(
               code: 'REFUSED',
@@ -672,6 +741,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(calls.last, 'opening-scope');
+      expect(calls, ['opening-scope', 'opening', 'opening-scope']);
       expect(find.text('Original opening reference'), findsNothing);
       expect(find.text('Reconcile opening'), findsNothing);
       expect(
@@ -689,6 +759,9 @@ void main() {
       await tester.tap(find.text('Check opening'));
       await tester.pumpAndSettle();
       expect((await OpeningStore(journal).read())!.encode(), retained);
+      expect(find.text('Original opening reference'), findsNothing);
+      expect(find.text('Reconcile opening'), findsNothing);
+      expect(find.textContaining('Verify shift'), findsNothing);
       lookup = 'open';
       await tester.tap(find.text('Check opening'));
       await tester.pumpAndSettle();
@@ -727,6 +800,8 @@ void main() {
           ) as Map<String, dynamic>;
           if (op == 'opening') {
             intent = body;
+            final row = (await OpeningStore(journal).read())!;
+            expect(body, _expectedRequest(row.intent));
             return pendingReply.future;
           }
           expect(op, 'opening-lookup');
@@ -791,6 +866,7 @@ void main() {
     final messenger = tester.binding.defaultBinaryMessenger;
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     final calls = <String>[];
+    var forbidden = true;
     messenger.setMockMethodCallHandler(channel, (call) async {
       final op = call.arguments['op'] as String;
       calls.add(op);
@@ -798,11 +874,18 @@ void main() {
       final body = jsonDecode(
         utf8.decode(call.arguments['body']),
       ) as Map<String, dynamic>;
-      expect(body, _intent.toJson());
+      expect(body, _expectedRequest(_intent));
+      expect(call.arguments['expectedFingerprint'], retained.scope.deviceFingerprint);
       if (op == 'opening-lookup') {
         throw PlatformException(code: 'REFUSED', details: 409);
       }
       expect(op, 'opening-reconcile');
+      if (forbidden) {
+        throw PlatformException(
+          code: 'REFUSED',
+          details: {'status': 403, 'code': 'STAFF_FORBIDDEN'},
+        );
+      }
       return jsonEncode(
         _evidence(
           body,
@@ -822,6 +905,28 @@ void main() {
     await tester.tap(find.text('Confirm opening reconciliation'));
     await tester.pumpAndSettle();
     expect(calls, [
+      'opening-scope',
+      'opening-lookup',
+      'opening-scope',
+      'opening-reconcile',
+    ]);
+    expect((await store.read())!.encode(), retained.encode());
+    expect(find.text('Original opening reference'), findsNothing);
+    expect(find.text('Reconcile opening'), findsNothing);
+    expect(find.textContaining('Verify shift'), findsNothing);
+    forbidden = false;
+    await tester.tap(find.text('Check opening'));
+    await tester.pumpAndSettle();
+    expect(calls.sublist(4), ['opening-scope', 'opening-lookup']);
+    await tester.tap(find.text('Reconcile opening'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Confirm opening reconciliation'));
+    await tester.pumpAndSettle();
+    expect(calls, [
+      'opening-scope',
+      'opening-lookup',
+      'opening-scope',
+      'opening-reconcile',
       'opening-scope',
       'opening-lookup',
       'opening-scope',

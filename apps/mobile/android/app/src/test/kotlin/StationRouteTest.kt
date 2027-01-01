@@ -33,7 +33,7 @@ class StationRouteTest {
         val pin = "BA:78:16:BF:8F:01:CF:EA:41:41:40:DE:5D:AE:22:23:B0:03:61:A3:96:17:7A:9C:B4:10:FF:61:F2:00:15:AD"
         for (op in listOf("opening", "opening-lookup", "opening-reconcile")) {
             StationRoute.checkOpeningFingerprint(op, pin, der)
-            for (wrong in listOf(null, "bad", pin.replaceFirst("BA", "AA"))) {
+            for (wrong in listOf(null, "bad", pin.lowercase(), pin.replaceFirst("BA", "AA"))) {
                 var refused = false
                 try {
                     StationRoute.checkOpeningFingerprint(op, wrong, der)
@@ -47,6 +47,33 @@ class StationRouteTest {
         }
         StationRoute.checkOpeningFingerprint("opening-scope", null, der)
     }
+    @Test fun openingPayloadFingerprintMustEqualCanonicalTransportFingerprint() {
+        val pin = List(32) { "AA" }.joinToString(":")
+        for (op in listOf("opening", "opening-lookup", "opening-reconcile")) {
+            StationRoute.checkOpeningPayloadFingerprint(op, pin) { pin }
+            for ((bridge, payload) in listOf(
+                pin to null,
+                pin to pin.lowercase(),
+                pin to List(32) { "BB" }.joinToString(":"),
+                null to pin,
+                pin.lowercase() to pin.lowercase()
+            )) {
+                var refused = false
+                try {
+                    StationRoute.checkOpeningPayloadFingerprint(op, bridge) { payload }
+                } catch (_: IllegalArgumentException) {
+                    refused = true
+                } catch (_: IllegalStateException) {
+                    refused = true
+                }
+                check(refused)
+            }
+        }
+        // Existing read-only and legacy routes do not carry this precondition.
+        StationRoute.checkOpeningPayloadFingerprint("opening-scope", null) { error("Unexpected payload read") }
+        StationRoute.checkOpeningPayloadFingerprint("open", null) { error("Unexpected payload read") }
+    }
+
     @Test fun negotiatedLeafMustMatchConfiguredCertificate() {
         val configured = byteArrayOf(1, 2, 3)
         StationRoute.checkNegotiatedCertificate(configured, configured.copyOf())

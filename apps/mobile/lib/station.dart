@@ -173,6 +173,17 @@ class StationClient {
     return OpeningScope.parse(result, profile);
   }
 
+  /// Preserve the original tokenless binding across every typed operation.
+  /// The request-only scope excludes the GET response envelope.
+  Map<String, dynamic> _openingBody(OpeningScope scope, OpeningIntent intent) {
+    OpeningScope.parse(scope.toJson(), profile);
+    OpeningIntent.fromMap(intent.toJson());
+    return {
+      ...intent.toJson(),
+      'expectedScope': scope.toExpectedScope(),
+    };
+  }
+
   /// Submit the exact persisted opening intent. A refusal status is not proof
   /// of non-commitment; resolve only through exact lookup or reconciliation.
   Future<OpeningEvidence> submitOpening(
@@ -184,12 +195,10 @@ class StationClient {
     if (bearer.trim().isEmpty) {
       throw const FormatException('Invalid opening intent');
     }
-    OpeningScope.parse(scope.toJson(), profile);
-    OpeningIntent.fromMap(intent.toJson());
     final result = await _send(
       bearer,
       'opening',
-      intent.toJson(),
+      _openingBody(scope, intent),
       expectedFingerprint: scope.deviceFingerprint,
     );
     return OpeningEvidence.verify(result, scope: scope, intent: intent);
@@ -205,12 +214,10 @@ class StationClient {
     if (bearer.trim().isEmpty) {
       throw const FormatException('Invalid opening intent');
     }
-    OpeningScope.parse(scope.toJson(), profile);
-    OpeningIntent.fromMap(intent.toJson());
     final result = await _send(
       bearer,
       'opening-lookup',
-      intent.toJson(),
+      _openingBody(scope, intent),
       expectedFingerprint: scope.deviceFingerprint,
     );
     return OpeningEvidence.verify(result, scope: scope, intent: intent);
@@ -226,12 +233,10 @@ class StationClient {
     if (bearer.trim().isEmpty) {
       throw const FormatException('Invalid opening intent');
     }
-    OpeningScope.parse(scope.toJson(), profile);
-    OpeningIntent.fromMap(intent.toJson());
     final result = await _send(
       bearer,
       'opening-reconcile',
-      intent.toJson(),
+      _openingBody(scope, intent),
       expectedFingerprint: scope.deviceFingerprint,
     );
     return OpeningEvidence.verify(result, scope: scope, intent: intent);

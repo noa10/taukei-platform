@@ -18,10 +18,20 @@ internal data class StationRoute(val method: String, val path: String) {
     fun payload(body: ByteArray) = if (method == "GET") byteArrayOf() else body
 
     companion object {
+        private val boundOpeningOps = setOf("opening", "opening-lookup", "opening-reconcile")
+        private val canonicalPin = Regex("[0-9A-F]{2}(:[0-9A-F]{2}){31}")
+
+        /** Verify the JSON precondition and transport pin agree before any key/network I/O. */
+        fun checkOpeningPayloadFingerprint(op: String, expected: String?, readPayloadPin: () -> String?) {
+            if (op !in boundOpeningOps) return
+            require(expected != null && expected.matches(canonicalPin))
+            check(readPayloadPin() == expected)
+        }
+
         /** Fail closed if the installed certificate changed after scope was read. */
         fun checkOpeningFingerprint(op: String, expected: String?, der: ByteArray) {
-            if (op !in setOf("opening", "opening-lookup", "opening-reconcile")) return
-            require(expected != null && expected.matches(Regex("[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){31}")))
+            if (op !in boundOpeningOps) return
+            require(expected != null && expected.matches(canonicalPin))
             val actual = MessageDigest.getInstance("SHA-256").digest(der).joinToString(":") {
                 "%02X".format(it.toInt() and 0xff)
             }
@@ -57,6 +67,13 @@ internal object StationTransport {
         val requestLine = route.requestLine
         val payload = route.payload(body)
         require(bearer.matches(Regex("[A-Za-z0-9._-]{1,8192}")) && body.size <= 65536)
+        StationRoute.checkOpeningPayloadFingerprint(op, expectedFingerprint) {
+            val request = org.json.JSONObject(payload.decodeToString(throwOnInvalidSequence = true))
+            check(request.keys().asSequence().toSet() == setOf("intentId", "shiftId", "openingSen", "expectedScope"))
+            val expectedScope = request.getJSONObject("expectedScope")
+            check(expectedScope.keys().asSequence().toSet() == setOf("installationId", "outletId", "staffId", "sessionVersion", "deviceFingerprint"))
+            expectedScope.opt("deviceFingerprint") as? String
+        }
         val entry = StationIdentity.open(site)
         val dir = File(root, "station-$site")
         require(host.matches(Regex("([a-z0-9-]+[.])+[a-z]{2,63}")) && File(dir,"host").readText() == host)

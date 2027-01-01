@@ -61,7 +61,12 @@ void main() {
         {'outletId': 'other'},
         {'staffId': ''},
         {'sessionVersion': 1.0},
+        {'sessionVersion': 0},
+        {'sessionVersion': -1},
+        {'sessionVersion': 2147483648},
         {'deviceFingerprint': 'not-a-pin'},
+        {'deviceFingerprint': List.filled(32, 'aa').join(':')},
+        {'deviceFingerprint': "${scopeJson['deviceFingerprint']}\n"},
         {'openingEvidenceEligible': false},
         {'token': 'not permitted'},
       ]) {
@@ -95,6 +100,11 @@ void main() {
           reason: 'rejection: ${bad.keys}',
         );
       }
+      expect(
+        OpeningScope.parse({...scopeJson, 'sessionVersion': 2147483647}, profile)
+            .sessionVersion,
+        2147483647,
+      );
       expect(evidence().enablesCheckout, true);
       expect(evidence({'status': 'closed'}).enablesCheckout, false);
       final fenced = evidence({
@@ -164,14 +174,28 @@ void main() {
         scope: scope,
         intent: intent,
       );
-      await db.insert('opening_intent', {'slot': 1, 'record': '{malformed'});
-      await expectLater(store.read(), throwsFormatException);
-      expect(await store.reserve(pending), false);
-      expect(
-        await OpeningStore.saleAllowed(db, pending.resolve(evidence())),
-        false,
-      );
-      expect((await db.query('opening_intent')).single['record'], '{malformed');
+      // Records admitted by the former parser remain held byte-for-byte;
+      // strict validation must never silently normalize or rebind them.
+      final original = jsonDecode(pending.encode()) as Map<String, dynamic>;
+      final malformed = [
+        '{malformed',
+        for (final bad in [
+          {'sessionVersion': 0},
+          {'deviceFingerprint': List.filled(32, 'aa').join(':')},
+        ])
+          jsonEncode({...original, 'scope': {...scopeJson, ...bad}}),
+      ];
+      for (final raw in malformed) {
+        await db.insert('opening_intent', {'slot': 1, 'record': raw});
+        await expectLater(store.read(), throwsFormatException);
+        expect(await store.reserve(pending), false);
+        expect(
+          await OpeningStore.saleAllowed(db, pending.resolve(evidence())),
+          false,
+        );
+        expect((await db.query('opening_intent')).single['record'], raw);
+        await db.delete('opening_intent');
+      }
     },
   );
 
@@ -198,7 +222,16 @@ void main() {
           expect(args.containsKey('expectedFingerprint'), false);
           return jsonEncode(scopeJson);
         }
-        expect(body, intent.toJson());
+        expect(body, {
+          ...intent.toJson(),
+          'expectedScope': {
+            'installationId': 'central',
+            'outletId': 'outlet-central',
+            'staffId': 'clerk',
+            'sessionVersion': 1,
+            'deviceFingerprint': List.filled(32, 'AA').join(':'),
+          },
+        });
         expect(args['expectedFingerprint'], scope.deviceFingerprint);
         return jsonEncode(validEvidence);
       });

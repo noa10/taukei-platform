@@ -14,7 +14,7 @@ final RegExp _identifier = RegExp(r'^[a-zA-Z0-9_-]{1,100}$');
 final RegExp _uuid = RegExp(
   r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
 );
-final RegExp _fingerprint = RegExp(r'^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){31}$');
+final RegExp _fingerprint = RegExp(r'^[0-9A-F]{2}(:[0-9A-F]{2}){31}$');
 final RegExp _host = RegExp(
   r'^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$',
 );
@@ -111,9 +111,10 @@ class OpeningScope {
         staffId is! String ||
         !_identifier.hasMatch(staffId) ||
         sessionVersion is! int ||
-        sessionVersion < 0 ||
+        sessionVersion <= 0 ||
         sessionVersion > 2147483647 ||
         deviceFingerprint is! String ||
+        deviceFingerprint.length != 95 ||
         !_fingerprint.hasMatch(deviceFingerprint) ||
         eligible is! bool ||
         !eligible) {
@@ -138,6 +139,16 @@ class OpeningScope {
     'sessionVersion': sessionVersion,
     'deviceFingerprint': deviceFingerprint,
     'openingEvidenceEligible': openingEvidenceEligible,
+  };
+
+  /// The exact equality precondition for the typed POSTs. This is not an
+  /// authority to act; the server independently authenticates every request.
+  Map<String, dynamic> toExpectedScope() => {
+    'installationId': installationId,
+    'outletId': outletId,
+    'staffId': staffId,
+    'sessionVersion': sessionVersion,
+    'deviceFingerprint': deviceFingerprint,
   };
 
   bool sameBinding(OpeningScope other) =>
@@ -361,10 +372,9 @@ class OpeningRecord {
     required OpeningScope scope,
     required OpeningIntent intent,
   }) {
-    if (scope.installationId != profile.installation ||
-        scope.outletId != 'outlet-${profile.installation}' ||
-        !scope.openingEvidenceEligible ||
-        !_host.hasMatch(profile.origin.host)) {
+    OpeningScope.parse(scope.toJson(), profile);
+    OpeningIntent.fromMap(intent.toJson());
+    if (!_host.hasMatch(profile.origin.host)) {
       _invalid('Invalid opening record');
     }
     return OpeningRecord(
