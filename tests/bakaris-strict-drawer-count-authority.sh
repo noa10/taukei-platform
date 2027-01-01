@@ -12,7 +12,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
 fi
 [[ $# -le 1 ]] || exit 2
 mode=${1:-full}
-case "$mode" in full|smoke|shortage|overage|large|same-race|rollback-race|populated) ;; *) exit 2 ;; esac
+case "$mode" in full|smoke|shortage|overage|large|same-race|rollback-race|prepare-freeze|prepare-rollback|populated) ;; *) exit 2 ;; esac
 umask 077
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd "$root"
@@ -600,6 +600,19 @@ read_manager 200
 cp "$scratch/response" "$scratch/day"
 jq -e '.expectedSen==23750 and .observedRevision.ledgerCount==3 and .basisComplete and .countAttemptEligible' "$scratch/day" >/dev/null
 basis_oracle day 3 3750 false
+if [[ $mode == prepare-freeze || $mode == prepare-rollback ]]; then
+ # A legitimate new quote with no intent. The quote does not change the
+ # observed financial basis; an exact first PREPARE is otherwise eligible.
+ quote_json 29 rice unconsumed-quote
+ post 200 /catalog/strict/quote unconsumed-quote
+ cp "$scratch/response" "$scratch/unconsumed"
+ prepare_json 45 unconsumed 750 legit-prepare
+ [[ $(sql -c "SELECT count(*)=1 FROM strict_post.quotes WHERE request_id='$(uuid 29)' AND expires_at>clock_timestamp()") == t ]]
+ [[ $(sql -c "SELECT NOT EXISTS(SELECT FROM strict_post.intents WHERE request_id='$(uuid 29)' OR intent_id='$(uuid 45)') AND NOT EXISTS(SELECT FROM strict_post.active_claims)") == t ]]
+ read_manager 200
+ cmp "$scratch/day" "$scratch/response"
+ echo 'Fresh unconsumed quote, live exact scope, unchanged C01 basis, no intent or claim'
+fi
 sen=23750
 case "$mode" in shortage) sen=23749;; overage) sen=23751;; large) sen=24000;; esac
 count_json 101 "$sen" day count
@@ -658,6 +671,37 @@ SQL
  for _ in {1..120}; do [[ -f $scratch/held ]] && break; sleep .05; done
  [[ -f $scratch/held ]] || { cat "$scratch/holder.log" >&2; exit 1; }
 }
+if [[ $mode == prepare-freeze ]]; then
+ # Actual independently discriminating first PREPARE, not a request already
+ # occupied by a prior sale. Count wins and freezes precisely this transition.
+ start_count_holder COMMIT count "$(manager_expiry)"
+ start_waiter /catalog/strict/prepare legit-prepare cashier client
+ wait_blocked 'valid unconsumed first PREPARE waits behind count COMMIT'
+ release_waiter 409
+ jq -e '.code=="DRAWER_HOLD"' "$scratch/waiter-response" >/dev/null
+ [[ $(sql -c "SELECT NOT EXISTS(SELECT FROM strict_post.intents WHERE request_id='$(uuid 29)' OR intent_id='$(uuid 45)') AND NOT EXISTS(SELECT FROM strict_post.active_claims)") == t ]]
+ snapshot freeze_prepare_refused
+ changed_only day freeze_prepare_refused strict_drawer_count.counts,strict_drawer_count.permits
+ printf 'First PREPARE refused specifically DRAWER_HOLD after count COMMIT; only count permit/terminal differ\n'
+elif [[ $mode == prepare-rollback ]]; then
+ start_count_holder ROLLBACK count "$(manager_expiry)"
+ start_waiter /catalog/strict/prepare legit-prepare cashier client
+ wait_blocked 'same valid unconsumed first PREPARE waits behind count ROLLBACK'
+ release_waiter 200
+ jq -e --arg intent "$(uuid 45)" --arg request "$(uuid 29)" '.decision=="PREPARED" and .intentId==$intent and .requestId==$request and .hold and .syntheticAttemptEligible' "$scratch/waiter-response" >/dev/null
+ cp "$scratch/waiter-response" "$scratch/prepared-once"
+ snapshot after_prepare
+ changed_only day after_prepare strict_post.active_claims,strict_post.identities,strict_post.intents,strict_post.permits,strict_post.terminals,strict_post.write_marks
+ [[ $(sql -c "SELECT NOT EXISTS(SELECT FROM strict_drawer_count.counts) AND NOT EXISTS(SELECT FROM strict_drawer_count.permits) AND (SELECT count(*) FROM strict_post.intents WHERE request_id='$(uuid 29)' AND intent_id='$(uuid 45)')=1 AND (SELECT count(*) FROM strict_post.active_claims WHERE request_id='$(uuid 29)' AND intent_id='$(uuid 45)')=1") == t ]]
+ post 200 /catalog/strict/prepare legit-prepare
+ cmp "$scratch/prepared-once" "$scratch/response"
+ snapshot replay_prepare
+ unchanged after_prepare replay_prepare
+ oracle 3 3750
+ stop_api
+ echo 'C02 prepare-rollback PASS: count rolls back; exact legitimate first prepare succeeds once, no count or new settlement'
+ exit 0
+fi
 if [[ $mode == full ]]; then
  # Actual same transaction with a new B2br permit then count must atomically
  # refuse; the quote changes no ledger revision and cannot share count tx.
@@ -774,6 +818,39 @@ SQL
  grep -q 'STRICT_DRAWER_COUNT_INTEGRITY' "$scratch/no-terminal.err"
  snapshot incomplete
  unchanged day incomplete
+ # Two actual otherwise-valid terminal insertions after the valid current
+ # permit. Alter exactly its body, or exactly its immutable receipt, rather
+ # than merely omit the terminal. An INSERT guard, not ACL, must refuse.
+ for fault in body receipt; do
+  if sql -v b="$(cat "$scratch/count")" -v expiry="$(manager_expiry)" -v fault="$fault" <<'SQL' >"$scratch/wrong-terminal-$fault.out" 2>"$scratch/wrong-terminal-$fault.err"
+BEGIN ISOLATION LEVEL READ COMMITTED;
+INSERT INTO strict_drawer_count.permits VALUES(pg_current_xact_id(),'bakaris-synthetic','merchant-bakaris-synthetic','outlet-bakaris-synthetic',:'b'::jsonb->'expectedScope',:'b'::jsonb,:'expiry'::bigint,clock_timestamp());
+WITH base AS (
+ SELECT p.*,strict_drawer_read.basis(p.site_id,p.merchant_id,p.outlet_id,p.body->>'shiftId') basis
+ FROM strict_drawer_count.permits p WHERE p.tx=pg_current_xact_id()
+), candidate AS (
+ SELECT ROW(tx,site_id,merchant_id,outlet_id,(body->>'countId')::uuid,body->>'shiftId',scope,body,basis,
+    body->'observedRevision',strict_drawer_count.permit_set_digest(),(basis->>'expectedSen')::int,(body->>'countedSen')::int,
+    (body->>'countedSen')::int-(basis->>'expectedSen')::int,
+    CASE WHEN (body->>'countedSen')::int=(basis->>'expectedSen')::int THEN 'BALANCED_PENDING_WITNESS' ELSE 'VARIANCE_HOLD' END,
+    clock_timestamp(),NULL::jsonb)::strict_drawer_count.counts c FROM base
+)
+INSERT INTO strict_drawer_count.counts
+SELECT (c).tx,(c).site_id,(c).merchant_id,(c).outlet_id,(c).count_id,(c).shift_id,(c).scope,
+ CASE WHEN :'fault'='body' THEN jsonb_set((c).body,'{countedSen}',to_jsonb((c).counted_sen+1)) ELSE (c).body END,
+ (c).basis,(c).revision,(c).permit_set_digest,(c).expected_sen,(c).counted_sen,(c).variance_sen,(c).outcome,(c).decided_at,
+ CASE WHEN :'fault'='receipt' THEN strict_drawer_count.receipt(c)||'{"injected":true}'::jsonb ELSE strict_drawer_count.receipt(c) END
+FROM candidate;
+COMMIT;
+SQL
+  then echo "Wrong terminal $fault unexpectedly committed" >&2; exit 1; fi
+  grep -qx 'INSERT 0 1' "$scratch/wrong-terminal-$fault.out"
+  grep -q 'ERROR:  STRICT_DRAWER_COUNT_INTEGRITY' "$scratch/wrong-terminal-$fault.err"
+  if grep -q 'permission denied' "$scratch/wrong-terminal-$fault.err"; then exit 1; fi
+  snapshot "wrong_terminal_$fault"
+  unchanged day "wrong_terminal_$fault"
+  printf 'Valid permit INSERT accepted; mismatched terminal %s denied intended integrity guard, entire transaction rolled back\n' "$fault"
+ done
  # Count-first COMMIT blocks new quote until freeze is authoritative.
  quote_json 26 rice late-quote
  start_count_holder COMMIT count "$(manager_expiry)"
@@ -783,6 +860,9 @@ SQL
  grep '^{' "$scratch/holder.log" >"$scratch/count-record"
  # Actual competing count returned 409 after committed winner.
  count_manager 409 count other-count
+elif [[ $mode == prepare-freeze ]]; then
+ # The count already committed while the legitimate PREPARE waited above.
+ :
 elif [[ $mode == shortage ]]; then
  count_json 102 "$sen" day other-count
  start_count_holder COMMIT count "$(manager_expiry)"
