@@ -4,6 +4,7 @@
 BEGIN;
 DO $$ BEGIN
  IF public.strict_cash_ready() IS NULL OR to_regnamespace('strict_prepare') IS NOT NULL
+    OR EXISTS(SELECT FROM public.retired_idempotency_keys)
  THEN RAISE EXCEPTION 'Expected clean enrolled B0 fixture'; END IF;
 END $$;
 CREATE SCHEMA strict_prepare;
@@ -273,6 +274,9 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,public,strict_prepare,pg_temp AS 
  AND NOT EXISTS(SELECT FROM public.order_items) AND NOT EXISTS(SELECT FROM public.payments)
  AND NOT EXISTS(SELECT FROM public.payment_allocations) AND NOT EXISTS(SELECT FROM public.receipts)
  AND NOT EXISTS(SELECT FROM public.checkout_requests) AND NOT EXISTS(SELECT FROM public.practice_receipts)
+ -- Legacy retirement is durable independently of checkout/sale rows. B1
+ -- only supports a genuinely fresh fixture, never an existing tombstone.
+ AND NOT EXISTS(SELECT FROM public.retired_idempotency_keys)
  AND NOT EXISTS(SELECT FROM public.practice_abandonments) AND NOT EXISTS(SELECT FROM public.station_print_pairs)
  AND NOT EXISTS(SELECT FROM public.practice_attempts) AND NOT EXISTS(SELECT FROM public.practice_inspections)
  AND NOT EXISTS(SELECT FROM public.outbox_events) AND NOT EXISTS(SELECT FROM public.kitchen_tickets)
@@ -406,7 +410,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,strict_ca
 SELECT CASE WHEN
  strict_catalog.contract_digest()='ebc5139735469226d39d7d32078fb73ad86dd44893f5e878915bfe5f05fffa9c'
  AND strict_cash.contract_digest()='88446d0fbda48ad25412d5f1a06b49a48403b6155c8949cc284bd1f37aea8914'
- AND strict_prepare.contract_digest()='de0551b4d17c2a415467450f51aaf28037ae58c5ca19b4720e4b8c2c4f98a80a'
+ AND strict_prepare.contract_digest()='a16ea7a9c7d4419bbf77152f54a2b3500a61562c417b9d9e0ad3d8b09624d168'
  AND NOT EXISTS (SELECT FROM pg_namespace n WHERE n.nspname IN ('strict_catalog','strict_cash','strict_prepare')
   AND (n.nspowner<>(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)
     OR has_schema_privilege('taukei_app',n.oid,'USAGE,CREATE')))

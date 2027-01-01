@@ -146,7 +146,7 @@ export class DatabaseService implements OnModuleDestroy {
               ,('strict_cash','contract_digest','','text',false,false,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, pg_temp','2cfb6ebed22f5fe58b90d31ea3ce7327e73f61247477c15613f94caf31428bae')
               ` : ""}
               ${strictCatalogPrepareEnabled ? `
-              ,('public','strict_prepare_ready','','text[]',true,true,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_prepare, pg_temp','aa52207ea2810cc50bfa10b3ca8cded4c77ded5bb072425f82daee7a2152d6fd')
+              ,('public','strict_prepare_ready','','text[]',true,true,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_prepare, pg_temp','9b2d8a428b08e6618e8f209ac25caf3e58851551e1b1a71e67374e4c80d56ed8')
               ,('public','strict_prepare_command','text, text, text, integer, text, bigint, text, jsonb','jsonb',true,true,'v','plpgsql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_prepare, pg_temp','244249dabd6c41422b7f83d13be5684fa88e5c7bdc46bcf8ad61c419285f529e')
               ,('strict_prepare','contract_digest','','text',false,false,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_prepare, pg_temp','55bc44c33965688f408622c37258ebf30f43a6ea283d353cd67dcf24b67c0520')
               ` : ""}

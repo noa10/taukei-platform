@@ -10,7 +10,9 @@ require_synthetic_pg_tools
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   exec env -i PATH="$PATH" HOME="$HOME" LC_ALL=C bash -c 'script=$1; shift; source "$script" "$@"' bash "$0" "$@"
 fi
-[[ $# == 0 ]] || exit 2
+[[ $# -le 1 ]] || exit 2
+mode=${1:-full}
+case "$mode" in full|retired-before|retired-after|prepare-expiry) ;; *) exit 2 ;; esac
 umask 077
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd "$root"
@@ -159,9 +161,6 @@ start_api missing-b1.log TAUKEI_STRICT_CATALOG=enabled TAUKEI_STRICT_CATALOG_CAS
 request 503 client pos.bakaris-synthetic.test /health/ready -
 stop_api
 [[ $(psql -XAt -v ON_ERROR_STOP=1 -c 'SHOW data_directory') -ef "$scratch/db" ]]
-psql -Xq -v ON_ERROR_STOP=1 -f tests/bakaris-strict-prepare-authority.sql
-printf 'Observed B1 fixture contract SHA256: %s\n' "$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT strict_prepare.contract_digest()')"
-psql -XAt -v ON_ERROR_STOP=1 -c "SELECT n.nspname||'.'||p.proname,encode(sha256(convert_to(p.prosrc,'UTF8')),'hex') FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE (n.nspname='public' AND p.proname IN ('strict_prepare_ready','strict_prepare_command')) OR (n.nspname='strict_prepare' AND p.proname='contract_digest') ORDER BY 1"
 sql(){ psql -XAt -v ON_ERROR_STOP=1 "$@"; }
 # Full row fingerprints and actual cache/last_value/is_called for all sequences.
 snapshot(){
@@ -191,6 +190,34 @@ changed_only(){
   cmp "$scratch/$before.seq" "$scratch/$after.seq"
   printf 'Exact allowed row changes %s -> %s: %s\n' "$before" "$after" "$actual"
 }
+# A retired key alone is durable legacy state. Separate private fixtures
+# prove both rejected cutover and post-marker readiness; never delete/reopen
+# the tombstone (the whole disposable cluster stops at each mode's end).
+if [[ $mode == retired-before ]]; then
+  snapshot before_retirement
+  sql -c "INSERT INTO public.retired_idempotency_keys(idempotency_key) VALUES ('00000000-0000-0000-0000-000000000021')" >/dev/null
+  snapshot retired
+  changed_only before_retirement retired 'public.retired_idempotency_keys'
+  [[ $(sql -c 'SELECT public.strict_cash_ready() IS NOT NULL') == t ]]
+  if psql -Xq -v ON_ERROR_STOP=1 -f tests/bakaris-strict-prepare-authority.sql >"$scratch/cutover.out" 2>"$scratch/cutover.err"; then
+    echo 'Unexpected B1 cutover with retired legacy key' >&2; exit 1
+  fi
+  grep -q 'Expected clean enrolled B0 fixture' "$scratch/cutover.err"
+  [[ $(sql -c "SELECT to_regnamespace('strict_prepare') IS NULL AND to_regprocedure('public.strict_prepare_command(text,text,text,integer,text,bigint,text,jsonb)') IS NULL") == t ]]
+  [[ $(sql -c 'SELECT count(*) FROM public.retired_idempotency_keys') == 1 ]]
+  start_api retired-before.log TAUKEI_STRICT_CATALOG=enabled TAUKEI_STRICT_CATALOG_CASH=enabled TAUKEI_STRICT_CATALOG_PREPARE=enabled
+  request 503 client pos.bakaris-synthetic.test /health/ready -
+  jq -n --arg pin "$pin" '{intentId:"00000000-0000-0000-0000-000000000012",shiftId:"strict-open",openingSen:20000,expectedScope:{installationId:"bakaris-synthetic",outletId:"outlet-bakaris-synthetic",staffId:"clerk-bakaris-synthetic",sessionVersion:1,deviceFingerprint:$pin}}' >"$scratch/attempt"
+  request 503 client pos.bakaris-synthetic.test /catalog/opening cashier -X POST --json "$scratch/attempt"
+  snapshot cutover_refused
+  unchanged retired cutover_refused
+  stop_api
+  echo 'RETIRED BEFORE B1 PASS: cutover refused, marker/command absent, tombstone retained and no permit possible'
+  exit 0
+fi
+psql -Xq -v ON_ERROR_STOP=1 -f tests/bakaris-strict-prepare-authority.sql
+printf 'Observed B1 fixture contract SHA256: %s\n' "$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT strict_prepare.contract_digest()')"
+psql -XAt -v ON_ERROR_STOP=1 -c "SELECT n.nspname||'.'||p.proname,encode(sha256(convert_to(p.prosrc,'UTF8')),'hex') FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE (n.nspname='public' AND p.proname IN ('strict_prepare_ready','strict_prepare_command')) OR (n.nspname='strict_prepare' AND p.proname='contract_digest') ORDER BY 1"
 snapshot clean
 cat "$scratch/clean.seq"
 # No configuration fallback to prior APIs on the B1 marker.
@@ -208,6 +235,32 @@ start_api b1.log
 request 200 client pos.bakaris-synthetic.test /health/ready -
 request 200 client pos.bakaris-synthetic.test /catalog/opening/scope cashier
 jq 'del(.schemaVersion,.openingEvidenceEligible)' "$scratch/response" >"$scratch/scope"
+if [[ $mode == retired-after ]]; then
+  [[ $(sql -c 'SELECT public.strict_prepare_ready() IS NOT NULL') == t ]]
+  sql -c "INSERT INTO public.retired_idempotency_keys(idempotency_key) VALUES ('00000000-0000-0000-0000-000000000021')" >/dev/null
+  snapshot retired
+  changed_only clean retired 'public.retired_idempotency_keys'
+  [[ $(sql -c 'SELECT public.strict_prepare_ready() IS NULL AND strict_prepare.valid_state() IS FALSE') == t ]]
+  request 503 client pos.bakaris-synthetic.test /health/ready -
+  request 503 client pos.bakaris-synthetic.test /catalog/strict/scope cashier
+  jq -n --slurpfile scope "$scratch/scope" '{intentId:"00000000-0000-0000-0000-000000000012",shiftId:"strict-open",openingSen:20000,expectedScope:$scope[0]}' >"$scratch/attempt"
+  request 503 client pos.bakaris-synthetic.test /catalog/opening cashier -X POST --json "$scratch/attempt"
+  # Actual runtime connection independently refuses the command even if the
+  # guarded HTTP readiness check is bypassed in this trusted private fixture.
+  exp=$(sql -c 'SELECT floor(extract(epoch FROM clock_timestamp()))::bigint+600')
+  if psql "$DATABASE_URL" -XAt -v ON_ERROR_STOP=1 -v body="$(cat "$scratch/attempt")" -v pin="$pin" -v exp="$exp" <<'SQL' >"$scratch/raw.out" 2>"$scratch/raw.err"
+SELECT public.strict_prepare_command('bakaris-synthetic','pos.bakaris-synthetic.test','clerk-bakaris-synthetic',1,:'pin',:'exp'::bigint,'opening',:'body'::jsonb);
+SQL
+  then echo 'Unexpected direct B1 command with retired legacy key' >&2; exit 1; fi
+  grep -q 'STAFF_FORBIDDEN' "$scratch/raw.err"
+  [[ $(sql -c 'SELECT count(*) FROM strict_prepare.permits') == 0 ]]
+  [[ $(sql -c 'SELECT count(*) FROM public.retired_idempotency_keys') == 1 ]]
+  snapshot readiness_refused
+  unchanged retired readiness_refused
+  stop_api
+  echo 'RETIRED AFTER B1 PASS: readiness503, HTTP/direct refusal, zero permit, tombstone retained'
+  exit 0
+fi
 request 200 client pos.bakaris-synthetic.test /catalog/strict/scope cashier
 jq -e '.role=="cashier"' "$scratch/response" >/dev/null
 request 200 manager pos.bakaris-synthetic.test /catalog/strict/scope manager
@@ -343,6 +396,149 @@ release_waiter(){
   finish_child "$listener"; listener=
   [[ $(cat "$scratch/waiter-status") == "$expected" ]] || { cat "$scratch/holder.log" "$scratch/waiter-response" >&2; exit 1; }
 }
+# Fresh fixture for the two distinct expiry boundaries of the FIRST
+# PREPARE. No current hold and no prior prepare ever committed here.
+if [[ $mode == prepare-expiry ]]; then
+  opening_json 12 strict-open open
+  post 200 /catalog/opening open
+  snapshot opened
+  changed_only clean opened 'public.practice_opening_intents,public.shifts,strict_prepare.identities,strict_prepare.openings,strict_prepare.permits,strict_prepare.terminals'
+  quote_json 23 rice quote
+  jq '.items=[{productId:"rice",quantity:2,modifiers:["egg"]},{productId:"rival",quantity:1,modifiers:[]}]' "$scratch/quote" >"$scratch/ordered-quote"
+  post 200 /catalog/strict/quote ordered-quote
+  cp "$scratch/response" "$scratch/quote-result"
+  jq -e '.totalSen==1800 and .quoteStatus=="valid" and .hold==false' "$scratch/response" >/dev/null
+  snapshot quoted
+  changed_only opened quoted 'public.station_quotes,strict_prepare.identities,strict_prepare.permits,strict_prepare.quotes,strict_prepare.terminals'
+  jq -n --arg id "$(uuid 32)" --slurpfile q "$scratch/quote-result" --slurpfile scope "$scratch/scope"    '{intentId:$id,requestId:$q[0].requestId,shiftId:$q[0].shiftId,quoteFingerprint:$q[0].quoteFingerprint,totalSen:$q[0].totalSen,tenderedSen:2000,changeSen:200,expectedScope:$scope[0]}' >"$scratch/prepare"
+  [[ $(sql -c 'SELECT count(*) FROM strict_prepare.intents') == 0 ]]
+  mint_short(){
+    node --input-type=module - "$scratch" "$1" <<'JS'
+import {createHmac} from 'node:crypto';import {writeFileSync} from 'node:fs';
+const [dir,name]=process.argv.slice(2),now=Math.floor(Date.now()/1000),exp=now+14;
+const b=v=>Buffer.from(JSON.stringify(v)).toString('base64url');
+const data=b({alg:'HS256',typ:'JWT'})+'.'+b({sub:'clerk-bakaris-synthetic',iss:'taukei-local-auth',aud:'taukei-api',
+  sv:1,iat:now,exp,inst:'bakaris-synthetic'});
+writeFileSync(dir+'/'+name,'Authorization: Bearer '+data+'.'+createHmac('sha256',process.env.AUTH_JWT_SECRET).update(data).digest('base64url'));
+writeFileSync(dir+'/'+name+'-exp',String(exp));
+JS
+  }
+  wait_real_expiry(){
+    local expiry=$1 crossed=0
+    for _ in {1..450}; do
+      if [[ $(sql -c "SELECT extract(epoch FROM clock_timestamp())>=$expiry") == t ]]; then crossed=1; break; fi
+      sleep .05
+    done
+    [[ $crossed == 1 ]]
+  }
+  # Actual API request with current short-lived signed bearer waits at the
+  # stable gate before it can create any PREPARE permit. No clock override.
+  start_gate_holder
+  mint_short first-prepare-short
+  exp=$(cat "$scratch/first-prepare-short-exp")
+  start_waiter /catalog/strict/prepare prepare first-prepare-short
+  wait_blocked 'first mTLS PREPARE genuinely blocked before signed expiry'
+  [[ $(sql -c "SELECT extract(epoch FROM clock_timestamp())<$exp") == t ]]
+  snapshot still_blocked
+  unchanged quoted still_blocked
+  wait_real_expiry "$exp"
+  release_waiter 401
+  jq -e '.code=="INVALID_SESSION"' "$scratch/waiter-response" >/dev/null
+  snapshot first_refused
+  unchanged quoted first_refused
+  [[ $(sql -c 'SELECT count(*) FROM strict_prepare.intents') == 0 ]]
+  echo 'FIRST mTLS PREPARE expired behind actual gate; HTTP401 INVALID_SESSION and no state change'
+
+  # Exercise the *complete* PREPARE transaction's deferred COMMIT guard.
+  # Obtain the expiry from the unchanged real AuthService and its verified
+  # identity-keyed carrier on the private DB. Passing it positionally to SQL
+  # is the explicitly trusted runtime fixture boundary, not a client claim.
+  mint_short commit-short
+  exp=$(node --input-type=module - "$scratch" <<'JS'
+import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';const require=createRequire(import.meta.url);
+const {loadConfig}=require('./apps/api/dist/config.js');
+const {DatabaseService}=require('./apps/api/dist/database.service.js');
+const {AuthService,verifiedBearerExpiry}=require('./apps/api/dist/auth.service.js');
+const dir=process.argv[2],auth=readFileSync(dir+'/commit-short','utf8').trim().slice('Authorization: '.length);
+const cfg=loadConfig(),db=new DatabaseService(cfg);
+try {
+  const principal=await new AuthService(cfg,db).authenticate({authorization:auth,host:'pos.bakaris-synthetic.test',method:'POST'},'bearer');
+  assert.equal(principal.staffId,'clerk-bakaris-synthetic');assert.equal(principal.sessionVersion,1);
+  const expiry=verifiedBearerExpiry(principal);
+  assert.equal(expiry,Number(readFileSync(dir+'/commit-short-exp','utf8')));
+  assert.ok(Number.isSafeInteger(expiry)&&Date.now()/1000<expiry);
+  process.stdout.write(String(expiry));
+} finally { await db.onModuleDestroy(); }
+JS
+)
+  [[ $exp =~ ^[0-9]+$ && $(sql -c "SELECT extract(epoch FROM clock_timestamp())<$exp") == t ]]
+  rm -f "$scratch/held" "$scratch/release"
+  cat >"$scratch/expiry-commit.sql" <<SQL
+BEGIN;
+SELECT current_user;
+SELECT public.strict_prepare_command('bakaris-synthetic','pos.bakaris-synthetic.test','clerk-bakaris-synthetic',1,'$pin',$exp,'prepare',:'body'::jsonb);
+\! touch "$scratch/held"
+\! while [ ! -f "$scratch/release" ]; do sleep .05; done
+COMMIT;
+SQL
+  # Parent checks the actual psql status and specific error, not just a
+  # successful wrapper or a permission error. Exit 3 is ON_ERROR_STOP.
+  start_child drill env PGAPPNAME=b1-expiring-commit bash -c '
+    set +e
+    psql "$1" -XAt -v ON_ERROR_STOP=1 -v body="$2" -f "$3" >"$4" 2>"$5"
+    rc=$?
+    printf "%s
+" "$rc" >"$6"
+    [[ $rc == 3 ]]
+  ' bash "$DATABASE_URL" "$(cat "$scratch/prepare")" "$scratch/expiry-commit.sql"     "$scratch/commit.out" "$scratch/commit.err" "$scratch/commit.status"
+  for _ in {1..120}; do [[ -f $scratch/held ]] && break; sleep .05; done
+  [[ -f $scratch/held ]] || { cat "$scratch/commit.err" >&2; exit 1; }
+  grep -qx 'taukei_app' "$scratch/commit.out"
+  grep '^{' "$scratch/commit.out" | jq -e '.decision=="PREPARED" and .totalSen==1800 and .tenderedSen==2000 and .changeSen==200 and .cashAcceptanceAvailable==false and .settlementAvailable==false' >/dev/null
+  [[ $(sql -c "SELECT extract(epoch FROM clock_timestamp())<$exp") == t ]]
+  [[ $(sql -c "SELECT count(*) FROM pg_stat_activity WHERE application_name='b1-expiring-commit' AND usename='taukei_app' AND state='idle in transaction' AND query LIKE '%strict_prepare_command%'") == 1 ]]
+  snapshot uncommitted
+  unchanged quoted uncommitted
+  echo 'Complete runtime PREPARE returned expected decision before actual signed expiry; transaction still uncommitted'
+  wait_real_expiry "$exp"
+  touch "$scratch/release"
+  finish_child "$drill"; drill=
+  [[ $(cat "$scratch/commit.status") == 3 ]]
+  grep -q 'ERROR:  INVALID_SESSION' "$scratch/commit.err"
+  if grep -Eq 'STRICT_PREPARE_INTEGRITY|permission denied' "$scratch/commit.err"; then
+    echo 'Incorrect deferred COMMIT failure reason' >&2; exit 1
+  fi
+  snapshot commit_rolled_back
+  unchanged quoted commit_rolled_back
+  [[ $(sql -c 'SELECT count(*) FROM strict_prepare.intents') == 0 ]]
+  echo 'Complete PREPARE real runtime COMMIT rejected INVALID_SESSION after verified expiry; all rows and sequence state rolled back'
+
+  # Control: same exact current valid first request commits through real TLS.
+  # Deliberately drop the first successful body, then exact lookup/replay.
+  node "$scratch/waiter.mjs" "$scratch" "$port" /catalog/strict/prepare prepare cashier drop >"$scratch/first-valid-lost"
+  [[ $(cat "$scratch/first-valid-lost") == dropped ]]
+  snapshot prepared
+  changed_only quoted prepared 'strict_prepare.identities,strict_prepare.intents,strict_prepare.permits,strict_prepare.terminals'
+  [[ $(sql -c 'SELECT count(*) FROM strict_prepare.intents') == 1 ]]
+  [[ $(sql -c "SELECT total_sen||'|'||tendered_sen||'|'||change_sen FROM strict_prepare.intents") == '1800|2000|200' ]]
+  post 200 /catalog/strict/lookup prepare
+  cp "$scratch/response" "$scratch/first-valid-result"
+  jq -e '.decision=="PREPARED" and .hold and .cashAcceptanceAvailable==false and .settlementAvailable==false' "$scratch/response" >/dev/null
+  post 200 /catalog/strict/prepare prepare
+  cmp "$scratch/first-valid-result" "$scratch/response"
+  post 404 /catalog/strict/settle prepare
+  post 404 /catalog/practice prepare
+  request 200 client pos.bakaris-synthetic.test /health/ready -
+  snapshot replayed
+  unchanged prepared replayed
+  [[ $(sql -c 'SELECT strict_prepare.valid_state() AND (SELECT count(*) FROM strict_prepare.permits)=3') == t ]]
+  cmp "$scratch/clean.seq" "$scratch/replayed.seq"
+  shasum -a256 "$scratch/clean.seq" "$scratch/replayed.seq"
+  stop_api
+  echo 'FIRST PREPARE EXPIRY PASS: mTLS first refusal, real complete runtime COMMIT refusal, actual valid first prepare/lost reply/readback once'
+  exit 0
+fi
 # Genuine competing typed opening decision: fence commits first; late open
 # conflicts; failed opener readback exact terminal evidence, no shift.
 opening_json 11 "$(uuid 15)" fence
