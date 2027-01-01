@@ -1,4 +1,5 @@
 import { CatalogController } from "./catalog.controller";
+import { StrictCatalogController } from "./strict-catalog.controller";
 import { SyntheticShiftCloseController } from "./synthetic-shift-close.controller";
 import { TableController } from "./table.controller";
 import { CashController } from "./cash.controller";
@@ -7,7 +8,7 @@ import { APP_GUARD } from "@nestjs/core";
 import { AuthController } from "./auth.controller";
 import { AuthGuard } from "./auth.guard";
 import { AuthService } from "./auth.service";
-import { APP_CONFIG, staffCatalogEnabled, syntheticIntegratedEnabled, syntheticShiftCloseEnabled, loadConfig } from "./config";
+import { APP_CONFIG, staffCatalogEnabled, syntheticIntegratedEnabled, syntheticShiftCloseEnabled, strictCatalogEnabled, loadConfig } from "./config";
 import { DatabaseService } from "./database.service";
 import { KitchenController, KitchenFeed } from "./kitchen.controller";
 import { HealthController } from "./health.controller";
@@ -18,7 +19,7 @@ import { SalesService } from "./sales.service";
 
 @Module({
   // The qualification station cannot submit a quote to the legacy cash routes.
-  controllers: staffCatalogEnabled
+  controllers: strictCatalogEnabled ? [StrictCatalogController, HealthController] : staffCatalogEnabled
     ? [CatalogController, HealthController, ...(syntheticIntegratedEnabled ? [AuthController, KitchenController, ReportsController, ReceiptCheckoutController, ...(syntheticShiftCloseEnabled() ? [SyntheticShiftCloseController] : [])] : [])]
     : [TableController, CashController, HealthController, KitchenController, AuthController, SalesController, ReportsController],
   providers: [
@@ -26,7 +27,7 @@ import { SalesService } from "./sales.service";
     { provide: APP_GUARD, useClass: AuthGuard },
     DatabaseService,
     AuthService,
-    ...(staffCatalogEnabled ? (syntheticIntegratedEnabled ? [KitchenFeed, ReportsService, SalesService] : []) : [KitchenFeed, ReportsService, SalesService]),
+    ...(strictCatalogEnabled ? [] : staffCatalogEnabled ? (syntheticIntegratedEnabled ? [KitchenFeed, ReportsService, SalesService] : []) : [KitchenFeed, ReportsService, SalesService]),
   ],
   exports: [APP_CONFIG, DatabaseService],
 })

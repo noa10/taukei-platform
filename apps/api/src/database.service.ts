@@ -1,7 +1,7 @@
 import { ApiProblem } from "./errors";
 import { Inject, Injectable, OnModuleDestroy } from "@nestjs/common";
 import { Pool, PoolClient, QueryResultRow } from "pg";
-import { APP_CONFIG, staffCatalogEnabled, practiceCashEnabled, syntheticIntegratedEnabled, openingEvidenceEnabled, AppConfig } from "./config";
+import { APP_CONFIG, staffCatalogEnabled, practiceCashEnabled, syntheticIntegratedEnabled, openingEvidenceEnabled, strictCatalogEnabled, strictCatalogActive, AppConfig } from "./config";
 
 @Injectable()
 export class DatabaseService implements OnModuleDestroy {
@@ -65,6 +65,7 @@ export class DatabaseService implements OnModuleDestroy {
   }
 
   async ready(client?: PoolClient): Promise<boolean> {
+    if (strictCatalogEnabled ? !strictCatalogActive() : process.env.TAUKEI_STRICT_CATALOG !== undefined) return false;
     const intent = "(text,text,text,integer,text,timestamptz,text,text,text,text,text,integer,text,text)";
     const sale = "(text,text,text,text,text,jsonb,text,integer,timestamptz)";
     const strict = process.env.TAUKEI_STRICT === "required";
@@ -81,7 +82,7 @@ export class DatabaseService implements OnModuleDestroy {
       : (openingEvidenceEnabled
         ? "03a3bcbdefbb28513450e66045bc8ff91cdd322738575e39af8c4d189d953558"
         : "8814d03caff25a7d9b15c6e8f12890b729f46db98fd5d4c1e007b5b6ed05420b");
-    const required = [
+    const baselineRequired = [
       ...(syntheticIntegratedEnabled ? ["public.synthetic_site_ready()"] : []),
       ...(syntheticClose ? ["public.synthetic_shift_close(text,text,text,integer,text,timestamptz,text,uuid,integer)"] : []),
       ...(practice ? ["public.practice_cash(text,text,text,integer,text,text,jsonb)"] : []),
@@ -106,11 +107,47 @@ export class DatabaseService implements OnModuleDestroy {
       "public.api_paid_review(text,text,text,integer,text,timestamptz,text)",
       "public.api_create_sale_scoped(text,text,text,integer,text,text,text,text,text,jsonb,text,integer,timestamptz)",
     ];
+    // Stage A has no financial, opening, quote, enrollment, worker or legacy
+    // mutation surface. Keep the older helper source pins but revoke their
+    // runtime EXECUTE in the dedicated fixture.
+    const strictBase = ["public.synthetic_site_ready()", "public.api_installation_ready(text,text[])",
+      "public.api_authorize_bearer(text,text,text,integer,timestamptz)"];
+    const strictCommands = ["public.strict_catalog_ready()",
+      "public.strict_catalog_command(text,text,text,integer,text,text,jsonb)"];
+    const required = strictCatalogEnabled ? [...strictBase, ...strictCommands] : baselineRequired;
     const forbidden = ["public.worker_claim_events(text,integer)", "public.admin_bind_installation(text,text,text,text)", "public.api_retire_idempotency_key(text)", "public.api_get_checkout(text,text)", "public.cash_intent_v6" + intent, "public.api_create_sale" + sale,
-      "public.create_sale_v6" + sale];
+      "public.create_sale_v6" + sale,
+      ...(strictCatalogEnabled ? baselineRequired.filter(signature => !strictBase.includes(signature)) : [])];
     try {
       const { rows: [row] } = await (client ?? this.pool).query<{ ready: boolean }>(`
         SELECT current_user = 'taukei_app'
+          ${strictCatalogEnabled ? `
+          AND to_regnamespace('strict_catalog') IS NOT NULL
+          -- Pin the attestation helper itself, the runtime read dispatcher,
+          -- and the private catalog/immutability helpers independently.
+          AND CASE WHEN NOT EXISTS (
+            SELECT FROM (VALUES
+              ('public','strict_catalog_ready','','text[]',true,'s','sql','search_path=pg_catalog, public, strict_catalog, pg_temp','fa8ff960c9799962df7d17ef177c7e0067e8119a0229f7b4946e4849d00bf719'),
+              ('public','strict_catalog_command','text, text, text, integer, text, text, jsonb','jsonb',true,'v','plpgsql','search_path=pg_catalog, public, strict_catalog, pg_temp','af6d57746f177dd471c0b688c8bd78e9feba9417f92f5144b205dbd0e2c66e89'),
+              ('strict_catalog','contract_digest','','text',false,'s','sql','search_path=pg_catalog, public, strict_catalog, pg_temp','12cb408ea840859ec16f95e2aac9ad96ff8fc60973b8c0d7d2b9c081ddf6d342'),
+              ('strict_catalog','freeze_mapping','','trigger',false,'v','plpgsql','search_path=pg_catalog','b19bcea04d6e8919a840f211a93271d622e52963fcc81df76e648089350bb2d7')
+            ) expected(namespace,name,argtypes,return_type,definer,volatility,language,path,digest)
+            WHERE NOT EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+              JOIN pg_language l ON l.oid=p.prolang
+              WHERE n.nspname=expected.namespace AND p.proname=expected.name
+                AND oidvectortypes(p.proargtypes)=expected.argtypes AND p.prorettype=expected.return_type::regtype
+                AND p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)
+                AND p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.payments'::regclass)
+                AND p.prosecdef=expected.definer AND p.provolatile::text=expected.volatility
+                AND l.lanname=expected.language AND p.proconfig=ARRAY[expected.path]
+                AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')=expected.digest
+                AND has_function_privilege(p.oid,'EXECUTE')=expected.definer)
+          ) THEN public.strict_catalog_ready() = $7::text[] ELSE false END
+          ` : `
+          AND to_regnamespace('strict_catalog') IS NULL
+          AND to_regprocedure('public.strict_catalog_ready()') IS NULL
+          AND to_regprocedure('public.strict_catalog_command(text,text,text,integer,text,text,jsonb)') IS NULL
+          `}
           ${syntheticIntegratedEnabled ? `
           AND EXISTS (SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('public.synthetic_site_ready()')
             AND p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)
@@ -399,7 +436,8 @@ export class DatabaseService implements OnModuleDestroy {
             SELECT FROM unnest($4::text[]) AS f(signature)
             WHERE has_function_privilege(to_regprocedure(signature), 'EXECUTE') IS NOT FALSE
           ) AS ready`,
-        [this.config.installationId, this.config.allowedHosts, required, forbidden, strict, drawer]);
+        [this.config.installationId, this.config.allowedHosts, required, forbidden, strict, drawer,
+          ...(strictCatalogEnabled ? [process.env.TAUKEI_MTLS_PINS!.split(",").sort()] : [])]);
       return row?.ready === true;
     } catch {
       return false;

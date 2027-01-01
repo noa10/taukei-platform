@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 // Route registration and schema checks must agree for this process lifetime.
 export const staffCatalogEnabled = process.env.TAUKEI_STAFF_CATALOG === "enabled";
 export const syntheticIntegratedEnabled = process.env.TAUKEI_SYNTHETIC_INTEGRATED === "enabled";
+export const strictCatalogEnabled = process.env.TAUKEI_STRICT_CATALOG === "enabled";
 
 export const practiceCashEnabled = staffCatalogEnabled &&
   process.env.NODE_ENV === "test" && process.env.TAUKEI_CASH_LAB === "synthetic";
@@ -124,6 +125,20 @@ export function validStationAddress(site: string, host: string): boolean {
 // Enforce at bootstrap, including production workers that have no HTTP listener.
 export function checkProduction(env: NodeJS.ProcessEnv, worker = false): void {
   const nodeEnv = normalizedNodeEnv(env);
+  if (env.TAUKEI_STRICT_CATALOG !== undefined) {
+    const pins = env.TAUKEI_MTLS_PINS?.split(",") ?? [];
+    if (worker || env.TAUKEI_STRICT_CATALOG !== "enabled" || env.NODE_ENV !== "test" ||
+        env.TAUKEI_SYNTHETIC_INTEGRATED !== "enabled" || env.TAUKEI_STAFF_CATALOG !== "enabled" ||
+        env.TAUKEI_CASH_LAB !== "synthetic" || env.TAUKEI_OPENING_EVIDENCE !== "enabled" ||
+        env.INSTALLATION_ID !== "bakaris-synthetic" || env.API_HOST !== "127.0.0.1" ||
+        env.API_ALLOWED_HOSTS !== "pos.bakaris-synthetic.test" ||
+        ["TAUKEI_STRICT","TAUKEI_DRAWER","TAUKEI_TABLE_LAB","TAUKEI_SYNTHETIC_SHIFT_CLOSE",
+         "TAUKEI_OWNER_PRICES","TAUKEI_TEST_CLOCK_ISO"].some(key => env[key] !== undefined) ||
+        pins.length !== 3 || new Set(pins).size !== 3 ||
+        pins.some(pin => pin.length !== 95 || !/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/.test(pin)) ||
+        !env.TAUKEI_MTLS_KEY?.trim() || !env.TAUKEI_MTLS_CERT?.trim() || !env.TAUKEI_MTLS_CA?.trim())
+      throw Error("Invalid read-only strict catalog test profile");
+  }
   if (env.TAUKEI_SYNTHETIC_INTEGRATED !== undefined && (
     env.TAUKEI_SYNTHETIC_INTEGRATED !== "enabled" || nodeEnv !== "test" ||
     env.TAUKEI_STAFF_CATALOG !== "enabled" || env.INSTALLATION_ID !== "bakaris-synthetic" ||
@@ -174,6 +189,16 @@ export function syntheticShiftCloseEnabled(env: NodeJS.ProcessEnv = process.env)
   }
 }
 
+export function strictCatalogActive(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.TAUKEI_STRICT_CATALOG !== "enabled") return false;
+  try {
+    checkProduction(env);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // Opening evidence authority is re-derived at request time; anything other
 // than the exact tested profile fails closed.
 export function openingEvidenceActive(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -193,6 +218,8 @@ export function openingEvidenceActive(env: NodeJS.ProcessEnv = process.env): boo
 // not silently inherit production mode or rehearsal switches.
 export function checkGuestProduction(env: NodeJS.ProcessEnv, site: string, host: string): void {
   const nodeEnv = normalizedNodeEnv(env);
+  if (env.TAUKEI_STRICT_CATALOG !== undefined)
+    throw Error("Strict catalog mode is unavailable to guest processes");
   if (env.TAUKEI_SYNTHETIC_INTEGRATED !== undefined)
     throw Error("Synthetic integrated mode is unavailable to guest processes");
   if (env.TAUKEI_SYNTHETIC_SHIFT_CLOSE !== undefined)
