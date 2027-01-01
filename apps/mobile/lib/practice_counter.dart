@@ -120,10 +120,15 @@ class _CounterState extends State<PracticeCounter>
   bool reconciling = false;
   bool legacyOpeningHold = false;
   bool openingChecked = false;
+  bool openingScopeVerified = false;
+  bool pendingRecoveryAllowed = false;
+  bool pendingDetailsAuthorized = false;
   OpeningRecord? openingRecord;
   bool get current => mounted && (widget.isCurrent?.call() ?? true);
   bool get checkoutAllowed =>
-      openingChecked && (openingRecord?.enablesCheckout ?? false);
+      openingScopeVerified &&
+      openingChecked &&
+      (openingRecord?.enablesCheckout ?? false);
   final tender = TextEditingController();
   late List<MenuProduct> menu = widget.menu;
   final lines = <_Line>[];
@@ -158,6 +163,9 @@ class _CounterState extends State<PracticeCounter>
   Future<void> load() async {
     ready = false;
     openingChecked = false;
+    openingScopeVerified = false;
+    pendingRecoveryAllowed = false;
+    pendingDetailsAuthorized = false;
     openingRecord = null;
     legacyOpeningHold = false;
     try {
@@ -173,19 +181,33 @@ class _CounterState extends State<PracticeCounter>
       final profile = widget.station.profile;
       pending = records.$1.singleOrNull;
       if (records.$1.length > 1) throw const FormatException('Invalid journal');
-      // A pending sale always has priority. Preserve its existing recovery
-      // path even when a legacy opening also needs manager attention.
+      if (records.$3.isNotEmpty) {
+        final record = OpeningRecord.decode(records.$3.single['record']);
+        if (record.origin != profile.origin.host ||
+            record.scope.installationId != profile.installation) {
+          message = 'Manager reconciliation required. Opening and checkout are blocked.';
+          return;
+        }
+        openingRecord = record;
+      }
+      // A pending sale always has priority, but do not disclose its local
+      // details before current authorization. A legacy unbound sale can
+      // recover only through the authoritative receipt, never through locally
+      // inferred actor/device identity.
       if (pending != null) {
         if (pending!['site'] != profile.installation ||
             pending!['origin'] != profile.origin.host ||
             pending!['shift'] is! String ||
             pending!['request'] is! String ||
             pending!['total'] is! int ||
-            pending!['tender'] is! int) {
-          message = 'Pending ticket belongs to another station or is invalid. Contact your manager.';
+            pending!['tender'] is! int ||
+            (openingRecord != null &&
+                pending!['shift'] != openingRecord!.intent.shiftId)) {
+          message =
+              'Manager reconciliation required. Pending records remain held.';
           return;
         }
-        ready = true;
+        ready = await authorizePendingSale();
         return;
       }
       resetOpeningForm();
@@ -195,30 +217,66 @@ class _CounterState extends State<PracticeCounter>
         message = 'Legacy opening has no verified staff or device binding. Contact your manager. Do not retry or collect cash.';
         return;
       }
-      if (records.$3.isEmpty) {
+      if (openingRecord == null) {
         ready = true;
         return;
       }
-      final record = OpeningRecord.decode(records.$3.single['record']);
-      if (record.origin != profile.origin.host ||
-          record.scope.installationId != profile.installation) {
-        message =
-            'Pending opening belongs to another station. Contact your manager.';
-        return;
-      }
-      openingRecord = record;
-      shift.text = record.intent.shiftId;
-      opening.text = '${record.intent.openingSen}';
       ready = true;
       // Restart and re-entry are lookup-only. Never repeat the opening or
       // manufacture a fence in response to a lost reply.
       await checkOpening(loadMenu: true);
-    } on Exception {
+    } catch (_) {
       message = 'Cannot check opening or pending sales. Contact your manager.';
     } finally {
       if (current) {
         setState(() => busy = false);
       }
+    }
+  }
+
+  Future<bool> authorizePendingSale() async {
+    final row = pending;
+    pendingRecoveryAllowed = false;
+    pendingDetailsAuthorized = false;
+    if (row == null || !current) return false;
+    try {
+      final db = await database;
+      final record = openingRecord;
+      // The current durable rows must still match the view before we issue
+      // even a receipt read or an explicitly requested closure.
+      final unchanged = await db.transaction((txn) async {
+        final sale = (await txn.query('pending')).singleOrNull;
+        final openingRow = (await txn.query('opening_intent')).singleOrNull;
+        return sale != null &&
+            sale.length == row.length &&
+            row.entries.every((e) => sale[e.key] == e.value) &&
+            (record == null
+                ? openingRow == null
+                : openingRow?['record'] == record.encode());
+      });
+      if (!current || !unchanged) throw StateError('Journal changed');
+      if (record == null) {
+        // Authenticates site/outlet only. Never authorizes a new opening or
+        // local sale disclosure; details appear only on exact receipt result.
+        await widget.station.menu(widget.staff);
+      } else {
+        if (row['shift'] != record.intent.shiftId) {
+          throw StateError('Wrong shift');
+        }
+        final scope = await widget.station.openingScope(widget.staff);
+        if (!record.sameBinding(scope)) throw StateError('Wrong scope');
+        if (!current) return false;
+        pendingDetailsAuthorized = true;
+      }
+      if (!current) return false;
+      pendingRecoveryAllowed = true;
+      return true;
+    } catch (_) {
+      receipt = null;
+      closed = false;
+      confirming = false;
+      message = 'Manager reconciliation required. Pending records remain held.';
+      return false;
     }
   }
 
@@ -230,10 +288,13 @@ class _CounterState extends State<PracticeCounter>
     });
     try {
       await operation();
-    } on Exception {
+    } catch (_) {
       if (!current) return;
       if (pending == null) {
         openingChecked = false;
+        openingScopeVerified = false;
+        shift.clear();
+        opening.clear();
         quote = null;
         tender.clear();
         message = 'Could not verify this ticket or opening. Check the original record.';
@@ -294,7 +355,7 @@ class _CounterState extends State<PracticeCounter>
     final OpeningScope scope;
     try {
       scope = await widget.station.openingScope(widget.staff);
-    } on Exception {
+    } catch (_) {
       message = 'Opening scope unavailable. Check access before attempting an opening.';
       return;
     }
@@ -316,7 +377,7 @@ class _CounterState extends State<PracticeCounter>
       if ((await store.read())?.encode() != record.encode()) {
         throw StateError('Opening record changed');
       }
-    } on Exception {
+    } catch (_) {
       ready = false;
       message = 'Cannot verify opening journal. Sign in again to check pending records.';
       return;
@@ -324,6 +385,7 @@ class _CounterState extends State<PracticeCounter>
     if (!current) return;
     openingRecord = record;
     openingChecked = false;
+    openingScopeVerified = true;
     showOpening = false;
     try {
       final evidence = await widget.station.submitOpening(
@@ -338,9 +400,10 @@ class _CounterState extends State<PracticeCounter>
       openingRecord = await store.resolve(record, evidence);
       if (!current) return;
       await acceptOpening(loadMenu: true);
-    } on Exception {
+    } catch (_) {
       openingChecked = false;
-      message = 'Opening unconfirmed. Check the original opening; do not retry or collect cash.';
+      openingScopeVerified = false;
+      message = 'Opening unconfirmed. Check access to the opening; do not retry or collect cash.';
     }
   }
 
@@ -352,6 +415,7 @@ class _CounterState extends State<PracticeCounter>
   }) async {
     final record = openingRecord;
     openingChecked = false;
+    openingScopeVerified = false;
     reconciling = false;
     if (record == null ||
         legacyOpeningHold ||
@@ -382,9 +446,12 @@ class _CounterState extends State<PracticeCounter>
       if (!record.sameBinding(scope)) {
         quote = null;
         tender.clear();
-        message = 'Opening belongs to another staff session or device. Contact your manager.';
+        message = 'Manager reconciliation required. Opening and checkout are blocked.';
         return false;
       }
+      openingScopeVerified = true;
+      shift.text = record.intent.shiftId;
+      opening.text = '${record.intent.openingSen}';
       final evidence = reconcile
           ? await widget.station.reconcileOpening(
               widget.staff,
@@ -401,11 +468,31 @@ class _CounterState extends State<PracticeCounter>
       if (!current) return false;
       await acceptOpening(loadMenu: loadMenu);
       return checkoutAllowed;
-    } on Exception {
+    } on OpeningRefused catch (error) {
       openingChecked = false;
       quote = null;
       tender.clear();
-      message = 'Opening remains unconfirmed. Keep the original reference and contact your manager.';
+      // A read-only unknown (409) following a matching scope remains held;
+      // that scope does not prove an opening exists. Revoked/denied or other
+      // refusal invalidates local disclosure and all reconciliation controls.
+      if (!openingScopeVerified || error.status != 409) {
+        openingScopeVerified = false;
+        shift.clear();
+        opening.clear();
+        message = 'Manager reconciliation required. Opening and checkout are blocked.';
+      } else {
+        message = 'Opening remains unconfirmed. Keep the original reference and contact your manager.';
+      }
+      return false;
+    } catch (_) {
+      openingChecked = false;
+      openingScopeVerified = false;
+      quote = null;
+      tender.clear();
+      shift.clear();
+      opening.clear();
+      message =
+          'Manager reconciliation required. Opening and checkout are blocked.';
       return false;
     }
   }
@@ -449,6 +536,7 @@ class _CounterState extends State<PracticeCounter>
     if (!current) return;
     openingRecord = null;
     openingChecked = false;
+    openingScopeVerified = false;
     menu = [];
     resetOpeningForm();
   }
@@ -545,7 +633,7 @@ class _CounterState extends State<PracticeCounter>
         message = 'Journal changed. Sign in again to check pending records.';
         return;
       }
-    } on Exception {
+    } catch (_) {
       ready = false;
       message =
           'Could not reserve the ticket. Sign in again to check pending sales.';
@@ -557,7 +645,7 @@ class _CounterState extends State<PracticeCounter>
   }
 
   Future<void> resolve({bool send = false, bool closeUnpaid = false}) async {
-    if (!current) return;
+    if (!current || !await authorizePendingSale() || !current) return;
     final row = pending!;
     final amounts = (
       totalSen: row['total'] as int,
@@ -566,26 +654,38 @@ class _CounterState extends State<PracticeCounter>
     confirming = false;
     final requestId = row['request'] as String;
     final shiftId = row['shift'] as String;
-    final received = send
-        ? await widget.station.practice(
-            widget.staff,
-            requestId,
-            shiftId,
-            amounts,
-          )
-        : await widget.station.recoverPractice(
-            widget.staff,
-            requestId,
-            shiftId,
-            amounts,
-            closeUnpaid: closeUnpaid,
-          );
-    if (!current) return;
-    receipt = received;
-    closed = receipt == null;
+    try {
+      final received = send
+          ? await widget.station.practice(
+              widget.staff,
+              requestId,
+              shiftId,
+              amounts,
+            )
+          : await widget.station.recoverPractice(
+              widget.staff,
+              requestId,
+              shiftId,
+              amounts,
+              closeUnpaid: closeUnpaid,
+            );
+      if (!current) return;
+      receipt = received;
+      closed = receipt == null;
+      // Only the authoritative exact receipt/abandonment reveals legacy data.
+      pendingDetailsAuthorized = true;
+    } catch (_) {
+      if (!current) return;
+      receipt = null;
+      closed = false;
+      pendingDetailsAuthorized = false;
+      confirming = false;
+      message = 'Payment unconfirmed. Check the original receipt before collecting again.';
+    }
   }
 
   Future<void> next() async {
+    if (!await authorizePendingSale() || !current) return;
     final count = await (await database).delete(
       'pending',
       where: 'request=?',
@@ -731,11 +831,12 @@ class _CounterState extends State<PracticeCounter>
       children: [
         if (message.isNotEmpty)
           Semantics(liveRegion: true, child: Text(message)),
-        if (ready && pending != null) ...[
-          Text(
-            'Shift ${pending!['shift']} · ${money(pending!['total'] as int)}',
-          ),
-          if (receipt == null) ...[
+        if (ready && pending != null && pendingRecoveryAllowed) ...[
+          if (pendingDetailsAuthorized)
+            Text(
+              'Shift ${pending!['shift']} · ${money(pending!['total'] as int)}',
+            ),
+          if (pendingDetailsAuthorized && receipt == null) ...[
             const Text('Ticket ID'),
             SelectableText(pending!['request'] as String),
           ],
@@ -788,24 +889,30 @@ class _CounterState extends State<PracticeCounter>
               child: const Text('Next ticket'),
             ),
           ],
+        ] else if (pending != null) ...[
+          const Text(
+            'Manager reconciliation required. Pending records remain held.',
+          ),
         ] else if (ready && !checkoutAllowed) ...[
           if (legacyOpeningHold)
             const Text(
               'Manager reconciliation required. Opening and checkout are blocked.',
             )
           else if (openingRecord != null) ...[
-            Text(
-              'Shift ${openingRecord!.intent.shiftId} · ${money(openingRecord!.intent.openingSen)}',
-            ),
-            const Text('Original opening reference'),
-            SelectableText(openingRecord!.intent.intentId),
+            if (openingScopeVerified) ...[
+              Text(
+                'Shift ${openingRecord!.intent.shiftId} · ${money(openingRecord!.intent.openingSen)}',
+              ),
+              const Text('Original opening reference'),
+              SelectableText(openingRecord!.intent.intentId),
+            ],
             FilledButton(
               onPressed: () => run(() async {
                 await checkOpening(loadMenu: true);
               }),
               child: const Text('Check opening'),
             ),
-            if (openingRecord!.isPending)
+            if (openingScopeVerified && openingRecord!.isPending)
               if (reconciling) ...[
                 const Text(
                   'If no opening exists, this permanently fences the original intent. If it exists, its recorded disposition is returned.',
@@ -825,7 +932,9 @@ class _CounterState extends State<PracticeCounter>
                   onPressed: () => setState(() => reconciling = true),
                   child: const Text('Reconcile opening'),
                 ),
-            if (openingChecked && !openingRecord!.enablesCheckout)
+            if (openingScopeVerified &&
+                openingChecked &&
+                !openingRecord!.enablesCheckout)
               TextButton(
                 onPressed: () => run(startAnotherOpening),
                 child: const Text('Start another practice shift'),

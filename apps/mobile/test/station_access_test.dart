@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -18,6 +19,7 @@ void main() {
     var ready = false;
     var wrong = true;
     var catalogRequests = 0;
+    var scopeRequests = 0;
     const setup = MethodChannel('taukei/setup');
     const station = MethodChannel('taukei/station');
     messenger.setMockMethodCallHandler(setup, (call) async {
@@ -36,6 +38,21 @@ void main() {
     messenger.setMockMethodCallHandler(station, (call) async {
       if (call.arguments['op'] == 'enroll') {
         throw PlatformException(code: 'LOCKED');
+      }
+      if (call.arguments['op'] == 'opening-scope') {
+        scopeRequests++;
+        if (call.arguments['bearer'] == 'invalid') {
+          throw PlatformException(code: 'REFUSED', details: 401);
+        }
+        return jsonEncode({
+          'schemaVersion': 1,
+          'installationId': 'central',
+          'outletId': 'outlet-central',
+          'staffId': 'clerk',
+          'sessionVersion': 1,
+          'deviceFingerprint': List.filled(32, 'AA').join(':'),
+          'openingEvidenceEligible': true,
+        });
       }
       expect(call.arguments['op'], 'catalog');
       catalogRequests++;
@@ -76,11 +93,17 @@ void main() {
     expect(find.textContaining('Enrollment unconfirmed'), findsOneWidget);
     await tap('Already enrolled? Sign in');
     if (practiceEnabled) {
+      await tester.enterText(find.byType(TextField), 'invalid');
+      await tap('View menu');
+      expect(find.text('Staff sign-in'), findsOneWidget);
+      expect(find.text('Open practice shift'), findsNothing);
+      expect(catalogRequests, 0);
       await tester.enterText(find.byType(TextField), 'cashier');
       await tap('View menu');
       expect(find.text('Open practice shift'), findsOneWidget);
       expect(find.text('Rice'), findsNothing);
       expect(catalogRequests, 0);
+      expect(scopeRequests, 2);
     } else {
       for (final mismatch in [true, false]) {
         wrong = mismatch;

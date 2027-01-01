@@ -47,4 +47,17 @@ class StationRouteTest {
         }
         StationRoute.checkOpeningFingerprint("opening-scope", null, der)
     }
+    @Test fun negotiatedLeafMustMatchConfiguredCertificate() {
+        val configured = byteArrayOf(1, 2, 3)
+        StationRoute.checkNegotiatedCertificate(configured, configured.copyOf())
+        for (other in listOf(null, byteArrayOf(1, 2), byteArrayOf(1, 2, 4))) {
+            var refused = false
+            try {
+                StationRoute.checkNegotiatedCertificate(configured, other)
+            } catch (_: IllegalStateException) {
+                refused = true
+            }
+            check(refused)
+        }
+    }
 }

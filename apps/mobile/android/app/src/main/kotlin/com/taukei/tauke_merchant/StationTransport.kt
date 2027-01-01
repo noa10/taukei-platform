@@ -28,6 +28,11 @@ internal data class StationRoute(val method: String, val path: String) {
             check(actual == expected)
         }
 
+        /** Verify the peer-selected local certificate, not just the disk copy. */
+        fun checkNegotiatedCertificate(configured: ByteArray, negotiated: ByteArray?) {
+            check(negotiated != null && configured.contentEquals(negotiated))
+        }
+
         fun resolve(op: String): StationRoute = when (op) {
             "catalog" -> StationRoute("GET", "/api/v1/catalog")
             "opening-scope" -> StationRoute("GET", "/api/v1/catalog/opening/scope")
@@ -92,6 +97,12 @@ internal object StationTransport {
                 socket.enabledProtocols = arrayOf("TLSv1.3")
                 socket.sslParameters = socket.sslParameters.apply { endpointIdentificationAlgorithm="HTTPS" }
                 socket.startHandshake()
+                // The provider may see other aliases in AndroidKeyStore.
+                // Never send bearer or request bytes unless this handshake
+                // actually presented this station's configured leaf.
+                val negotiated = socket.session.localCertificates?.firstOrNull() as? X509Certificate
+                StationRoute.checkNegotiatedCertificate(leaf.encoded, negotiated?.encoded)
+                StationRoute.checkOpeningFingerprint(op, expectedFingerprint, negotiated!!.encoded)
                 val headers = "$requestLine HTTP/1.1\r\nHost: $host\r\nAuthorization: Bearer $bearer\r\n" +
                     "Content-Type: application/json\r\nContent-Length: ${payload.size}\r\nConnection: close\r\n\r\n"
                 // DNS and TLS can outlast the Flutter request. Check again
