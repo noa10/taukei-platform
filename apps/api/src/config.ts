@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 export const staffCatalogEnabled = process.env.TAUKEI_STAFF_CATALOG === "enabled";
 export const syntheticIntegratedEnabled = process.env.TAUKEI_SYNTHETIC_INTEGRATED === "enabled";
 export const strictCatalogEnabled = process.env.TAUKEI_STRICT_CATALOG === "enabled";
+export const strictCatalogPostingEnabled = process.env.TAUKEI_STRICT_CATALOG_POSTING === "enabled";
 export const strictCatalogSettlementEnabled = process.env.TAUKEI_STRICT_CATALOG_SETTLEMENT === "enabled";
 export const strictCatalogPrepareEnabled = process.env.TAUKEI_STRICT_CATALOG_PREPARE === "enabled";
 export const strictCatalogCashEnabled = process.env.TAUKEI_STRICT_CATALOG_CASH === "enabled";
@@ -128,6 +129,11 @@ export function validStationAddress(site: string, host: string): boolean {
 // Enforce at bootstrap, including production workers that have no HTTP listener.
 export function checkProduction(env: NodeJS.ProcessEnv, worker = false): void {
   const nodeEnv = normalizedNodeEnv(env);
+  if (env.TAUKEI_STRICT_CATALOG_POSTING !== undefined &&
+      (env.TAUKEI_STRICT_CATALOG_POSTING !== "enabled" || env.TAUKEI_STRICT_CATALOG_CASH !== "enabled" ||
+        env.TAUKEI_STRICT_CATALOG !== "enabled" || env.TAUKEI_STRICT_CATALOG_PREPARE !== undefined ||
+        env.TAUKEI_STRICT_CATALOG_SETTLEMENT !== undefined))
+    throw Error("Strict posting B2b requires the exact strict cash B0 sibling profile, without B1 or B2a");
   if (env.TAUKEI_STRICT_CATALOG_SETTLEMENT !== undefined &&
       (env.TAUKEI_STRICT_CATALOG_SETTLEMENT !== "enabled" || env.TAUKEI_STRICT_CATALOG_CASH !== "enabled" ||
         env.TAUKEI_STRICT_CATALOG !== "enabled" || env.TAUKEI_STRICT_CATALOG_PREPARE !== undefined))
@@ -227,6 +233,13 @@ export function strictCatalogSettlementActive(env: NodeJS.ProcessEnv = process.e
     env.TAUKEI_STRICT_CATALOG_PREPARE === undefined && strictCatalogCashActive(env);
 }
 
+// B2b is a separate disposable synthetic posting sibling, never cash authority.
+export function strictCatalogPostingActive(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.TAUKEI_STRICT_CATALOG_POSTING === "enabled" &&
+    env.TAUKEI_STRICT_CATALOG_PREPARE === undefined && env.TAUKEI_STRICT_CATALOG_SETTLEMENT === undefined &&
+    strictCatalogCashActive(env);
+}
+
 // Opening evidence authority is re-derived at request time; anything other
 // than the exact tested profile fails closed.
 export function openingEvidenceActive(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -246,7 +259,7 @@ export function openingEvidenceActive(env: NodeJS.ProcessEnv = process.env): boo
 // not silently inherit production mode or rehearsal switches.
 export function checkGuestProduction(env: NodeJS.ProcessEnv, site: string, host: string): void {
   const nodeEnv = normalizedNodeEnv(env);
-  if (env.TAUKEI_STRICT_CATALOG !== undefined || env.TAUKEI_STRICT_CATALOG_CASH !== undefined || env.TAUKEI_STRICT_CATALOG_PREPARE !== undefined || env.TAUKEI_STRICT_CATALOG_SETTLEMENT !== undefined)
+  if (env.TAUKEI_STRICT_CATALOG !== undefined || env.TAUKEI_STRICT_CATALOG_CASH !== undefined || env.TAUKEI_STRICT_CATALOG_PREPARE !== undefined || env.TAUKEI_STRICT_CATALOG_SETTLEMENT !== undefined || env.TAUKEI_STRICT_CATALOG_POSTING !== undefined)
     throw Error("Strict catalog mode is unavailable to guest processes");
   if (env.TAUKEI_SYNTHETIC_INTEGRATED !== undefined)
     throw Error("Synthetic integrated mode is unavailable to guest processes");

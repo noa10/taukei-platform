@@ -424,3 +424,102 @@ verified bearer expires behind the respective real decision boundary.
   quarantine, crash-forward/independent restore, C witnessed count/
   pending-intent close/no-cash release, physical equipment and production
   authorization remain separate held gates.
+
+## B2b: fresh sibling synthetic atomic posting
+
+This is **not an upgrade of B1 or B2a**. The only new opt-in is
+`TAUKEI_STRICT_CATALOG_POSTING=enabled` with the exact Stage A+B0 test
+profile, both B1/B2a flags absent (including empty values), and their
+schemas/commands absent. The fixture is freshly enrolled, stopped B0 on
+the private disposable cluster; its cutover refuses prior business data
+or retirement history. The marker `opening-quote-prepare-post-b2b-v1`
+and schema `strict_post` are independent. No old migration, helper,
+fixture bytes or authority are rewritten. Production, guest, worker,
+legacy cash, drawer, witness, release, print-claim and dispatch routes
+remain unavailable here. Only the former typed strict routes plus
+`POST /api/v1/catalog/strict/settle` are mounted. This accepts exactly
+the same frozen body as prepare (intent, request, shift, quote digest,
+integer total/tender/change, expected authenticated scope), never a
+client-supplied token expiry or receipt/payment identifier.
+
+The current mapped bearer and real mTLS peer determine the server
+installation/outlet/staff/session/device and merchant. The fixed outlet
+gate and ordered original request/checkout locks serialize both fresh
+and competing operations. Retirement is checked while holding the
+relation SHARE lock. For a new settle, exact PREPARE and active claim
+must already exist. Before a permit or allocation, lock the existing
+selected product, outlet membership, modifier and product/modifier
+association rows in deterministic order. Compare the entire ordered
+selected snapshot including name, category, base, modifier identities/
+prices, quantity and bigint totals; equal total does not permit a changed
+cart. Missing selected rows deny; this static fixture is not an
+absent-range lock proof for arbitrary external catalog writers. Recheck
+current authenticated context and real clock after waits, before writes,
+after the unchanged owner-private practice helper, and on deferred
+runtime COMMIT. The trusted runtime boundary is not a defense against a
+compromised owner or DB runtime connection.
+
+Only exact matching active prepare can invoke the original practice
+helper once, with checkout and idempotency key equal to request ID.
+Its fingerprint is distinct from the immutable strict quote digest.
+Current synthetic-attempt eligibility is conditional, never permission
+to accept cash or a guarantee that a later call succeeds. Both
+cashAcceptanceAvailable and settlementAvailable are always false.
+Expiry or changed menu holds the preparation; no automatic repricing,
+release, no-cash outcome, migration or rebinding. Exact prepare, lookup
+or settle after COMMITTED reads the original immutable receipt directly,
+with no permit/helper/allocation or contemporary menu/quote check.
+Current authentication and exact original scope remain required; a
+later different hold cannot change prior committed history.
+
+The permit binds the current transaction, scope, frozen body, real
+verified bearer expiration and quote expiry. Ledger binds the original
+PREPARE transaction separately from the SETTLE transaction and all
+persisted finance identities, amount, two fingerprints, receipt and
+actual order/payment/receipt/event associations. Only the exact current
+claim can be deleted after the immutable posting in the same transaction.
+Historical PREPARE validates the original actual claim-insert mark, not
+the continued presence of the claim. Every prepared intent is exactly
+one unresolved claim XOR a complete committed ledger. Per-row guards
+are after the original scope-fill/legacy guards; the actual order
+AFTER mark precedes the unchanged route trigger. Actual OLD+NEW checkout
+pending-to-paid, actual OLD claim deletion with its original prepare
+transaction, ordered line identities, and all financial/ledger/print
+row marks are checked as exact sets. Deferred constraints under the
+actual runtime role independently reject missing terminal, missing
+ledger, retained claim XOR or incorrect marks/associations. No disabling
+triggers. All durable state rolls back together; the original claim
+remains held if the transaction fails.
+
+The separate relational oracle checks exact joins, cardinality and
+anti-joins. Stored base unit price excludes modifiers; raw unitPrice
+includes them. Raw receipt omits payment ID and receipt number; obtain
+those from independent persisted joins. Outbox is pending with one
+canonical millisecond UTC order.updated rev1 event, not dispatched.
+There is one unclaimed print pair and exactly one scoped inert kitchen
+revision-0 placeholder with NULL event/stage/payload. Neither represents
+a physical output or downstream worker acceptance. Health verifies
+historical structure and pinned grants, exact function/trigger metadata
+and both accounting sequences (owner/default target/type/start/
+increment/min/max/cycle/CACHE=1). Last value/is_called are separate
+observations; normal refusals and replay change neither. Allocations
+from actual rolled-back helper transactions may survive nontransactionally;
+each such gap must be observed during the transaction and compared
+after rollback, including first is_called-only. No inferred crash
+allocation or reset. WAL settings are observed in the disposable
+writer (synchronous_commit, fsync, full_page_writes); a deliberately
+lost response after logical COMMIT is not a crash/power-loss proof or a
+claim about storage flush timing. Physical dispatch, independent restore,
+historical populated ledger upgrade, process-containment qualification,
+C witnessed drawer/reconciliation/no-cash and production remain separate.
+
+`tests/bakaris-strict-posting-authority.sh` creates an isolated PG18
+cluster and scrubbed real mTLS API and verifies the fresh sibling.
+Default full mode exercises three independent synthetic postings,
+first committed response deliberately dropped, exact historical replay,
+actual blocked-PID commit/rollback orderings and later hold. Separate
+modes isolate complete runtime COMMIT failures, actual internal
+selected-row and natural quote/bearer expiration boundaries, revocation
+and rotation ordering, operation-first selected-menu lock, previous
+populated B1/B2a marker refusal and legacy tombstones. Test-only fixtures
+use real clock and deliberately record no live cash or physical proof.
