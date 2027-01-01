@@ -1,3 +1,4 @@
+import { StrictCatalogDrawerCountController } from "./strict-catalog-drawer-count.controller";
 import { StrictCatalogDrawerReadController } from "./strict-catalog-drawer-read.controller";
 import { StrictCatalogPostingController } from "./strict-catalog-posting.controller";
 import { CatalogController } from "./catalog.controller";
@@ -13,7 +14,7 @@ import { APP_GUARD } from "@nestjs/core";
 import { AuthController } from "./auth.controller";
 import { AuthGuard } from "./auth.guard";
 import { AuthService } from "./auth.service";
-import { APP_CONFIG, staffCatalogEnabled, syntheticIntegratedEnabled, syntheticShiftCloseEnabled, strictCatalogEnabled, strictCatalogCashEnabled, strictCatalogPrepareEnabled, strictCatalogSettlementEnabled, strictCatalogPostingEnabled, strictCatalogDrawerReadEnabled, loadConfig } from "./config";
+import { APP_CONFIG, staffCatalogEnabled, syntheticIntegratedEnabled, syntheticShiftCloseEnabled, strictCatalogEnabled, strictCatalogCashEnabled, strictCatalogPrepareEnabled, strictCatalogSettlementEnabled, strictCatalogPostingEnabled, strictCatalogDrawerReadEnabled, strictCatalogDrawerCountEnabled, loadConfig } from "./config";
 import { DatabaseService } from "./database.service";
 import { KitchenController, KitchenFeed } from "./kitchen.controller";
 import { HealthController } from "./health.controller";
@@ -24,7 +25,7 @@ import { SalesService } from "./sales.service";
 
 @Module({
   // The qualification station cannot submit a quote to the legacy cash routes.
-  controllers: strictCatalogDrawerReadEnabled ? [StrictCatalogDrawerReadController, HealthController] : strictCatalogPostingEnabled ? [StrictCatalogPostingController, HealthController] : strictCatalogSettlementEnabled ? [StrictCatalogSettlementController, HealthController] : strictCatalogPrepareEnabled ? [StrictCatalogPrepareController, HealthController] : strictCatalogCashEnabled ? [StrictCatalogCashController, HealthController] : strictCatalogEnabled ? [StrictCatalogController, HealthController] : staffCatalogEnabled
+  controllers: strictCatalogDrawerCountEnabled ? [StrictCatalogDrawerCountController, HealthController] : strictCatalogDrawerReadEnabled ? [StrictCatalogDrawerReadController, HealthController] : strictCatalogPostingEnabled ? [StrictCatalogPostingController, HealthController] : strictCatalogSettlementEnabled ? [StrictCatalogSettlementController, HealthController] : strictCatalogPrepareEnabled ? [StrictCatalogPrepareController, HealthController] : strictCatalogCashEnabled ? [StrictCatalogCashController, HealthController] : strictCatalogEnabled ? [StrictCatalogController, HealthController] : staffCatalogEnabled
     ? [CatalogController, HealthController, ...(syntheticIntegratedEnabled ? [AuthController, KitchenController, ReportsController, ReceiptCheckoutController, ...(syntheticShiftCloseEnabled() ? [SyntheticShiftCloseController] : [])] : [])]
     : [TableController, CashController, HealthController, KitchenController, AuthController, SalesController, ReportsController],
   providers: [

@@ -642,3 +642,55 @@ fixture may still have historical receipt replay through the narrow
 prior op whitelist. No physical output, witnessed intervention,
 cash count, variance threshold, settlement of unresolved intent,
 or actual shift closure is established here.
+
+### C02 — disposable immutable drawer count (not closure)
+
+The distinct default-off `TAUKEI_STRICT_CATALOG_DRAWER_COUNT=enabled`
+profile requires the exact Stage A/B0 test flags, fixed loopback synthetic
+site, and a **new pristine stopped C01 fixture**. Never install it on an
+existing populated fixture. The reviewed C01 and B2br SQL and historical
+profiles are unchanged. C02 removes the old C01 runtime RPC grants in
+this fresh fixture and pins those functions as owner-private. It uses
+the unchanged private C01 basis and owner-private B2br dispatcher, not
+the old C01 RPC whose readiness requires its original runtime grants.
+
+Only two additional routes are exposed: `POST /catalog/strict/drawer/count`
+and `POST /catalog/strict/drawer/count/lookup`. The exact request is
+`{countId, shiftId, countedSen, observedRevision, expectedScope}`.
+The ID is a canonical lowercase UUID; count is integer sen 0..2147483647;
+the revision is the C01 schema version, ledger cardinality and canonical
+SHA256 basis. No client expected amount, difference, actor override,
+expiry or reason. Only the currently authenticated mapped **manager**
+with the exact original scope may submit or recover a count. The mapped
+owner remains an observer; neither actor has witness acceptance.
+
+The global outlet gate serializes all candidate count and synthetic
+posting transitions. A fresh RC statement after the wait rechecks the
+server identity, signed bearer expiry, mapped device and immutable
+whole-shift basis. Active prepared intent, changed revision, cross-kind
+ID or unexpected state refuses before any count permit or terminal.
+Count is a single guarded transaction with one immutable permit and
+one immutable terminal, including full basis, prior exact B2br
+append-only permit-set digest, verified original scope, amount and
+server decision time. Deferred guards independently check the exact
+association, complete state, unchanged financial basis, absence of
+any competing posting and current auth/expiry before actual COMMIT.
+No new sequence allocation. Exact retry/lookup returns stored receipt
+after matching current authority; a missing response or lookup refusal
+does not prove absence. Historical validation does not require old
+sessions to remain live.
+
+Expected cash uses immutable opening plus exact joined settled cash.
+Variance is counted minus expected. Zero records
+`BALANCED_PENDING_WITNESS`, any nonzero amount (including ±1 sen)
+records `VARIANCE_HOLD`. Both are permanent synthetic drawer holds in
+this increment, retain the open shift, and prevent new opening, fencing,
+quote, prepare or settlement. Previously committed sale receipt replay
+remains byte-exact historical evidence, not current actionability.
+Current drawer read exposes the hold and disables further count attempts;
+dynamic quote and opening-scope eligibility explicitly reflect the hold.
+Witness, count correction, closure, release, movements, report,
+physical cash and production remain unavailable. This protects the
+tested API/runtime role; a trusted database owner is outside the
+security boundary, including deliberately regranted private functions.
+Logical commit/lost response is not a host-loss or storage durability proof.
