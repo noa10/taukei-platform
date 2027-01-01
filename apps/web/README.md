@@ -215,9 +215,27 @@ From the repository root, after the frozen dependency install, run `pnpm build`,
 private disposable PostgreSQL cluster, test TLS identities and loopback API;
 it checks actual server decisions against independent database rows and real
 Chromium browser recovery. It must never use existing outlet or gateway data.
-The default-off/no-practice browser path and the legacy server contract remain
-separate; `tests/opening-evidence.sh` tests the legacy server's disabled-profile
-contract, not compatibility of the new opening UI with that profile. The older
-`PRACTICE_SALE=yes` station enrollment browser scenario still assumes legacy
-opening and requires a separately reviewed typed-fixture integration. No live
-sales or production qualification are implied.
+The default-off/no-practice browser path and legacy server contract remain
+separate. The old UI released its first exact fresh record after a complete
+legacy `/open` refusal (400/403/409), but that is not a typed disposition.
+Typed requests retain even a first status-only refusal until exact current
+lookup or an explicitly requested fence; no automatic replay or legacy fallback.
+With `CATALOG_TLS_TEST=yes CASH_BROWSER_TEST=yes bash tests/enroll.sh`, the
+legacy server's `/open` races, exact replay and no-write refusal snapshots are
+checked independently. The `PRACTICE_SALE=yes` browser scenario explicitly
+uses its preopened legacy shift: the new typed UI first receives a real 404
+scope response, sends neither opening POST, then uses ordinary Connect to
+exercise the existing sale, lost reply, receipt, concurrency and cleanup gates.
+This is not qualification of the removed legacy opening UI. Build the Central
+synthetic bundle first with `VITE_TAUKEI_INSTALLATION_ID=central
+VITE_TAUKEI_STAFF_HOST=pos.example.org VITE_TAUKEI_CASH_LAB=synthetic`.
+
+For the separate integrated typed synthetic day, run
+`bash tests/bakaris-shift-close-journey.sh --typed-day` after `pnpm build`. It
+requires private PostgreSQL 18+, Chrome and real test mTLS enrollment; opens
+RM200 through the typed browser, recovers a committed opening and lost sale
+reply, verifies three sales totaling RM37.50 against actual finance, receipt,
+kitchen revision, manager JSON/CSV and simulated RM237.50 close records. A
+separate zero-sale shift proves a one-sen variance hold. It does not qualify
+physical cash or strict witnessed drawer reconciliation. No live sales or
+production qualification are implied.

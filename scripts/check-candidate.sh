@@ -94,6 +94,8 @@ if (( !failed )); then
     collect "$((${#pids[@]} - 1))"
     start synthetic-journey bash tests/bakaris-shift-close-journey.sh
     collect "$((${#pids[@]} - 1))"
+    start synthetic-typed-day bash tests/bakaris-shift-close-journey.sh --typed-day
+    collect "$((${#pids[@]} - 1))"
   else
     echo 'synthetic journeys skipped (set TAUKEI_CANDIDATE_SYNTHETIC_JOURNEYS=1 to enable)' >>"$out/summary"
   fi

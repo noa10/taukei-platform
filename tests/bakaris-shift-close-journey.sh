@@ -7,8 +7,11 @@ source "$script_dir/synthetic-preflight.sh"
 require_synthetic_pg_tools
 # Re-exec without inherited PostgreSQL, proxy, TLS, or application configuration.
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-  exec env -i PATH="$PATH" HOME="$HOME" LC_ALL=C bash -c 'source "$1"' bash "$0"
+  exec env -i PATH="$PATH" HOME="$HOME" LC_ALL=C bash -c 'script=$1; shift; source "$script" "$@"' bash "$0" "$@"
 fi
+mode=${1:-legacy}
+[[ $# -le 1 && ( $mode == legacy || $mode == --typed-day ) ]] || exit 2
+if [[ $mode == --typed-day ]]; then require_synthetic_browser_tools; fi
 umask 077
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd "$root"
@@ -30,7 +33,9 @@ perl -pi -e "s/ AND site !~ 'synthetic'//; s/ AND host !~ 'synthetic'//" "$scrat
 psql -Xq -v ON_ERROR_STOP=1 -v site=bakaris-synthetic -v host=pos.bakaris-synthetic.test \
   -v merchant='Synthetic Merchant' -v outlet='Synthetic Outlet' -v operator_name='Synthetic Owner' \
   -f "$scratch/bootstrap/outlet.sql" >/dev/null
-node tests/bakaris-synthetic-fixture.mjs | psql -Xq -v ON_ERROR_STOP=1 >/dev/null
+profile=baseline
+if [[ $mode == --typed-day ]]; then profile=opening; fi
+node tests/bakaris-synthetic-fixture.mjs "$profile" | psql -Xq -v ON_ERROR_STOP=1 >/dev/null
 psql -Xq -v ON_ERROR_STOP=1 -f tests/bakaris-shift-close.sql >/dev/null
 psql -Xq -v ON_ERROR_STOP=1 <<'SQL'
 ALTER ROLE taukei_app LOGIN;
@@ -51,6 +56,7 @@ pin=$(openssl x509 -in "$scratch/client.crt" -noout -fingerprint -sha256 | cut -
 port=$(node -e 'const s=require("node:net").createServer();s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')
 secret=$(openssl rand -hex 32)
 export TAUKEI_SYNTHETIC_SHIFT_CLOSE=enabled
+if [[ $mode == --typed-day ]]; then export TAUKEI_OPENING_EVIDENCE=enabled; fi
 export NODE_ENV=test TAUKEI_SYNTHETIC_INTEGRATED=enabled TAUKEI_STAFF_CATALOG=enabled TAUKEI_CASH_LAB=synthetic
 export INSTALLATION_ID=bakaris-synthetic API_ALLOWED_HOSTS=pos.bakaris-synthetic.test API_HOST=127.0.0.1 PORT="$port"
 export AUTH_JWT_SECRET="$secret" DATABASE_URL="postgresql://taukei_app@localhost/postgres?host=$scratch"
@@ -110,6 +116,13 @@ request 401 client pos.bakaris-synthetic.test /catalog wrong-auth
 request 403 other pos.bakaris-synthetic.test /catalog cashier
 request 200 client pos.bakaris-synthetic.test /catalog cashier
 node -e 'const a=require("node:assert/strict"),v=JSON.parse(require("node:fs").readFileSync(process.argv[1]));a.equal(v.installationId,"bakaris-synthetic");a.equal(v.outletId,"outlet-bakaris-synthetic");a.equal(v.products.length,1);a.equal(v.products[0].id,"rice")' "$scratch/response"
+if [[ $mode == --typed-day ]]; then
+  # This branch reuses the proven private cluster/enrollment and verifies the
+  # actual typed browser journey, independent finance, worker and close evidence.
+  source tests/bakaris-typed-day-evidence.sh
+  typed_day
+  return 0
+fi
 printf '%s' '{"shiftId":"synthetic-shift","openingSen":20000}' >"$scratch/body"
 request 200 client pos.bakaris-synthetic.test /catalog/open cashier -X POST --json "$scratch/body"
 node -e 'const a=require("node:assert/strict"),v=JSON.parse(require("node:fs").readFileSync(process.argv[1]));a.equal(v.shiftId,"synthetic-shift");a.equal(v.openingSen,20000);a.equal(v.practice,true);a.equal(v.status,"open")' "$scratch/response"

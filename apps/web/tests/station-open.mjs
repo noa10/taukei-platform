@@ -118,6 +118,28 @@ try{
     }
     assert.equal(paths('/opening').length,0)
 
+    // Typed contract intentionally replaces legacy first-refusal release.
+    // A status by itself never proves the captured intent can be discarded.
+    for(const refusal of [400,403,409]){
+      openingStatus=refusal
+      const before=paths('/opening').length
+      await start(page,`typed-first-${refusal}`)
+      const retained=await read(page)
+      assert.ok(retained)
+      assert.equal(paths('/opening').length,before+1)
+      assert.equal(await page.isVisible('#workspace'),false)
+      assert.equal(await page.getByRole('button',{name:'Reconcile unconfirmed opening'}).isVisible(),false)
+      lookupStatus=refusal
+      await submit(page)
+      assert.equal(await read(page),retained)
+      assert.equal(paths('/opening').length,before+1)
+      assert.equal(await page.isVisible('#workspace'),false)
+      // Isolated fixture cleanup only; no operator action clears a status-only hold.
+      await clearFixture(page)
+    }
+    openingStatus=lookupStatus=200
+    requests.length=0
+
     const other=await newPage()
     await other.fill('#shift','existing');await submit(other);await other.waitForSelector('#workspace')
     await other.getByRole('button',{name:'Add to ticket · Rice'}).click()
