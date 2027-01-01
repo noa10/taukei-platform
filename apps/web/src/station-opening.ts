@@ -38,7 +38,7 @@ function isIdentityText(value:unknown):value is string {
 }
 
 function isFingerprint(value:unknown):value is string {
-  return typeof value==="string"&&/^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/i.test(value)
+  return typeof value==="string"&&value.length===95&&/^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(value)
 }
 
 function isSessionVersion(value:unknown):value is number {
@@ -79,8 +79,8 @@ const SCOPE_KEYS=[
 export function parseOpeningScope(raw:unknown,site:string):OpeningScopeV1|null {
   if(!isRecord(raw)||!exactKeys(raw,SCOPE_KEYS))return null
   if(raw.schemaVersion!==OPENING_SCOPE_SCHEMA_VERSION)return null
-  if(typeof raw.installationId!=="string"||raw.installationId!==site)return null
-  if(typeof raw.outletId!=="string"||raw.outletId!=="outlet-"+site)return null
+  if(!isIdentityText(raw.installationId)||raw.installationId!==site)return null
+  if(!isIdentityText(raw.outletId)||raw.outletId!=="outlet-"+site)return null
   if(!isIdentityText(raw.staffId))return null
   if(!isSessionVersion(raw.sessionVersion))return null
   if(!isFingerprint(raw.deviceFingerprint))return null
@@ -119,7 +119,8 @@ function parseIntentRecord(value:unknown,site:string):OpeningIntentRecord|null {
   if(!isRecord(value)||!exactKeys(value,INTENT_KEYS))return null
   if(value.version!==OPENING_JOURNAL_VERSION||value.schemaVersion!==OPENING_SCOPE_SCHEMA_VERSION)return null
   if(!isOpeningUuid(value.intentId))return null
-  if(value.installationId!==site||value.outletId!=="outlet-"+site)return null
+  if(!isIdentityText(value.installationId)||!isIdentityText(value.outletId)
+    ||value.installationId!==site||value.outletId!=="outlet-"+site)return null
   if(!isIdentityText(value.staffId)||!isSessionVersion(value.sessionVersion)
     ||!isFingerprint(value.deviceFingerprint))return null
   if(!isOpeningShiftId(value.shiftId)||!isOpeningSen(value.openingSen))return null
@@ -216,6 +217,7 @@ export interface BeginningOpening {
 export function newOpeningIntent(input:BeginningOpening,site:string):OpeningIntentRecord {
   const {scope}=input
   if(scope.schemaVersion!==OPENING_SCOPE_SCHEMA_VERSION
+    ||!isIdentityText(scope.installationId)||!isIdentityText(scope.outletId)
     ||scope.installationId!==site||scope.outletId!=="outlet-"+site
     ||!isIdentityText(scope.staffId)||!isSessionVersion(scope.sessionVersion)
     ||!isFingerprint(scope.deviceFingerprint)||scope.openingEvidenceEligible!==true)
@@ -283,8 +285,13 @@ export function clearOpeningIntentExact(
   }
 }
 
-export function openingRequest(record:Pick<OpeningIntentRecord,"intentId"|"shiftId"|"openingSen">){
-  return {intentId:record.intentId,shiftId:record.shiftId,openingSen:record.openingSen}
+/** All typed decisions carry the immutable persisted intent's scope as an
+ * equality precondition; it never replaces fresh server authentication. */
+export function openingRequest(record:OpeningIntentRecord){
+  return {intentId:record.intentId,shiftId:record.shiftId,openingSen:record.openingSen,expectedScope:{
+    installationId:record.installationId,outletId:record.outletId,staffId:record.staffId,
+    sessionVersion:record.sessionVersion,deviceFingerprint:record.deviceFingerprint,
+  }}
 }
 
 export type OpeningOutcome=

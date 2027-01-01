@@ -13,10 +13,11 @@ const menu={installationId:scope.installationId,outletId:scope.outletId,products
 const intent=(shiftId,openingSen=100)=>({version:1,schemaVersion:1,intentId:randomUUID(),installationId:scope.installationId,
   outletId:scope.outletId,staffId:scope.staffId,sessionVersion:scope.sessionVersion,deviceFingerprint:scope.deviceFingerprint,
   shiftId,openingSen,createdAt:new Date().toISOString()})
-const requestOf=r=>({intentId:r.intentId,shiftId:r.shiftId,openingSen:r.openingSen})
-const disposition=(r,fields={})=>({installationId:scope.installationId,outletId:scope.outletId,staffId:scope.staffId,
-  sessionVersion:scope.sessionVersion,deviceFingerprint:scope.deviceFingerprint,...r,openedAt:'2027-01-01T09:00:00.123456+00:00',
-  practice:true,decision:'COMMITTED',status:'open',...fields})
+const requestOf=r=>({intentId:r.intentId,shiftId:r.shiftId,openingSen:r.openingSen,expectedScope:{
+  installationId:r.installationId,outletId:r.outletId,staffId:r.staffId,sessionVersion:r.sessionVersion,deviceFingerprint:r.deviceFingerprint,
+}})
+const disposition=(r,fields={})=>({...r.expectedScope,intentId:r.intentId,shiftId:r.shiftId,openingSen:r.openingSen,
+  openedAt:'2027-01-01T09:00:00.123456+00:00',practice:true,decision:'COMMITTED',status:'open',...fields})
 const browser=await chromium.launch({channel:'chrome'})
 try{
   for(const lab of ['', 'synthetic']){
@@ -44,11 +45,14 @@ try{
         assert.equal(r.method(),'GET')
         return scopeStatus===200?route.fulfill({json:{...scope,...scopeChange}}):refused(scopeStatus,'DISABLED')
       }
-      if(path==='/opening'){
+      if(['/opening','/opening/lookup','/opening/reconcile'].includes(path)){
         assert.equal(r.method(),'POST')
-        assert.deepEqual(Object.keys(body).sort(),['intentId','openingSen','shiftId'])
+        assert.deepEqual(Object.keys(body).sort(),['expectedScope','intentId','openingSen','shiftId'])
+        assert.deepEqual(Object.keys(body.expectedScope).sort(),['deviceFingerprint','installationId','outletId','sessionVersion','staffId'])
         const saved=JSON.parse(await r.frame().page().evaluate(k=>localStorage.getItem(k),key))
-        assert.deepEqual(requestOf(saved),body,'intent durably stored before POST')
+        assert.deepEqual(requestOf(saved),body,'exact persisted intent and expectedScope on every typed POST')
+      }
+      if(path==='/opening'){
         if(beforeOpen){const action=beforeOpen;beforeOpen=undefined;return action(route,body)}
         return openingStatus===200?route.fulfill({json:disposition(body)}):refused(openingStatus)
       }
@@ -103,6 +107,11 @@ try{
     assert.equal(await read(page),null)
     assert.equal(await page.isVisible('#workspace'),false)
     scopeStatus=200
+    scopeChange={deviceFingerprint:scope.deviceFingerprint.toLowerCase()}
+    await start(page,'malformed-scope')
+    assert.equal(paths('/opening').length,0);assert.equal(await read(page),null)
+    assert.equal(await page.isVisible('#workspace'),false)
+    scopeChange={}
     for(const value of ['-1','0.001','1000000']){
       await page.fill('#shift','invalid');await page.check('#openShift');await page.fill('#opening',value);await submit(page)
       assert.equal(await page.isVisible('#workspace'),false)
@@ -287,7 +296,8 @@ try{
     assert.equal(paths('/opening').length,beforeStorage)
     assert.equal(await read(cold),null);assert.equal(await cold.isVisible('#workspace'),false)
     await cold.reload()
-    for(const raw of [JSON.stringify({shiftId:'legacy',openingSen:0}),'invalid',JSON.stringify({...intent('future'),version:2})]){
+    for(const raw of [JSON.stringify({shiftId:'legacy',openingSen:0}),'invalid',JSON.stringify({...intent('future'),version:2}),
+      JSON.stringify({...intent('lowercase-scope'),deviceFingerprint:scope.deviceFingerprint.toLowerCase()})]){
       await seed(cold,raw)
       assert.equal(await cold.locator('#connect').isDisabled(),true)
       assert.equal(await read(cold),raw)

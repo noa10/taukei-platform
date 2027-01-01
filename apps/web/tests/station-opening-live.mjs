@@ -3,6 +3,7 @@ import {execFileSync} from 'node:child_process'
 import {readFileSync,realpathSync} from 'node:fs'
 import {join} from 'node:path'
 import {userInfo} from 'node:os'
+import {X509Certificate} from 'node:crypto'
 import {chromium} from 'playwright-core'
 import {build} from 'vite'
 import {createUpstreamRelay} from '../../../scripts/station-upstream.mjs'
@@ -27,9 +28,12 @@ const originalVersion=Number(sql("SELECT session_version FROM staff WHERE id='cl
 const bearer=version=>token(process.env.OPENING_BROWSER_SECRET,'central','clerk',version)
 const oldBearer=bearer(originalVersion)
 const key='taukei.opening.central'
-const requestOf=r=>({intentId:r.intentId,shiftId:r.shiftId,openingSen:r.openingSen})
-const financial=()=>sql(`SELECT jsonb_build_object('orders',(SELECT count(*) FROM orders),'payments',(SELECT count(*) FROM payments),'receipts',(SELECT count(*) FROM receipts),'checkouts',(SELECT count(*) FROM checkouts),'orderSeq',(SELECT jsonb_build_object('last_value',last_value,'is_called',is_called) FROM order_number_seq),'receiptSeq',(SELECT jsonb_build_object('last_value',last_value,'is_called',is_called) FROM receipt_number_seq))`)
+const requestOf=r=>({intentId:r.intentId,shiftId:r.shiftId,openingSen:r.openingSen,expectedScope:{
+  installationId:r.installationId,outletId:r.outletId,staffId:r.staffId,sessionVersion:r.sessionVersion,deviceFingerprint:r.deviceFingerprint,
+}})
+const financial=()=>sql(`SELECT jsonb_build_object('orders',(SELECT count(*) FROM orders),'payments',(SELECT count(*) FROM payments),'receipts',(SELECT count(*) FROM receipts),'checkouts',(SELECT count(*) FROM checkouts),'items',(SELECT count(*) FROM order_items),'allocations',(SELECT count(*) FROM payment_allocations),'outbox',(SELECT count(*) FROM outbox_events),'orderSeq',(SELECT jsonb_build_object('last_value',last_value,'is_called',is_called) FROM order_number_seq),'receiptSeq',(SELECT jsonb_build_object('last_value',last_value,'is_called',is_called) FROM receipt_number_seq))`)
 const initialFinancial=financial()
+const openingState=()=>sql(`SELECT jsonb_build_object('intents',(SELECT jsonb_agg(to_jsonb(i) ORDER BY i.intent_id) FROM practice_opening_intents i),'shifts',(SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM shifts s),'quotes',(SELECT jsonb_agg(to_jsonb(q) ORDER BY to_jsonb(q)) FROM station_quotes q))`)
 const sameAuthority=(record,decision)=>{
   assert.match(record.intentId,/^[0-9a-f-]{36}$/)
   assert.match(record.shiftId,/^[A-Za-z0-9_-]{1,100}$/)
@@ -54,7 +58,7 @@ let server,failure,cleanupFailure,routeFailure
 const till=createUpstreamRelay({ca:read('ca.crt'),cert:read('till.crt'),key:read('till.key'),port})
 const other=createUpstreamRelay({ca:read('ca.crt'),cert:read('other.crt'),key:read('other.key'),port})
 const requests=[]
-let dropBefore=false,holdCommitted,committed,relay=till
+let dropBefore=false,holdCommitted,committed,relay=till,swapBeforeOpening=false,swapped
 try{
   server=await chromium.launchServer({channel:'chrome',headless:true})
   const browser=await chromium.connect(server.wsEndpoint())
@@ -70,12 +74,24 @@ try{
       assert.ok(['','/opening/scope','/opening','/opening/lookup','/opening/reconcile','/quote'].includes(path),`Unexpected API route ${path}`)
       const body=r.method()==='POST'?r.postDataJSON():undefined
       requests.push({path,body})
+      if(['/opening','/opening/lookup','/opening/reconcile'].includes(path)){
+        const raw=await r.frame().page().evaluate(k=>localStorage.getItem(k),key)
+        assert.deepEqual(requestOf(JSON.parse(raw)),body,'exact persisted scope on every typed POST')
+      }
       if(path==='/opening'){
         const raw=await r.frame().page().evaluate(k=>localStorage.getItem(k),key)
         const record=JSON.parse(raw)
-        assert.deepEqual(requestOf(record),body)
         assert.equal(record.deviceFingerprint,fingerprint)
         assert.equal(record.sessionVersion,originalVersion)
+        if(swapBeforeOpening){
+          swapBeforeOpening=false
+          // Only this POST crosses to the other enrolled mTLS identity.
+          // The preceding scope and saved request remain bound to till.
+          assert.equal(relay,till)
+          const result=await other.forward({method:r.method(),pathname:url.pathname,targetHost:url.hostname,authorization:r.headers().authorization,body:r.postData()})
+          swapped={record,raw,status:result.status,code:JSON.parse(result.body).code}
+          return await route.fulfill(result)
+        }
         if(dropBefore){dropBefore=false;return await route.abort()}
         if(holdCommitted){
           const held=holdCommitted
@@ -129,6 +145,45 @@ try{
   await cold.reload();await submit(cold);await cold.getByText(/shift is closed/).waitFor()
   assert.equal(await raw(cold),null);assert.equal(await cold.isVisible('#workspace'),false);sameAuthority(saved.record,'COMMITTED')
   assert.equal(opens(),1)
+  // The second enrolled certificate is independently authorized for the
+  // same cashier. Change peer after actual scope GET but before first POST.
+  const otherScope=await other.forward({method:'GET',pathname:'/api/v1/catalog/opening/scope',targetHost:'pos.example.org',authorization:'Bearer '+oldBearer})
+  assert.equal(otherScope.status,200)
+  assert.deepEqual(JSON.parse(otherScope.body),{schemaVersion:1,installationId:'central',outletId:'outlet-central',staffId:'clerk',
+    sessionVersion:originalVersion,deviceFingerprint:new X509Certificate(read('other.crt')).fingerprint256,openingEvidenceEligible:true})
+  assert.notEqual(JSON.parse(otherScope.body).deviceFingerprint,fingerprint)
+  const beforeSwap=openingState(),beforeSwapFinance=financial(),beforeSwapLookup=lookups(),beforeSwapReconcile=reconciles()
+  swapBeforeOpening=true
+  await start(cold,'browser-scope-swap','4.00')
+  assert.equal(swapped.status,403)
+  assert.equal(swapped.code,'STAFF_FORBIDDEN')
+  assert.equal(await raw(cold),swapped.raw)
+  assert.equal(await cold.isVisible('#workspace'),false)
+  assert.equal(await cold.getByRole('button',{name:'Reconcile unconfirmed opening'}).isVisible(),false)
+  assert.equal(openingState(),beforeSwap)
+  assert.equal(financial(),beforeSwapFinance)
+  assert.equal(lookups(),beforeSwapLookup);assert.equal(reconciles(),beforeSwapReconcile)
+  assert.equal(opens(),2)
+  // Wrong fresh scope cannot rebind the saved request or query its decision.
+  relay=other;await submit(cold)
+  assert.equal(await raw(cold),swapped.raw)
+  assert.equal(lookups(),beforeSwapLookup);assert.equal(reconciles(),beforeSwapReconcile)
+  assert.equal(openingState(),beforeSwap)
+  assert.equal(financial(),beforeSwapFinance)
+  // Original scope can check, but cannot automatically replay or fence.
+  relay=till;await submit(cold)
+  await cold.getByRole('button',{name:'Reconcile unconfirmed opening'}).waitFor()
+  assert.equal(await raw(cold),swapped.raw)
+  assert.equal(lookups(),beforeSwapLookup+1);assert.equal(reconciles(),beforeSwapReconcile)
+  assert.equal(openingState(),beforeSwap);assert.equal(financial(),beforeSwapFinance)
+  assert.equal(await cold.isVisible('#workspace'),false)
+  await cold.getByRole('button',{name:'Reconcile unconfirmed opening'}).click();await submit(cold)
+  await cold.getByText(/no shift opened/).waitFor()
+  assert.equal(await raw(cold),null)
+  assert.equal(await cold.isVisible('#workspace'),false)
+  assert.equal(reconciles(),beforeSwapReconcile+1);assert.equal(opens(),2)
+  sameAuthority(swapped.record,'FENCED_NO_OPENING');assert.equal(financial(),beforeSwapFinance)
+  console.log('Real scope A -> first opening POST B: authorized device mismatch 403, original journal retained and DB unchanged; only exact scope A explicit reconciliation creates fence')
   // Client-side loss before transport: lookup is incomplete, only the operator's
   // explicit second action records a real fence. No shift/financial rows are added.
   dropBefore=true;await start(cold,'browser-fence','5.00')
@@ -136,9 +191,9 @@ try{
   const fencedRaw=await raw(cold),fenced=JSON.parse(fencedRaw)
   assert.equal(sql(`SELECT count(*) FROM practice_opening_intents WHERE intent_id='${fenced.intentId}'`),'0')
   await submit(cold);await cold.getByRole('button',{name:'Reconcile unconfirmed opening'}).waitFor()
-  assert.equal(await raw(cold),fencedRaw);assert.equal(reconciles(),0)
+  assert.equal(await raw(cold),fencedRaw);assert.equal(reconciles(),1)
   await cold.getByRole('button',{name:'Reconcile unconfirmed opening'}).click();await submit(cold);await cold.getByText(/no shift opened/).waitFor()
-  assert.equal(await raw(cold),null);assert.equal(await cold.isVisible('#workspace'),false);assert.equal(reconciles(),1)
+  assert.equal(await raw(cold),null);assert.equal(await cold.isVisible('#workspace'),false);assert.equal(reconciles(),2)
   sameAuthority(fenced,'FENCED_NO_OPENING')
   const delayed=await till.forward({method:'POST',pathname:'/api/v1/catalog/opening',targetHost:'pos.example.org',authorization:'Bearer '+oldBearer,body:JSON.stringify(requestOf(fenced))})
   assert.equal(delayed.status,409);sameAuthority(fenced,'FENCED_NO_OPENING');assert.equal(financial(),initialFinancial)
@@ -155,13 +210,13 @@ try{
   await submit(cold,bearer(version));assert.equal(await raw(cold),rotatedRaw);assert.equal(lookups(),before)
   assert.equal(sql(`SELECT count(*) FROM practice_opening_intents WHERE intent_id='${rotated.intentId}'`),'0')
   assert.equal(sql("SELECT count(*) FROM shifts WHERE id='browser-rotated'"),'0')
-  assert.equal(sql('SELECT count(*) FROM practice_opening_intents'),'2')
+  assert.equal(sql('SELECT count(*) FROM practice_opening_intents'),'3')
   assert.equal(sql('SELECT count(*) FROM shifts'),'1')
   assert.equal(financial(),initialFinancial)
-  assert.equal(reconciles(),1);assert.equal(opens(),3)
+  assert.equal(reconciles(),2);assert.equal(opens(),4)
   assert.equal(await cold.isVisible('#workspace'),false)
   if(routeFailure)throw routeFailure
-  console.log('Real mTLS Chromium opening: commit/reply loss, cross-tab exclusion, cold lookup, closed history, explicit fence, wrong device and rotated session held; independent DB one shift/one fence/zero finance')
+  console.log('Real mTLS Chromium opening: commit/reply loss, cross-tab exclusion, cold lookup, closed history, explicit fence, wrong device and rotated session held; independent DB one shift/two fences/zero finance')
   await context.close()
 }catch(error){failure=error}
 finally{

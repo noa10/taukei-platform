@@ -195,17 +195,18 @@ The presence of any saved sale quote, pending key or amounts key (even an empty
 value), or an unreadable sale journal, blocks a new practice opening; none is
 cleared by this guard.
 
-The current opening request carries only intent ID, shift ID and float. If the
-authenticated enrolled device or session authority changes between scope GET
-and opening POST, the server may commit under the new binding before the
-browser rejects the mismatched typed result. The browser retains the original
-intent and does not enable checkout in that case; this is detection, not a
-guarantee of no server write. A separately reviewed server contract must bind
-the expected installation, outlet, staff, session version and device to the
-opening intent and compare them to fresh authority atomically before creating
-an opening. Until that is implemented and the scope-to-POST change is tested
-with an independent database oracle (no new opening/intent or financial
-writes), this cross-contract boundary is not qualified.
+Each typed opening, lookup and reconcile POST now carries the exact saved
+intent ID, shift ID, float and expectedScope (installation, outlet, staff,
+session version and uppercase SHA-256 device fingerprint). The scope is an
+equality precondition, not authentication authority. The server must reject a
+valid expectedScope that differs from the current authenticated binding before
+writes and after serialization waits. The browser does not replace the saved
+scope, clear a journal on a status-only refusal, or fall back to legacy open.
+The disposable real mTLS test switches from a valid scope on one enrolled
+certificate to another enrolled certificate for the first opening POST: it
+requires a 403, unchanged shift/intent/finance rows and sequences, the original
+journal held without checkout, and explicit recovery only on the original
+scope. It does not qualify a persistent gateway or physical release build.
 
 From the repository root, after the frozen dependency install, run `pnpm build`,
 `pnpm --filter @taukei/web typecheck`, `pnpm --filter @taukei/web test`,

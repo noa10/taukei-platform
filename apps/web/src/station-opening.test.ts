@@ -25,7 +25,8 @@ describe("opening evidence journal",()=>{
     const intent=newOpeningIntent(input,site)
     expect(scopeMatchesIntent(scope,intent)).toBe(true)
     for(const changed of [{schemaVersion:2},{installationId:"other"},{outletId:"outlet-other"},{staffId:""},
-      {sessionVersion:3.5},{sessionVersion:0},{deviceFingerprint:"invalid"},{openingEvidenceEligible:false},{token:"must-not-be-present"}]){
+      {sessionVersion:3.5},{sessionVersion:0},{sessionVersion:2147483648},{deviceFingerprint:"invalid"},
+      {deviceFingerprint:fingerprint.toLowerCase()},{deviceFingerprint:fingerprint+"\n"},{openingEvidenceEligible:false},{token:"must-not-be-present"}]){
       expect(parseOpeningScope({...scope,...changed},site)).toBeNull()
     }
     for(const changed of [{staffId:"other"},{sessionVersion:4},{deviceFingerprint:Array(32).fill("CD").join(":")}]){
@@ -37,14 +38,23 @@ describe("opening evidence journal",()=>{
     const intent=beginOpeningIntent(storage,key,site,input)
     expect(inspectOpeningJournal(storage,key,site)).toEqual({state:"pending",record:intent,raw:JSON.stringify(intent)})
     expect(Object.keys(intent).sort()).toEqual(["version","schemaVersion","intentId","installationId","outletId","staffId","sessionVersion","deviceFingerprint","shiftId","openingSen","createdAt"].sort())
-    expect(openingRequest(intent)).toEqual({intentId:input.intentId,shiftId:input.shiftId,openingSen:input.openingSen})
+    const request=openingRequest(intent)
+    expect(request).toEqual({intentId:input.intentId,shiftId:input.shiftId,openingSen:input.openingSen,
+      expectedScope:{installationId:site,outletId:scope.outletId,staffId:scope.staffId,
+        sessionVersion:scope.sessionVersion,deviceFingerprint:fingerprint}})
+    // The nested request is a projection, not a mutable alias of the stored intent.
+    request.expectedScope.staffId="other"
+    expect(intent.staffId).toBe(scope.staffId)
+    expect(storage.getItem(key)).toBe(JSON.stringify(intent))
     expect(()=>beginOpeningIntent(storage,key,site,{...input,openingSen:1})).toThrow(/not empty/)
     expect(storage.getItem(key)).toBe(JSON.stringify(intent))
   })
   it("holds legacy, invalid and unavailable records without rewriting them",()=>{
     const storage=memory()
     for(const [raw,state] of [[JSON.stringify({shiftId:"old",openingSen:0}),"legacy"],["invalid","invalid"],
-      [JSON.stringify({...newOpeningIntent(input,site),version:2}),"invalid"],[JSON.stringify({...newOpeningIntent(input,site),deviceFingerprint:"bad"}),"invalid"]]){
+      [JSON.stringify({...newOpeningIntent(input,site),version:2}),"invalid"],
+      [JSON.stringify({...newOpeningIntent(input,site),deviceFingerprint:"bad"}),"invalid"],
+      [JSON.stringify({...newOpeningIntent(input,site),deviceFingerprint:fingerprint.toLowerCase()}),"invalid"]]){
       storage.setItem(key,raw)
       expect(inspectOpeningJournal(storage,key,site).state).toBe(state)
       expect(()=>beginOpeningIntent(storage,key,site,input)).toThrow()
