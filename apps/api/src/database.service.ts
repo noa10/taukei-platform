@@ -1,7 +1,7 @@
 import { ApiProblem } from "./errors";
 import { Inject, Injectable, OnModuleDestroy } from "@nestjs/common";
 import { Pool, PoolClient, QueryResultRow } from "pg";
-import { APP_CONFIG, staffCatalogEnabled, practiceCashEnabled, syntheticIntegratedEnabled, openingEvidenceEnabled, strictCatalogEnabled, strictCatalogActive, strictCatalogCashEnabled, strictCatalogCashActive, strictCatalogPrepareEnabled, strictCatalogPrepareActive, AppConfig } from "./config";
+import { APP_CONFIG, staffCatalogEnabled, practiceCashEnabled, syntheticIntegratedEnabled, openingEvidenceEnabled, strictCatalogEnabled, strictCatalogActive, strictCatalogCashEnabled, strictCatalogCashActive, strictCatalogPrepareEnabled, strictCatalogPrepareActive, strictCatalogSettlementEnabled, strictCatalogSettlementActive, AppConfig } from "./config";
 
 @Injectable()
 export class DatabaseService implements OnModuleDestroy {
@@ -68,6 +68,7 @@ export class DatabaseService implements OnModuleDestroy {
     if (strictCatalogEnabled ? !strictCatalogActive() : process.env.TAUKEI_STRICT_CATALOG !== undefined) return false;
     if (strictCatalogCashEnabled ? !strictCatalogCashActive() : process.env.TAUKEI_STRICT_CATALOG_CASH !== undefined) return false;
     if (strictCatalogPrepareEnabled ? !strictCatalogPrepareActive() : process.env.TAUKEI_STRICT_CATALOG_PREPARE !== undefined) return false;
+    if (strictCatalogSettlementEnabled ? !strictCatalogSettlementActive() : process.env.TAUKEI_STRICT_CATALOG_SETTLEMENT !== undefined) return false;
     const intent = "(text,text,text,integer,text,timestamptz,text,text,text,text,text,integer,text,text)";
     const sale = "(text,text,text,text,text,jsonb,text,integer,timestamptz)";
     const strict = process.env.TAUKEI_STRICT === "required";
@@ -120,13 +121,15 @@ export class DatabaseService implements OnModuleDestroy {
       "public.strict_cash_command(text,text,text,integer,text,bigint,text,jsonb)"];
     const prepareCommands = ["public.strict_prepare_ready()",
       "public.strict_prepare_command(text,text,text,integer,text,bigint,text,jsonb)"];
-    const required = strictCatalogPrepareEnabled ? [...strictBase, ...prepareCommands] : strictCatalogCashEnabled ? [...strictBase, ...cashCommands] :
+    const settlementCommands = ["public.strict_settle_ready()",
+      "public.strict_settle_command(text,text,text,integer,text,bigint,text,jsonb)"];
+    const required = strictCatalogSettlementEnabled ? [...strictBase, ...settlementCommands] : strictCatalogPrepareEnabled ? [...strictBase, ...prepareCommands] : strictCatalogCashEnabled ? [...strictBase, ...cashCommands] :
       strictCatalogEnabled ? [...strictBase, ...strictCommands] : baselineRequired;
     const forbidden = ["public.worker_claim_events(text,integer)", "public.admin_bind_installation(text,text,text,text)", "public.api_retire_idempotency_key(text)", "public.api_get_checkout(text,text)", "public.cash_intent_v6" + intent, "public.api_create_sale" + sale,
       "public.create_sale_v6" + sale,
       ...(strictCatalogEnabled ? baselineRequired.filter(signature => !strictBase.includes(signature)) : []),
       ...(strictCatalogCashEnabled ? strictCommands : []),
-      ...(strictCatalogPrepareEnabled ? cashCommands : [])];
+      ...(strictCatalogPrepareEnabled || strictCatalogSettlementEnabled ? cashCommands : [])];
     try {
       const { rows: [row] } = await (client ?? this.pool).query<{ ready: boolean }>(`
         SELECT current_user = 'taukei_app'
@@ -141,14 +144,19 @@ export class DatabaseService implements OnModuleDestroy {
               ('strict_catalog','contract_digest','','text',false,false,'s','sql','search_path=pg_catalog, public, strict_catalog, pg_temp','12cb408ea840859ec16f95e2aac9ad96ff8fc60973b8c0d7d2b9c081ddf6d342'),
               ('strict_catalog','freeze_mapping','','trigger',false,false,'v','plpgsql','search_path=pg_catalog','b19bcea04d6e8919a840f211a93271d622e52963fcc81df76e648089350bb2d7')
               ${strictCatalogCashEnabled ? `
-              ,('public','strict_cash_ready','','text[]',true,${!strictCatalogPrepareEnabled},'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, pg_temp','adfe7aa453df22283ac4a4ba43df04651e7bf1f272bd41db86798c4cfc568195')
-              ,('public','strict_cash_command','text, text, text, integer, text, bigint, text, jsonb','jsonb',true,${!strictCatalogPrepareEnabled},'v','plpgsql','search_path=pg_catalog, public, strict_catalog, strict_cash, pg_temp','1034272d55a391d7e6e771b9db09b9ff2cff5c7169d4cc0e4f2d13d6011092b4')
+              ,('public','strict_cash_ready','','text[]',true,${!strictCatalogPrepareEnabled && !strictCatalogSettlementEnabled},'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, pg_temp','adfe7aa453df22283ac4a4ba43df04651e7bf1f272bd41db86798c4cfc568195')
+              ,('public','strict_cash_command','text, text, text, integer, text, bigint, text, jsonb','jsonb',true,${!strictCatalogPrepareEnabled && !strictCatalogSettlementEnabled},'v','plpgsql','search_path=pg_catalog, public, strict_catalog, strict_cash, pg_temp','1034272d55a391d7e6e771b9db09b9ff2cff5c7169d4cc0e4f2d13d6011092b4')
               ,('strict_cash','contract_digest','','text',false,false,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, pg_temp','2cfb6ebed22f5fe58b90d31ea3ce7327e73f61247477c15613f94caf31428bae')
               ` : ""}
               ${strictCatalogPrepareEnabled ? `
               ,('public','strict_prepare_ready','','text[]',true,true,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_prepare, pg_temp','9b2d8a428b08e6618e8f209ac25caf3e58851551e1b1a71e67374e4c80d56ed8')
               ,('public','strict_prepare_command','text, text, text, integer, text, bigint, text, jsonb','jsonb',true,true,'v','plpgsql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_prepare, pg_temp','244249dabd6c41422b7f83d13be5684fa88e5c7bdc46bcf8ad61c419285f529e')
               ,('strict_prepare','contract_digest','','text',false,false,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_prepare, pg_temp','55bc44c33965688f408622c37258ebf30f43a6ea283d353cd67dcf24b67c0520')
+              ` : ""}
+              ${strictCatalogSettlementEnabled ? `
+              ,('public','strict_settle_ready','','text[]',true,true,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_settle, pg_temp','ee01ab87ec2a00bbcf381532aa15c1456a205450a6be0c46c03796c492e34bf1')
+              ,('public','strict_settle_command','text, text, text, integer, text, bigint, text, jsonb','jsonb',true,true,'v','plpgsql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_settle, pg_temp','c9974f29acedad2a6cda9dafd233b4add4d6be513a7f69f4d6a8b9422e26f074')
+              ,('strict_settle','contract_digest','','text',false,false,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_settle, pg_temp','b897826e0a5fe57e292860c4548120a86496e4081a1d0a6235c339e5b3417741')
               ` : ""}
             ) expected(namespace,name,argtypes,return_type,definer,granted,volatility,language,path,digest)
             WHERE NOT EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
@@ -161,7 +169,7 @@ export class DatabaseService implements OnModuleDestroy {
                 AND l.lanname=expected.language AND p.proconfig=ARRAY[expected.path]
                 AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')=expected.digest
                 AND has_function_privilege(p.oid,'EXECUTE')=expected.granted)
-          ) THEN ${strictCatalogPrepareEnabled ? 'public.strict_prepare_ready()' : strictCatalogCashEnabled ? 'public.strict_cash_ready()' : 'public.strict_catalog_ready()'} = $7::text[] ELSE false END
+          ) THEN ${strictCatalogSettlementEnabled ? 'public.strict_settle_ready()' : strictCatalogPrepareEnabled ? 'public.strict_prepare_ready()' : strictCatalogCashEnabled ? 'public.strict_cash_ready()' : 'public.strict_catalog_ready()'} = $7::text[] ELSE false END
           ` : `
           AND to_regnamespace('strict_catalog') IS NULL
           AND to_regprocedure('public.strict_catalog_ready()') IS NULL
@@ -180,6 +188,13 @@ export class DatabaseService implements OnModuleDestroy {
           AND to_regnamespace('strict_prepare') IS NULL
           AND to_regprocedure('public.strict_prepare_ready()') IS NULL
           AND to_regprocedure('public.strict_prepare_command(text,text,text,integer,text,bigint,text,jsonb)') IS NULL
+          `}
+          ${strictCatalogSettlementEnabled ? `
+          AND to_regnamespace('strict_settle') IS NOT NULL
+          ` : `
+          AND to_regnamespace('strict_settle') IS NULL
+          AND to_regprocedure('public.strict_settle_ready()') IS NULL
+          AND to_regprocedure('public.strict_settle_command(text,text,text,integer,text,bigint,text,jsonb)') IS NULL
           `}
           ${syntheticIntegratedEnabled ? `
           AND EXISTS (SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('public.synthetic_site_ready()')

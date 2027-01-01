@@ -322,3 +322,105 @@ or clock override qualify a result. Retained fixture failure is a blocker
 to investigate, not an instruction to delete another cluster. B2 atomic
 ledger settlement and C witnessed reconciliation remain separate approvals;
 none of this is a live, physical, signing, publication or restore claim.
+
+## B2a — fresh sibling active-claim authority, still no settlement
+
+B2a is a separate **disposable synthetic pre-settlement** flag
+`TAUKEI_STRICT_CATALOG_SETTLEMENT=enabled`. The name does not authorize
+settlement. It requires the exact A+B0 flag set and frozen host/installation/
+device mapping; the B1 flag and B1 schema/functions must be absent. Apply
+`tests/bakaris-strict-settlement-authority.sql` only on a new clean enrolled
+B0 fixture after stopping that API. Never apply to an existing B1 database,
+even with no intents. B1's one-ever constraint, immutable records, guards,
+readiness and source remain unchanged; no migration or rewrite of B1.
+A populated B1 synthetic fixture is independently checked intact after the
+rejected B2a cutover.
+
+B2a mounts only the same narrow authenticated typed opening, catalog,
+strict quote, prepare and lookup routes. Both cash-acceptance and settlement
+permission flags remain false, with no synthetic eligibility claim. It
+has no settle route, ledger, paid outcome, or active-claim release operation.
+The new private `strict_settle` overlay has an independent B2a marker,
+pinned metadata, helper dependencies, guard definitions and exactly five
+runtime SECURITY DEFINER functions (three base functions plus the B2a
+ready/command pair; A/B0 procedure grants remain revoked). Unapproved flag/
+marker/metadata/owner/ACL/trigger drift fails readiness; no fallback.
+Readiness is pure MVCC checks, historical evidence rather than active
+staff/quote expiry. Pre-overlay and B2a marker refuse any legacy durable
+retirement tombstone, old cash/finance/kitchen/print/manager or worker
+state, and no price or print device authority.
+
+A site-constant advisory gate plus the legacy request/checkout keys in
+fixed order serializes new typed operations; potential mutations take the
+retirement table SHARE lock and recheck empty state before new permits.
+The verified B0 bearer expiry, exact current scope and independently bound
+merchant, actual quote times and immutable ordered source remain required
+after waits. B2a's strict quote digest has a separate domain from B1 and
+from the unchanged legacy helper checkout fingerprint. Immutable intents
+and a separate `active_claims` primary key (site/outlet) reserve one
+unresolved intent. Insert the exact claim from the inserted immutable
+prepare row in the same tx. Its actual NEW key/transaction/scope must
+match the current PREPARE permit and real intent, not a client assertion;
+deferred real COMMIT validates exact per-transition cardinality and the
+global prepared-intent/claim bijection. Claims never update or delete in
+B2a, including expired preparations. Exact replay/lookup is permit-free.
+No ledger or financial rows exist in this profile and no active claim is
+ever terminally released.
+
+Run `tests/bakaris-strict-settlement-authority.sh` on a private, disposable
+PG18.7 cluster with real synthetic TLS, plus its `retired-before`,
+`retired-after`, `prepare-expiry`, and `b1-marker` modes. These are
+separate scratch fixtures. Run the original B1 and earlier guard/profile
+regressions without modifying those fixtures. Sequence equality uses both
+actual CACHE=1 and last_value/is_called; no sequence allocations are
+permitted by B2a. Missing-claim-with-complete-terminal and actual NEW
+claim mismatch must fail integrity without writing; an otherwise matching
+second unresolved claim must fail the outlet primary key; first mTLS prepare
+and complete runtime PREPARE deferred COMMIT both deny when the genuine
+verified bearer expires behind the respective real decision boundary.
+
+### B2b mandatory amendments (design/validation only; not implemented here)
+
+- Independent post-sale join: persisted `order_items.unit_base_price_sen`
+  excludes modifiers, whereas raw receipt response `unitPriceSen`
+  includes selected modifier prices. Raw receipt response does not
+  include receipt_number or payment_id: verify both against the exact
+  persisted receipt/payment joins, not fabricated or extra DTO fields.
+  Outbox payload createdAt is canonical UTC milliseconds from the
+  persisted microsecond sale time; validate the known exact representation,
+  not incorrectly equate unrounded instants. Original 0014 route trigger
+  produces exactly one destination-pinned kitchen revision-0 placeholder
+  (NULL event_id/stage/event_payload); pending outbox and unclaimed print
+  pair are inert, never publish/process/dispatch. Pin exact old helper/
+  scope-fill/guard definitions and order, every new explicit row association,
+  actual NEW/OLD/current permit checkout pending→paid and claim insert/
+  delete marks, no legacy helper bypass. Owner-only unposted failure,
+  complete ledger+terminal but retained claim XOR, missing ledger,
+  extra mark/incorrect association and actual successful runtime COMMIT
+  must be discriminating separate deferred-validation cases without
+  disabled triggers.
+- Re-price and compare exactly under selected product, modifier,
+  product-modifier membership and outlet-product row locks before any
+  allocating helper call. Same-total live menu-change while active hold
+  is a separate fixture/control case, no reprice/rebind/release. Historical
+  immutable ledger validation does not consult today's menu, authentication
+  or quote expiry; current authorized receipt lookup becomes unavailable
+  if old scope revoked/rotated, with structural health ready. Actual
+  committed historical replay after real quote expiry and changed current
+  menu, including while a later hold exists, must return exact prior
+  receipt with no permit/sequence changes.
+- Pin both accounting sequence owner, default target, type, start,
+  increment, min/max, cycle, CACHE=1 and absence of runtime usage/update
+  grants; live last_value/is_called separate. First aborted allocation
+  can change is_called only, so prove actual observed allocation and
+  separate ordinary pre-helper refusal/replay equality, no inferred
+  crash-forward or independent restore. Late settlement bearer or quote
+  expiry and COMMIT must roll back every durable posting/ledger/release.
+  Multiple immutable histories and one unresolved claim, exact old
+  receipt replay while a later hold exists, plus both actual blocked-PID
+  commit/rollback orderings are required before B2b acceptance.
+- Historical populated ledger anti-joins/role restoration on independent
+  PG18.7 clone, process ownership/leaderless cleanup and failed-stop
+  quarantine, crash-forward/independent restore, C witnessed count/
+  pending-intent close/no-cash release, physical equipment and production
+  authorization remain separate held gates.
