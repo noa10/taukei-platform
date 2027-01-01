@@ -124,14 +124,38 @@ intent/shift ID may open legitimately.
 `POST /api/v1/catalog/opening` accepts exactly:
 
 ```json
-{"intentId":"<lowercase UUID>","shiftId":"<id>","openingSen":0}
+{
+  "intentId": "<lowercase UUID>",
+  "shiftId": "<id>",
+  "openingSen": 0,
+  "expectedScope": {
+    "installationId": "central",
+    "outletId": "outlet-central",
+    "staffId": "clerk",
+    "sessionVersion": 3,
+    "deviceFingerprint": "<canonical uppercase colon-separated SHA-256 fingerprint>"
+  }
+}
 ```
 
 The API derives installation, outlet, staff, session version, and device
 identity from the authenticated bearer session and the verified TLS client
-certificate. Callers never supply identity fields. The database revalidates the
-installation, host, staff session version, active membership, and enrolled
-non-revoked device before accepting the command.
+certificate. Copy exactly the five bound fields from the authoritative
+`GET /opening/scope` response into the tokenless persisted intent before
+submission. Do not include `schemaVersion`, `openingEvidenceEligible`, bearer
+tokens or credentials. Every typed opening, lookup and reconciliation request
+must carry that same captured expected scope, including retries and recovery;
+never replace it with a new scope after rotation or a different device login.
+
+The supplied scope is an equality precondition, not identity authority. Missing,
+malformed or extra fields are rejected at the API with `400 INVALID_REQUEST`.
+A well-formed scope that differs from the independently authenticated TLS/DB
+identity is refused with `403 STAFF_FORBIDDEN`. The database compares the exact
+JSON object itself and revalidates the installation, host, staff session version,
+active membership and enrolled non-revoked device both before acquiring business
+locks and after their waits before any decision or mutation. Lookup makes the
+same initial comparison without acquiring business locks. A scope refusal is
+not a proof that any earlier ambiguous opening did not commit.
 
 Opening and reconciliation share the same lock order for the authenticated scope,
 intent, and requested shift:
@@ -339,9 +363,9 @@ one digest:
 | Profile | `TAUKEI_STAFF_CATALOG` | `TAUKEI_CASH_LAB` | `TAUKEI_OPENING_EVIDENCE` | `TAUKEI_SYNTHETIC_INTEGRATED` | `practice_cash` digest |
 | --- | --- | --- | --- | --- | --- |
 | Central baseline | `enabled` | `synthetic` | unset | unset | `8814d03caff25a7d9b15c6e8f12890b729f46db98fd5d4c1e007b5b6ed05420b` |
-| Central opening | `enabled` | `synthetic` | `enabled` | unset | `07fbb321cea11dfb9067c52a4332ed442122ac7fc9c3a2eef4ad8975c1947e17` |
+| Central opening | `enabled` | `synthetic` | `enabled` | unset | `03a3bcbdefbb28513450e66045bc8ff91cdd322738575e39af8c4d189d953558` |
 | Integrated baseline | `enabled` | `synthetic` | unset | `enabled` | `97ad37ca1dfa64164be41ab220d02d8f1c06df56cd849bd402c706edb4d06325` |
-| Integrated opening | `enabled` | `synthetic` | `enabled` | `enabled` | `fb6cd4acd6930d84e7cd99ddd7bba7dd36879457126a708790bdde5726b8c8fe` |
+| Integrated opening | `enabled` | `synthetic` | `enabled` | `enabled` | `e1a4cb11f08895ca5e790db6bb6a49475e727e7e5123a40c2a6055b1874449e3` |
 | Integrated no-practice | `enabled` | unset | unset | `enabled` | none (no `practice_cash` function or grant) |
 
 `tests/opening-profile-matrix.sh` exercises all four practice profiles on fresh

@@ -115,7 +115,8 @@ BEGIN
     IF jsonb_typeof(args) IS DISTINCT FROM 'object' THEN
       RAISE EXCEPTION 'STAFF_FORBIDDEN';
     END IF;
-    IF (SELECT count(*) FROM jsonb_object_keys(args)) <> 3
+    IF (SELECT count(*) FROM jsonb_object_keys(args)) <> 4
+       OR jsonb_typeof(args->'expectedScope') IS DISTINCT FROM 'object'
        OR jsonb_typeof(args->'intentId') IS DISTINCT FROM 'string'
        OR args->>'intentId' !~ '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
        OR jsonb_typeof(args->'shiftId') IS DISTINCT FROM 'string'
@@ -128,7 +129,12 @@ BEGIN
     IF ctx->>'role' IS DISTINCT FROM 'cashier'
        OR ctx->>'installationId' IS DISTINCT FROM site
        OR ctx->>'staffId' IS DISTINCT FROM actor
-       OR ctx->>'outletId' IS DISTINCT FROM 'outlet-central' THEN
+       OR ctx->>'outletId' IS DISTINCT FROM 'outlet-central'
+       -- Expected scope is an equality precondition, never identity authority.
+       OR args->'expectedScope' IS DISTINCT FROM jsonb_build_object(
+         'installationId',ctx->>'installationId','outletId',ctx->>'outletId',
+         'staffId',ctx->>'staffId','sessionVersion',(ctx->>'sessionVersion')::integer,
+         'deviceFingerprint',pin) THEN
       RAISE EXCEPTION 'STAFF_FORBIDDEN';
     END IF;
     IF op='opening-lookup' THEN
@@ -193,7 +199,12 @@ BEGIN
     IF ctx->>'role' IS DISTINCT FROM 'cashier'
        OR ctx->>'installationId' IS DISTINCT FROM site
        OR ctx->>'staffId' IS DISTINCT FROM actor
-       OR ctx->>'outletId' IS DISTINCT FROM 'outlet-central' THEN
+       OR ctx->>'outletId' IS DISTINCT FROM 'outlet-central'
+       -- Expected scope is an equality precondition, never identity authority.
+       OR args->'expectedScope' IS DISTINCT FROM jsonb_build_object(
+         'installationId',ctx->>'installationId','outletId',ctx->>'outletId',
+         'staffId',ctx->>'staffId','sessionVersion',(ctx->>'sessionVersion')::integer,
+         'deviceFingerprint',pin) THEN
       RAISE EXCEPTION 'STAFF_FORBIDDEN';
     END IF;
     canonical:=site||':canonical-shift:'||(ctx->>'outletId')||':'||(ctx->>'staffId')||':'

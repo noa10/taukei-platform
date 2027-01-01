@@ -49,7 +49,10 @@ VALUES
 SQL
 
 export NODE_ENV=test TAUKEI_STAFF_CATALOG=enabled TAUKEI_CASH_LAB=synthetic INSTALLATION_ID=central
-export API_ALLOWED_HOSTS=pos.example.org BRAND_NAME=Central PORT=14361
+# Use a fresh loopback-only API port for this private fixture.
+export API_ALLOWED_HOSTS=pos.example.org BRAND_NAME=Central
+PORT=$(node -e 'const s=require("node:net").createServer();s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')
+export PORT
 export AUTH_JWT_SECRET=$(openssl rand -hex 32) AUTH_AUDIENCE=taukei-api AUTH_ISSUER=central-auth
 export DATABASE_URL="postgresql://taukei_app@localhost/postgres?host=$dir"
 export TAUKEI_MTLS_PINS="$till_pin,$other_pin" TAUKEI_MTLS_KEY="$dir/server.key" \
@@ -113,8 +116,8 @@ wait_for_path(){
 wait_for_lock(){
   local pattern=$1 i n
   for i in {1..200}; do
-    n=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM pg_stat_activity WHERE datname='postgres' AND wait_event_type='Lock' AND query LIKE '%$pattern%'")
-    [[ ${n:-0} -ge 1 ]] && return 0
+    n=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM pg_stat_activity waiter WHERE waiter.datname='postgres' AND waiter.wait_event_type='Lock' AND waiter.query LIKE '%$pattern%' AND EXISTS (SELECT FROM pg_stat_activity blocker WHERE blocker.application_name='opening-evidence-blocker' AND blocker.pid=ANY(pg_blocking_pids(waiter.pid)))")
+    if [[ ${n:-0} == 1 ]]; then echo "Verified exact blocker/waiter: $pattern"; return 0; fi
     sleep .05
   done
   echo "Timed out waiting for blocked $pattern" >&2; return 1
@@ -123,15 +126,26 @@ post_json(){
   printf '%s' "$1" >"$2"
   bodyfile=$2
 }
+# The default-off fixture has no scope route; use the independent enrolled
+# identity for the shape check and replace it with the real scope once enabled.
+scope_a=$(jq -nc --arg pin "$till_pin" --argjson version "$ver" '{installationId:"central",outletId:"outlet-central",staffId:"clerk",sessionVersion:$version,deviceFingerprint:$pin}')
+opening_payload(){
+  jq -c --argjson scope "${2:-$scope_a}" '. + {expectedScope:$scope}' <<<"$1"
+}
+post_opening(){
+  post_json "$(opening_payload "$1" "${3:-$scope_a}")" "$2"
+}
 snapshot(){
   psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM shifts), (SELECT count(*) FROM orders), (SELECT count(*) FROM payments), (SELECT count(*) FROM receipts), (SELECT count(*) FROM checkouts)"
 }
 state_fingerprint(){
-  psql -XAt -v ON_ERROR_STOP=1 <<'SQL'
+  psql -XAt -v ON_ERROR_STOP=1 -v exclude_opening="${1:-false}" -v exclude_staff="${2:-false}" <<'SQL'
 SELECT md5(coalesce((SELECT string_agg(t, '|' ORDER BY name) FROM (
   SELECT c.relname AS name,
     (xpath('/row/md5/text()', query_to_xml(format('SELECT md5(coalesce(jsonb_agg(to_jsonb(x) ORDER BY to_jsonb(x)::text), ''[]'')::text) AS md5 FROM public.%I x', c.relname), false, true, '')))[1]::text AS t
-  FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind='r' ORDER BY c.relname
+  FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind='r'
+    AND (NOT :'exclude_opening'::boolean OR c.relname NOT IN ('shifts','practice_opening_intents'))
+    AND (NOT :'exclude_staff'::boolean OR c.relname <> 'staff') ORDER BY c.relname
 ) s), 'empty')) || '#' || coalesce((SELECT string_agg(c.relname||'='||coalesce((xpath('/row/last_value/text()', query_to_xml(format('SELECT last_value, is_called FROM public.%I', c.relname), false, true, '')))[1]::text,'null')||'/'||coalesce((xpath('/row/is_called/text()', query_to_xml(format('SELECT last_value, is_called FROM public.%I', c.relname), false, true, '')))[1]::text,'null'), ',' ORDER BY c.relname) FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind='S'), '');
 SQL
 }
@@ -186,11 +200,14 @@ expect_ready(){
 start_api "$dir/api-off.log"
 expect_ready 200
 endpoint=/opening
-post_json '{"intentId":"00000000-0000-4000-8000-000000000001","shiftId":"off-shift","openingSen":100}' "$dir/off.json"
+post_opening '{"intentId":"00000000-0000-4000-8000-000000000001","shiftId":"off-shift","openingSen":100}' "$dir/off.json"
 expect_status 404 till pos.example.org "$dir/off-resp"
 endpoint=/opening/lookup
 expect_status 404 till pos.example.org "$dir/off-lookup-resp"
+endpoint=/opening/reconcile
+expect_status 404 till pos.example.org "$dir/off-reconcile-resp"
 endpoint=/opening/scope
+bodyfile=""
 expect_status 404 till pos.example.org "$dir/off-scope-resp"
 endpoint=/open
 post_json '{"shiftId":"off-legacy","openingSen":100}' "$dir/legacy.json"
@@ -223,6 +240,8 @@ cmp "$dir/scope.json" "$dir/scope-repeat-1.json"
 [[ $(state_fingerprint) == "$state_before" ]] || { echo "Opening scope read mutated business rows or sequences" >&2; exit 1; }
 expect_status 200 other pos.example.org "$dir/scope-other.json"
 jq -e --argjson version "$ver" --arg pin "$other_pin" '.=={schemaVersion:1,installationId:"central",outletId:"outlet-central",staffId:"clerk",sessionVersion:$version,deviceFingerprint:$pin,openingEvidenceEligible:true}' "$dir/scope-other.json" >/dev/null
+scope_a=$(jq -c 'del(.schemaVersion,.openingEvidenceEligible)' "$dir/scope.json")
+scope_other=$(jq -c 'del(.schemaVersion,.openingEvidenceEligible)' "$dir/scope-other.json")
 # Wrong role (active owner) and staff without outlet membership are denied.
 ownerver=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT session_version FROM staff WHERE id='owner-central'")
 node --input-type=module -e "import {token} from '$dir/token.mjs';console.log('Authorization: Bearer '+token(process.env.AUTH_JWT_SECRET,'central','owner-central',$ownerver))" >"$dir/h-owner"
@@ -255,8 +274,51 @@ if psql -XAt -v ON_ERROR_STOP=1 -c "SELECT practice_cash('other','pos.example.or
 if psql -XAt -v ON_ERROR_STOP=1 -c "SELECT practice_cash('central','pos.example.org','clerk',$ver,'$till_pin','opening-scope','{\"shiftId\":\"x\"}'::jsonb)" >"$dir/scope-args.out" 2>"$dir/scope-args.err"; then echo "Non-empty scope args succeeded" >&2; exit 1; fi
 [[ $(state_fingerprint) == "$state_before" ]] || { echo "Denied scope attempts mutated business rows or sequences" >&2; exit 1; }
 
+# A correct scope is a precondition for all three typed routes, not authority.
+# B is independently observed eligible above; A's intent must never follow B.
+binding='{"intentId":"0a000000-0000-4000-8000-000000000001","shiftId":"scope-binding","openingSen":4200}'
+bound=$(opening_payload "$binding")
+binding_before=$(state_fingerprint)
+for endpoint in /opening /opening/lookup /opening/reconcile; do
+  post_json "$bound" "$dir/scope-binding-request.json"
+  expect_status 403 other pos.example.org "$dir/scope-binding-denied.json"
+  jq -e '.code=="STAFF_FORBIDDEN"' "$dir/scope-binding-denied.json" >/dev/null
+  for change in '.expectedScope.installationId="other"' '.expectedScope.outletId="other"' \
+    '.expectedScope.staffId="other-clerk"' '.expectedScope.sessionVersion+=1' \
+    '.expectedScope.deviceFingerprint=$pin'; do
+    post_json "$(jq -c --arg pin "$other_pin" "$change" <<<"$bound")" "$dir/scope-binding-request.json"
+    expect_status 403 till pos.example.org "$dir/scope-binding-denied.json"
+    jq -e '.code=="STAFF_FORBIDDEN"' "$dir/scope-binding-denied.json" >/dev/null
+  done
+  for change in 'del(.expectedScope)' '.expectedScope=null' '.expectedScope=[]' \
+    'del(.expectedScope.staffId)' '.expectedScope.openingEvidenceEligible=true' \
+    '.expectedScope.installationId=""' '.expectedScope.outletId=42' \
+    '.expectedScope.sessionVersion="1"' '.expectedScope.sessionVersion=0' \
+    '.expectedScope.sessionVersion=1.5' '.expectedScope.sessionVersion=2147483648' \
+    '.expectedScope.deviceFingerprint="bad-pin"'; do
+    post_json "$(jq -c "$change" <<<"$bound")" "$dir/scope-binding-request.json"
+    expect_status 400 till pos.example.org "$dir/scope-binding-malformed.json"
+    jq -e '.code=="INVALID_REQUEST"' "$dir/scope-binding-malformed.json" >/dev/null
+  done
+  [[ $(state_fingerprint) == "$binding_before" ]] || { echo "Scope refusal changed rows or sequences: $endpoint" >&2; exit 1; }
+done
+# Direct runtime calls must fail even if an HTTP validator is bypassed.
+for op in opening opening-lookup opening-reconcile; do
+  for bad in "$binding" "$(jq -c --arg pin "$other_pin" '.expectedScope.deviceFingerprint=$pin' <<<"$bound")" \
+    "$(jq -c '.expectedScope.extra=true' <<<"$bound")"; do
+    if psql "$DATABASE_URL" -XAt -v ON_ERROR_STOP=1 -c "SELECT practice_cash('central','pos.example.org','clerk',$ver,'$till_pin','$op','$bad'::jsonb)" >"$dir/scope-binding-db.out" 2>"$dir/scope-binding-db.err"; then
+      echo "Direct mismatched/malformed scope unexpectedly accepted: $op" >&2; exit 1
+    fi
+    grep -q STAFF_FORBIDDEN "$dir/scope-binding-db.err"
+  done
+done
+[[ $(state_fingerprint) == "$binding_before" ]] || { echo "Direct scope refusal changed rows or sequences" >&2; exit 1; }
+
+# Across ordinary opening/fence/recovery operations, only shifts and intent
+# rows may change. Retain a digest of every other public table and all sequences.
+control_before=$(state_fingerprint true)
 intentA=11111111-1111-4111-8111-111111111111
-post_json "{\"intentId\":\"$intentA\",\"shiftId\":\"shift-a\",\"openingSen\":20000}" "$dir/body-a"
+post_opening "{\"intentId\":\"$intentA\",\"shiftId\":\"shift-a\",\"openingSen\":20000}" "$dir/body-a"
 endpoint=/opening
 ( req till pos.example.org "$dir/a1.json" ) >"$dir/a1.status" & p1=$!
 ( req till pos.example.org "$dir/a2.json" ) >"$dir/a2.status" & p2=$!
@@ -271,11 +333,13 @@ state=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM shifts WHE
 endpoint=/opening/lookup
 expect_status 200 till pos.example.org "$dir/lookup-a.json"
 assert_committed "$dir/lookup-a.json" "$intentA" shift-a 20000 open
-post_json "{\"intentId\":\"$intentA\",\"shiftId\":\"shift-other\",\"openingSen\":20000}" "$dir/mismatch-shift.json"
+post_opening "{\"intentId\":\"$intentA\",\"shiftId\":\"shift-other\",\"openingSen\":20000}" "$dir/mismatch-shift.json"
 expect_status 409 till pos.example.org "$dir/mismatch-shift-resp"
-post_json "{\"intentId\":\"$intentA\",\"shiftId\":\"shift-a\",\"openingSen\":20001}" "$dir/mismatch-amount.json"
+post_opening "{\"intentId\":\"$intentA\",\"shiftId\":\"shift-a\",\"openingSen\":20001}" "$dir/mismatch-amount.json"
 expect_status 409 till pos.example.org "$dir/mismatch-amount-resp"
-# Device identity mismatch is denied as unresolved, indistinguishable from absence.
+# With its own correct current scope, the other device cannot read or mutate
+# the historical intent, as before. (With A's expected scope it gets 403.)
+post_opening "{\"intentId\":\"$intentA\",\"shiftId\":\"shift-a\",\"openingSen\":20000}" "$dir/other-intent.json" "$scope_other"
 expect_status 409 other pos.example.org "$dir/lookup-other-resp"
 endpoint=/opening
 expect_status 409 other pos.example.org "$dir/open-other-resp"
@@ -284,14 +348,14 @@ state=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM shifts WHE
 # Stale staff session version is rejected before any lookup result.
 hfile="$dir/h-stale"
 endpoint=/opening/lookup
-post_json "{\"intentId\":\"$intentA\",\"shiftId\":\"shift-a\",\"openingSen\":20000}" "$dir/body-a"
+post_opening "{\"intentId\":\"$intentA\",\"shiftId\":\"shift-a\",\"openingSen\":20000}" "$dir/body-a"
 expect_status 401 till pos.example.org "$dir/lookup-stale-resp"
 hfile="$dir/h"
 # Malformed opening requests fail validation without touching state.
 endpoint=/opening
-post_json "{\"intentId\":\"$intentA\",\"shiftId\":\"shift-a\",\"openingSen\":20000.5}" "$dir/bad-float.json"
+post_opening "{\"intentId\":\"$intentA\",\"shiftId\":\"shift-a\",\"openingSen\":20000.5}" "$dir/bad-float.json"
 expect_status 400 till pos.example.org "$dir/bad-float-resp"
-post_json "{\"intentId\":\"$intentA\",\"shiftId\":\"shift-a\",\"openingSen\":20000,\"extra\":1}" "$dir/bad-extra.json"
+post_opening "{\"intentId\":\"$intentA\",\"shiftId\":\"shift-a\",\"openingSen\":20000,\"extra\":1}" "$dir/bad-extra.json"
 expect_status 400 till pos.example.org "$dir/bad-extra-resp"
 post_json "{\"shiftId\":\"shift-a\",\"openingSen\":20000}" "$dir/bad-missing.json"
 expect_status 400 till pos.example.org "$dir/bad-missing-resp"
@@ -299,7 +363,7 @@ expect_status 400 till pos.example.org "$dir/bad-missing-resp"
 # Closed lookup reports CLOSED; exact opening replay does not reopen.
 psql -X -v ON_ERROR_STOP=1 -c "UPDATE shifts SET closed_at=clock_timestamp() WHERE id='shift-a'"
 endpoint=/opening/lookup
-post_json "{\"intentId\":\"$intentA\",\"shiftId\":\"shift-a\",\"openingSen\":20000}" "$dir/body-a"
+post_opening "{\"intentId\":\"$intentA\",\"shiftId\":\"shift-a\",\"openingSen\":20000}" "$dir/body-a"
 expect_status 200 till pos.example.org "$dir/lookup-closed.json"
 assert_committed "$dir/lookup-closed.json" "$intentA" shift-a 20000 closed
 endpoint=/opening
@@ -311,9 +375,9 @@ state=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT closed_at IS NOT NULL FR
 intentF=66666666-6666-4666-8666-666666666666
 intentG=88888888-8888-4888-8888-888888888888
 endpoint=/opening
-post_json "{\"intentId\":\"$intentF\",\"shiftId\":\"shift-f\",\"openingSen\":31000}" "$dir/body-f"
+post_opening "{\"intentId\":\"$intentF\",\"shiftId\":\"shift-f\",\"openingSen\":31000}" "$dir/body-f"
 expect_status 200 till pos.example.org "$dir/f.json"
-post_json "{\"intentId\":\"$intentG\",\"shiftId\":\"shift-g\",\"openingSen\":31000}" "$dir/body-g"
+post_opening "{\"intentId\":\"$intentG\",\"shiftId\":\"shift-g\",\"openingSen\":31000}" "$dir/body-g"
 expect_status 409 till pos.example.org "$dir/g-conflict.json"
 state=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM shifts WHERE id IN ('shift-f','shift-g')), (SELECT count(*) FROM practice_opening_intents WHERE intent_id IN ('$intentF','$intentG')), (SELECT count(*) FROM practice_opening_intents WHERE intent_id='$intentG')")
 [[ $state == '1|1|0' ]] || { echo "Unexpected open-shift conflict state: $state" >&2; exit 1; }
@@ -326,7 +390,7 @@ psql -X -v ON_ERROR_STOP=1 -c "UPDATE shifts SET closed_at=clock_timestamp() WHE
 # A different-owned open shift with the requested ID is unresolved, not absent.
 psql -X -v ON_ERROR_STOP=1 -c "INSERT INTO shifts(id,staff_id,opened_at,opening_float_sen,outlet_id) VALUES('other-owned','other-clerk',clock_timestamp(),100,'outlet-central')"
 intentH=99999999-9999-4999-8999-999999999999
-post_json "{\"intentId\":\"$intentH\",\"shiftId\":\"other-owned\",\"openingSen\":100}" "$dir/body-h"
+post_opening "{\"intentId\":\"$intentH\",\"shiftId\":\"other-owned\",\"openingSen\":100}" "$dir/body-h"
 expect_status 409 till pos.example.org "$dir/h-conflict.json"
 endpoint=/opening/lookup
 expect_status 409 till pos.example.org "$dir/h-lookup.json"
@@ -337,16 +401,16 @@ psql -X -v ON_ERROR_STOP=1 -c "UPDATE shifts SET closed_at=clock_timestamp() WHE
 # Barrier: blocker opening rolls back; exact waiter proceeds and commits once.
 intentI=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
 endpoint=/opening
-post_json "{\"intentId\":\"$intentI\",\"shiftId\":\"shift-i\",\"openingSen\":40000}" "$dir/body-i"
+post_opening "{\"intentId\":\"$intentI\",\"shiftId\":\"shift-i\",\"openingSen\":40000}" "$dir/body-i"
 cat >"$dir/blocker-rollback.sql" <<SQL
 BEGIN;
-SELECT practice_cash('central','pos.example.org','clerk',$ver,'$till_pin','opening','{"intentId":"$intentI","shiftId":"shift-i","openingSen":40000}'::jsonb);
+SELECT practice_cash('central','pos.example.org','clerk',$ver,'$till_pin','opening','{"intentId":"$intentI","shiftId":"shift-i","openingSen":40000,"expectedScope":$scope_a}'::jsonb);
 \! touch "$dir/blocker-held"
 \! while [ ! -f "$dir/blocker-release" ]; do sleep 0.05; done
 ROLLBACK;
 SQL
 rm -f "$dir/blocker-held" "$dir/blocker-release"
-start_child drill psql -X -v ON_ERROR_STOP=1 -f "$dir/blocker-rollback.sql" >"$dir/blocker-rollback.log" 2>&1
+start_child drill env PGAPPNAME=opening-evidence-blocker psql -X -v ON_ERROR_STOP=1 -f "$dir/blocker-rollback.sql" >"$dir/blocker-rollback.log" 2>&1
 wait_for_path "$dir/blocker-held"
 ( req till pos.example.org "$dir/i.json" ) >"$dir/i.status" & p1=$!
 wait_for_lock practice_cash
@@ -361,16 +425,16 @@ psql -X -v ON_ERROR_STOP=1 -c "UPDATE shifts SET closed_at=clock_timestamp() WHE
 
 # Barrier: blocker opening commits; exact waiter observes the committed intent.
 intentJ=abababab-abab-4bab-8bab-abababababab
-post_json "{\"intentId\":\"$intentJ\",\"shiftId\":\"shift-j\",\"openingSen\":41000}" "$dir/body-j"
+post_opening "{\"intentId\":\"$intentJ\",\"shiftId\":\"shift-j\",\"openingSen\":41000}" "$dir/body-j"
 cat >"$dir/blocker-commit.sql" <<SQL
 BEGIN;
-SELECT practice_cash('central','pos.example.org','clerk',$ver,'$till_pin','opening','{"intentId":"$intentJ","shiftId":"shift-j","openingSen":41000}'::jsonb);
+SELECT practice_cash('central','pos.example.org','clerk',$ver,'$till_pin','opening','{"intentId":"$intentJ","shiftId":"shift-j","openingSen":41000,"expectedScope":$scope_a}'::jsonb);
 \! touch "$dir/blocker-held"
 \! while [ ! -f "$dir/blocker-release" ]; do sleep 0.05; done
 COMMIT;
 SQL
 rm -f "$dir/blocker-held" "$dir/blocker-release"
-start_child drill psql -X -v ON_ERROR_STOP=1 -f "$dir/blocker-commit.sql" >"$dir/blocker-commit.log" 2>&1
+start_child drill env PGAPPNAME=opening-evidence-blocker psql -X -v ON_ERROR_STOP=1 -f "$dir/blocker-commit.sql" >"$dir/blocker-commit.log" 2>&1
 wait_for_path "$dir/blocker-held"
 ( req till pos.example.org "$dir/j.json" ) >"$dir/j.status" & p1=$!
 wait_for_lock practice_cash
@@ -385,7 +449,7 @@ psql -X -v ON_ERROR_STOP=1 -c "UPDATE shifts SET closed_at=clock_timestamp() WHE
 
 # Barrier: revocation commits first; blocked opening fails closed with no shift.
 intentK=acacacac-acac-4cac-8cac-acacacacacac
-post_json "{\"intentId\":\"$intentK\",\"shiftId\":\"shift-k\",\"openingSen\":42000}" "$dir/body-k"
+post_opening "{\"intentId\":\"$intentK\",\"shiftId\":\"shift-k\",\"openingSen\":42000}" "$dir/body-k"
 cat >"$dir/blocker-revoke.sql" <<SQL
 BEGIN;
 UPDATE station_devices SET revoked=true WHERE site_id='central' AND fingerprint='$till_pin';
@@ -394,7 +458,7 @@ UPDATE station_devices SET revoked=true WHERE site_id='central' AND fingerprint=
 COMMIT;
 SQL
 rm -f "$dir/blocker-held" "$dir/blocker-release"
-start_child drill psql -X -v ON_ERROR_STOP=1 -f "$dir/blocker-revoke.sql" >"$dir/blocker-revoke.log" 2>&1
+start_child drill env PGAPPNAME=opening-evidence-blocker psql -X -v ON_ERROR_STOP=1 -f "$dir/blocker-revoke.sql" >"$dir/blocker-revoke.log" 2>&1
 wait_for_path "$dir/blocker-held"
 ( req till pos.example.org "$dir/k.json" ) >"$dir/k.status" & p1=$!
 wait_for_lock practice_cash
@@ -408,16 +472,16 @@ psql -X -v ON_ERROR_STOP=1 -c "UPDATE station_devices SET revoked=false WHERE si
 
 # Barrier: opening commits first; concurrent revocation waits for the device lock.
 intentL=adadadad-adad-4dad-8dad-adadadadadad
-post_json "{\"intentId\":\"$intentL\",\"shiftId\":\"shift-l\",\"openingSen\":43000}" "$dir/body-l"
+post_opening "{\"intentId\":\"$intentL\",\"shiftId\":\"shift-l\",\"openingSen\":43000}" "$dir/body-l"
 cat >"$dir/blocker-open.sql" <<SQL
 BEGIN;
-SELECT practice_cash('central','pos.example.org','clerk',$ver,'$till_pin','opening','{"intentId":"$intentL","shiftId":"shift-l","openingSen":43000}'::jsonb);
+SELECT practice_cash('central','pos.example.org','clerk',$ver,'$till_pin','opening','{"intentId":"$intentL","shiftId":"shift-l","openingSen":43000,"expectedScope":$scope_a}'::jsonb);
 \! touch "$dir/blocker-held"
 \! while [ ! -f "$dir/blocker-release" ]; do sleep 0.05; done
 COMMIT;
 SQL
 rm -f "$dir/blocker-held" "$dir/blocker-release"
-start_child drill psql -X -v ON_ERROR_STOP=1 -f "$dir/blocker-open.sql" >"$dir/blocker-open.log" 2>&1
+start_child drill env PGAPPNAME=opening-evidence-blocker psql -X -v ON_ERROR_STOP=1 -f "$dir/blocker-open.sql" >"$dir/blocker-open.log" 2>&1
 wait_for_path "$dir/blocker-held"
 psql -X -v ON_ERROR_STOP=1 -c "UPDATE station_devices SET revoked=true WHERE site_id='central' AND fingerprint='$till_pin'" >"$dir/revoke-waiter.log" 2>&1 & rev=$!
 wait_for_lock station_devices
@@ -433,9 +497,9 @@ psql -X -v ON_ERROR_STOP=1 -c "UPDATE shifts SET closed_at=clock_timestamp() WHE
 intentB=bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb
 intentC=cccccccc-cccc-4ccc-8ccc-cccccccccccc
 endpoint=/opening
-post_json "{\"intentId\":\"$intentB\",\"shiftId\":\"shift-b\",\"openingSen\":21000}" "$dir/body-b"
+post_opening "{\"intentId\":\"$intentB\",\"shiftId\":\"shift-b\",\"openingSen\":21000}" "$dir/body-b"
 ( req till pos.example.org "$dir/b.json" ) >"$dir/b.status" & p1=$!
-post_json "{\"intentId\":\"$intentC\",\"shiftId\":\"shift-c\",\"openingSen\":21000}" "$dir/body-c"
+post_opening "{\"intentId\":\"$intentC\",\"shiftId\":\"shift-c\",\"openingSen\":21000}" "$dir/body-c"
 ( req till pos.example.org "$dir/c.json" ) >"$dir/c.status" & p2=$!
 wait "$p1"; wait "$p2"
 pair=$(cat "$dir/b.status" "$dir/c.status")
@@ -448,9 +512,9 @@ psql -X -v ON_ERROR_STOP=1 -c "UPDATE shifts SET closed_at=clock_timestamp() WHE
 
 # Concurrent same intent ID with different payloads: one wins, other conflicts.
 intentD=dddddddd-dddd-4ddd-8ddd-dddddddddddd
-post_json "{\"intentId\":\"$intentD\",\"shiftId\":\"shift-d\",\"openingSen\":30000}" "$dir/body-d"
+post_opening "{\"intentId\":\"$intentD\",\"shiftId\":\"shift-d\",\"openingSen\":30000}" "$dir/body-d"
 ( req till pos.example.org "$dir/d.json" ) >"$dir/d.status" & p1=$!
-post_json "{\"intentId\":\"$intentD\",\"shiftId\":\"shift-e\",\"openingSen\":30001}" "$dir/body-e"
+post_opening "{\"intentId\":\"$intentD\",\"shiftId\":\"shift-e\",\"openingSen\":30001}" "$dir/body-e"
 ( req till pos.example.org "$dir/e.json" ) >"$dir/e.status" & p2=$!
 wait "$p1"; wait "$p2"
 pair=$(cat "$dir/d.status" "$dir/e.status")
@@ -468,11 +532,11 @@ expect_status 200 till pos.example.org "$dir/legacy-live-resp"
 jq -e '.=={installationId:"central",outletId:"outlet-central",shiftId:"legacy-live",openingSen:100,practice:true,status:"open"}' "$dir/legacy-live-resp" >/dev/null
 intentE=eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee
 endpoint=/opening
-post_json "{\"intentId\":\"$intentE\",\"shiftId\":\"legacy-live\",\"openingSen\":100}" "$dir/legacy-conflict.json"
+post_opening "{\"intentId\":\"$intentE\",\"shiftId\":\"legacy-live\",\"openingSen\":100}" "$dir/legacy-conflict.json"
 expect_status 409 till pos.example.org "$dir/legacy-conflict-resp"
 endpoint=/opening/lookup
 expect_status 409 till pos.example.org "$dir/legacy-lookup-resp"
-post_json "{\"intentId\":\"ffffffff-ffff-4fff-8fff-ffffffffffff\",\"shiftId\":\"legacy-live\",\"openingSen\":100}" "$dir/missing.json"
+post_opening "{\"intentId\":\"ffffffff-ffff-4fff-8fff-ffffffffffff\",\"shiftId\":\"legacy-live\",\"openingSen\":100}" "$dir/missing.json"
 expect_status 409 till pos.example.org "$dir/missing-resp"
 state=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM practice_opening_intents WHERE intent_id IN ('$intentE','ffffffff-ffff-4fff-8fff-ffffffffffff')), (SELECT count(*) FROM shifts WHERE id='legacy-live' AND staff_id='clerk' AND closed_at IS NULL)")
 [[ $state == '0|1' ]] || { echo "Legacy conflict changed state: $state" >&2; exit 1; }
@@ -487,13 +551,13 @@ SQL
 aliasIntentA=11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa
 aliasIntentB=22222222-aaaa-4aaa-8aaa-aaaaaaaaaaaa
 endpoint=/opening
-post_json "{\"intentId\":\"$aliasIntentA\",\"shiftId\":\"legacy-alias\",\"openingSen\":110}" "$dir/alias-open.json"
+post_opening "{\"intentId\":\"$aliasIntentA\",\"shiftId\":\"legacy-alias\",\"openingSen\":110}" "$dir/alias-open.json"
 expect_status 409 till pos.example.org "$dir/alias-open-resp"
 endpoint=/opening/reconcile
-post_json "{\"intentId\":\"$aliasIntentB\",\"shiftId\":\"LEGACY-ALIAS\",\"openingSen\":110}" "$dir/alias-reconcile.json"
+post_opening "{\"intentId\":\"$aliasIntentB\",\"shiftId\":\"LEGACY-ALIAS\",\"openingSen\":110}" "$dir/alias-reconcile.json"
 expect_status 409 till pos.example.org "$dir/alias-reconcile-resp"
 endpoint=/opening/lookup
-post_json "{\"intentId\":\"$aliasIntentA\",\"shiftId\":\"legacy-alias\",\"openingSen\":110}" "$dir/alias-lookup.json"
+post_opening "{\"intentId\":\"$aliasIntentA\",\"shiftId\":\"legacy-alias\",\"openingSen\":110}" "$dir/alias-lookup.json"
 expect_status 409 till pos.example.org "$dir/alias-lookup-resp"
 endpoint=/open
 post_json '{"shiftId":"legacy-alias","openingSen":110}' "$dir/alias-legacy.json"
@@ -518,14 +582,14 @@ FROM (VALUES
 JOIN shifts s ON s.id=v.shift_id;
 SQL
 endpoint=/opening/lookup
-post_json '{"intentId":"22222222-2222-4222-8222-222222222222","shiftId":"forged-staff","openingSen":100}' "$dir/forged-staff.json"
+post_opening '{"intentId":"22222222-2222-4222-8222-222222222222","shiftId":"forged-staff","openingSen":100}' "$dir/forged-staff.json"
 expect_status 409 till pos.example.org "$dir/forged-staff-resp"
-post_json '{"intentId":"33333333-3333-4333-8333-333333333333","shiftId":"forged-outlet","openingSen":100}' "$dir/forged-outlet.json"
+post_opening '{"intentId":"33333333-3333-4333-8333-333333333333","shiftId":"forged-outlet","openingSen":100}' "$dir/forged-outlet.json"
 expect_status 409 till pos.example.org "$dir/forged-outlet-resp"
-post_json '{"intentId":"44444444-4444-4444-8444-444444444444","shiftId":"forged-session","openingSen":100}' "$dir/forged-session.json"
+post_opening '{"intentId":"44444444-4444-4444-8444-444444444444","shiftId":"forged-session","openingSen":100}' "$dir/forged-session.json"
 expect_status 409 till pos.example.org "$dir/forged-session-resp"
 # Existing denied identity and absent intent are indistinguishable (no existence oracle).
-post_json '{"intentId":"55555555-0000-4000-8000-000000000055","shiftId":"forged-staff","openingSen":100}' "$dir/missing-oracle.json"
+post_opening '{"intentId":"55555555-0000-4000-8000-000000000055","shiftId":"forged-staff","openingSen":100}' "$dir/missing-oracle.json"
 expect_status 409 till pos.example.org "$dir/missing-oracle-resp"
 cmp "$dir/forged-staff-resp" "$dir/missing-oracle-resp"
 endpoint=/open
@@ -533,7 +597,7 @@ endpoint=/open
 post_json '{"shiftId":"forged-outlet","openingSen":100}' "$dir/legacy-forged.json"
 expect_status 409 till pos.example.org "$dir/legacy-forged-resp"
 # Direct database call with a different installation fails closed.
-if psql -XAt -v ON_ERROR_STOP=1 -c "SELECT practice_cash('other','pos.example.org','clerk',1,'$till_pin','opening-lookup','{\"intentId\":\"$intentA\",\"shiftId\":\"shift-a\",\"openingSen\":20000}'::jsonb)" >"$dir/installation.out" 2>"$dir/installation.err"; then
+if psql -XAt -v ON_ERROR_STOP=1 -c "SELECT practice_cash('other','pos.example.org','clerk',1,'$till_pin','opening-lookup','{\"intentId\":\"$intentA\",\"shiftId\":\"shift-a\",\"openingSen\":20000,\"expectedScope\":$scope_a}'::jsonb)" >"$dir/installation.out" 2>"$dir/installation.err"; then
   echo "Expected foreign installation lookup to fail" >&2; exit 1
 fi
 grep -q 'STAFF_FORBIDDEN' "$dir/installation.err"
@@ -557,7 +621,7 @@ grep -q 'Opening intent evidence is immutable' "$dir/immutable-delete.err"
 # Fence-first: immutable FENCED_NO_OPENING reserves original intent and canonical shift.
 intentP1=10000000-0000-4000-8000-000000000001
 endpoint=/opening/reconcile
-post_json "{\"intentId\":\"$intentP1\",\"shiftId\":\"fence-p1\",\"openingSen\":50000}" "$dir/body-p1"
+post_opening "{\"intentId\":\"$intentP1\",\"shiftId\":\"fence-p1\",\"openingSen\":50000}" "$dir/body-p1"
 before=$(snapshot)
 expect_status 200 till pos.example.org "$dir/reconcile-p1.json"
 assert_fenced "$dir/reconcile-p1.json" "$intentP1" fence-p1 50000
@@ -568,29 +632,29 @@ state=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM shifts WHE
 # Exact replay returns the same fence; changed float and changed ID conflict.
 expect_status 200 till pos.example.org "$dir/reconcile-p1-replay.json"
 cmp "$dir/reconcile-p1.json" "$dir/reconcile-p1-replay.json"
-post_json "{\"intentId\":\"$intentP1\",\"shiftId\":\"fence-p1\",\"openingSen\":50001}" "$dir/p1-float.json"
+post_opening "{\"intentId\":\"$intentP1\",\"shiftId\":\"fence-p1\",\"openingSen\":50001}" "$dir/p1-float.json"
 expect_status 409 till pos.example.org "$dir/p1-float-resp"
-post_json "{\"intentId\":\"$intentP1\",\"shiftId\":\"fence-p1-alt\",\"openingSen\":50000}" "$dir/p1-shift.json"
+post_opening "{\"intentId\":\"$intentP1\",\"shiftId\":\"fence-p1-alt\",\"openingSen\":50000}" "$dir/p1-shift.json"
 expect_status 409 till pos.example.org "$dir/p1-shift-resp"
 # Delayed opening cannot bypass the fence with the same intent or alternate IDs.
 endpoint=/opening
-post_json "{\"intentId\":\"$intentP1\",\"shiftId\":\"fence-p1\",\"openingSen\":50000}" "$dir/p1-open.json"
+post_opening "{\"intentId\":\"$intentP1\",\"shiftId\":\"fence-p1\",\"openingSen\":50000}" "$dir/p1-open.json"
 expect_status 409 till pos.example.org "$dir/p1-open-resp"
-post_json "{\"intentId\":\"$intentP1\",\"shiftId\":\"fence-p1-alt\",\"openingSen\":50000}" "$dir/p1-open-alt.json"
+post_opening "{\"intentId\":\"$intentP1\",\"shiftId\":\"fence-p1-alt\",\"openingSen\":50000}" "$dir/p1-open-alt.json"
 expect_status 409 till pos.example.org "$dir/p1-open-alt-resp"
 intentP1b=10000000-0000-4000-8000-000000000002
-post_json "{\"intentId\":\"$intentP1b\",\"shiftId\":\"fence-p1\",\"openingSen\":50000}" "$dir/p1b-open.json"
+post_opening "{\"intentId\":\"$intentP1b\",\"shiftId\":\"fence-p1\",\"openingSen\":50000}" "$dir/p1b-open.json"
 expect_status 409 till pos.example.org "$dir/p1b-open-resp"
-post_json "{\"intentId\":\"$intentP1b\",\"shiftId\":\"FENCE-P1\",\"openingSen\":50000}" "$dir/p1b-case.json"
+post_opening "{\"intentId\":\"$intentP1b\",\"shiftId\":\"FENCE-P1\",\"openingSen\":50000}" "$dir/p1b-case.json"
 expect_status 409 till pos.example.org "$dir/p1b-case-resp"
 # Fenced lookup is read-only and returns the decision only for the exact binding.
 endpoint=/opening/lookup
-post_json "{\"intentId\":\"$intentP1\",\"shiftId\":\"fence-p1\",\"openingSen\":50000}" "$dir/p1-lookup.json"
+post_opening "{\"intentId\":\"$intentP1\",\"shiftId\":\"fence-p1\",\"openingSen\":50000}" "$dir/p1-lookup.json"
 expect_status 200 till pos.example.org "$dir/p1-lookup-body.json"
 assert_fenced "$dir/p1-lookup-body.json" "$intentP1" fence-p1 50000
-post_json "{\"intentId\":\"$intentP1\",\"shiftId\":\"fence-p1\",\"openingSen\":50001}" "$dir/p1-lookup-float.json"
+post_opening "{\"intentId\":\"$intentP1\",\"shiftId\":\"fence-p1\",\"openingSen\":50001}" "$dir/p1-lookup-float.json"
 expect_status 409 till pos.example.org "$dir/p1-lookup-float-resp"
-post_json "{\"intentId\":\"$intentP1\",\"shiftId\":\"fence-p1\",\"openingSen\":50000}" "$dir/p1-lookup-other.json"
+post_opening "{\"intentId\":\"$intentP1\",\"shiftId\":\"fence-p1\",\"openingSen\":50000}" "$dir/p1-lookup-other.json" "$scope_other"
 expect_status 409 other pos.example.org "$dir/p1-lookup-other-resp"
 [[ $(snapshot) == "$before" ]] || { echo "Fence replay/lookup changed financial/shift snapshot" >&2; exit 1; }
 state=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM practice_opening_intents WHERE intent_id='$intentP1' OR intent_id='$intentP1b'")
@@ -599,16 +663,16 @@ state=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM practice_opening_i
 # Two-session fence-first rollback: opening waiter proceeds and commits once.
 intentP2=20000000-0000-4000-8000-000000000001
 endpoint=/opening
-post_json "{\"intentId\":\"$intentP2\",\"shiftId\":\"fence-p2\",\"openingSen\":51000}" "$dir/body-p2"
+post_opening "{\"intentId\":\"$intentP2\",\"shiftId\":\"fence-p2\",\"openingSen\":51000}" "$dir/body-p2"
 cat >"$dir/blocker-fence-rollback.sql" <<SQL
 BEGIN;
-SELECT practice_cash('central','pos.example.org','clerk',$ver,'$till_pin','opening-reconcile','{"intentId":"$intentP2","shiftId":"fence-p2","openingSen":51000}'::jsonb);
+SELECT practice_cash('central','pos.example.org','clerk',$ver,'$till_pin','opening-reconcile','{"intentId":"$intentP2","shiftId":"fence-p2","openingSen":51000,"expectedScope":$scope_a}'::jsonb);
 \! touch "$dir/blocker-held"
 \! while [ ! -f "$dir/blocker-release" ]; do sleep 0.05; done
 ROLLBACK;
 SQL
 rm -f "$dir/blocker-held" "$dir/blocker-release"
-start_child drill psql -X -v ON_ERROR_STOP=1 -f "$dir/blocker-fence-rollback.sql" >"$dir/blocker-fence-rollback.log" 2>&1
+start_child drill env PGAPPNAME=opening-evidence-blocker psql -X -v ON_ERROR_STOP=1 -f "$dir/blocker-fence-rollback.sql" >"$dir/blocker-fence-rollback.log" 2>&1
 wait_for_path "$dir/blocker-held"
 ( req till pos.example.org "$dir/p2-open.json" ) >"$dir/p2.status" & p1=$!
 wait_for_lock practice_cash
@@ -624,7 +688,7 @@ psql -X -v ON_ERROR_STOP=1 -c "UPDATE shifts SET closed_at=clock_timestamp() WHE
 # Response loss plus closed history: reconciliation returns COMMITTED closed, never fences.
 intentP3=30000000-0000-4000-8000-000000000001
 endpoint=/opening
-post_json "{\"intentId\":\"$intentP3\",\"shiftId\":\"resp-loss-p3\",\"openingSen\":52000}" "$dir/body-p3"
+post_opening "{\"intentId\":\"$intentP3\",\"shiftId\":\"resp-loss-p3\",\"openingSen\":52000}" "$dir/body-p3"
 expect_status 200 till pos.example.org "$dir/p3-open.json"
 psql -X -v ON_ERROR_STOP=1 -c "UPDATE shifts SET closed_at=clock_timestamp() WHERE id='resp-loss-p3'"
 endpoint=/opening/reconcile
@@ -633,34 +697,34 @@ expect_status 200 till pos.example.org "$dir/p3-reconcile.json"
 assert_committed "$dir/p3-reconcile.json" "$intentP3" resp-loss-p3 52000 closed
 expect_status 200 till pos.example.org "$dir/p3-reconcile-replay.json"
 cmp "$dir/p3-reconcile.json" "$dir/p3-reconcile-replay.json"
-post_json "{\"intentId\":\"$intentP3\",\"shiftId\":\"resp-loss-p3\",\"openingSen\":52001}" "$dir/p3-float.json"
+post_opening "{\"intentId\":\"$intentP3\",\"shiftId\":\"resp-loss-p3\",\"openingSen\":52001}" "$dir/p3-float.json"
 expect_status 409 till pos.example.org "$dir/p3-float-resp"
-post_json "{\"intentId\":\"$intentP3\",\"shiftId\":\"resp-loss-alt\",\"openingSen\":52000}" "$dir/p3-shift.json"
+post_opening "{\"intentId\":\"$intentP3\",\"shiftId\":\"resp-loss-alt\",\"openingSen\":52000}" "$dir/p3-shift.json"
 expect_status 409 till pos.example.org "$dir/p3-shift-resp"
 state=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM practice_opening_intents WHERE intent_id='$intentP3' AND decision='COMMITTED' AND committed_shift_id='resp-loss-p3'), (SELECT count(*) FROM practice_opening_intents WHERE intent_id='$intentP3' AND opened_at=(SELECT opened_at FROM shifts WHERE id='resp-loss-p3'))")
 [[ $state == '1|1' ]] || { echo "Response-loss history changed: $state" >&2; exit 1; }
 [[ $(snapshot) == "$before" ]] || { echo "Closed reconciliation changed snapshot" >&2; exit 1; }
 endpoint=/opening
-post_json "{\"intentId\":\"$intentP3\",\"shiftId\":\"resp-loss-p3\",\"openingSen\":52000}" "$dir/p3-open-replay.json"
+post_opening "{\"intentId\":\"$intentP3\",\"shiftId\":\"resp-loss-p3\",\"openingSen\":52000}" "$dir/p3-open-replay.json"
 expect_status 409 till pos.example.org "$dir/p3-open-replay-resp"
 endpoint=/opening/lookup
-post_json "{\"intentId\":\"$intentP3\",\"shiftId\":\"resp-loss-p3\",\"openingSen\":52000}" "$dir/p3-lookup.json"
+post_opening "{\"intentId\":\"$intentP3\",\"shiftId\":\"resp-loss-p3\",\"openingSen\":52000}" "$dir/p3-lookup.json"
 expect_status 200 till pos.example.org "$dir/p3-lookup-body.json"
 assert_committed "$dir/p3-lookup-body.json" "$intentP3" resp-loss-p3 52000 closed
 
 # Two-session opening-first commit: blocked reconciliation sees committed history, not a fence.
 intentP6=60000000-0000-4000-8000-000000000001
 endpoint=/opening
-post_json "{\"intentId\":\"$intentP6\",\"shiftId\":\"open-two-p6\",\"openingSen\":53000}" "$dir/body-p6"
+post_opening "{\"intentId\":\"$intentP6\",\"shiftId\":\"open-two-p6\",\"openingSen\":53000}" "$dir/body-p6"
 cat >"$dir/blocker-open-commit.sql" <<SQL
 BEGIN;
-SELECT practice_cash('central','pos.example.org','clerk',$ver,'$till_pin','opening','{"intentId":"$intentP6","shiftId":"open-two-p6","openingSen":53000}'::jsonb);
+SELECT practice_cash('central','pos.example.org','clerk',$ver,'$till_pin','opening','{"intentId":"$intentP6","shiftId":"open-two-p6","openingSen":53000,"expectedScope":$scope_a}'::jsonb);
 \! touch "$dir/blocker-held"
 \! while [ ! -f "$dir/blocker-release" ]; do sleep 0.05; done
 COMMIT;
 SQL
 rm -f "$dir/blocker-held" "$dir/blocker-release"
-start_child drill psql -X -v ON_ERROR_STOP=1 -f "$dir/blocker-open-commit.sql" >"$dir/blocker-open-commit.log" 2>&1
+start_child drill env PGAPPNAME=opening-evidence-blocker psql -X -v ON_ERROR_STOP=1 -f "$dir/blocker-open-commit.sql" >"$dir/blocker-open-commit.log" 2>&1
 wait_for_path "$dir/blocker-held"
 endpoint=/opening/reconcile
 ( req till pos.example.org "$dir/p6-reconcile.json" ) >"$dir/p6.status" & p1=$!
@@ -677,17 +741,17 @@ psql -X -v ON_ERROR_STOP=1 -c "UPDATE shifts SET closed_at=clock_timestamp() WHE
 # Two-session opening-first rollback: blocked reconciliation becomes the fence winner.
 intentP4=40000000-0000-4000-8000-000000000001
 endpoint=/opening
-post_json "{\"intentId\":\"$intentP4\",\"shiftId\":\"fence-p4\",\"openingSen\":54000}" "$dir/body-p4"
+post_opening "{\"intentId\":\"$intentP4\",\"shiftId\":\"fence-p4\",\"openingSen\":54000}" "$dir/body-p4"
 cat >"$dir/blocker-open-rollback.sql" <<SQL
 BEGIN;
-SELECT practice_cash('central','pos.example.org','clerk',$ver,'$till_pin','opening','{"intentId":"$intentP4","shiftId":"fence-p4","openingSen":54000}'::jsonb);
+SELECT practice_cash('central','pos.example.org','clerk',$ver,'$till_pin','opening','{"intentId":"$intentP4","shiftId":"fence-p4","openingSen":54000,"expectedScope":$scope_a}'::jsonb);
 \! touch "$dir/blocker-held"
 \! while [ ! -f "$dir/blocker-release" ]; do sleep 0.05; done
 ROLLBACK;
 SQL
 rm -f "$dir/blocker-held" "$dir/blocker-release"
 before=$(snapshot)
-start_child drill psql -X -v ON_ERROR_STOP=1 -f "$dir/blocker-open-rollback.sql" >"$dir/blocker-open-rollback.log" 2>&1
+start_child drill env PGAPPNAME=opening-evidence-blocker psql -X -v ON_ERROR_STOP=1 -f "$dir/blocker-open-rollback.sql" >"$dir/blocker-open-rollback.log" 2>&1
 wait_for_path "$dir/blocker-held"
 endpoint=/opening/reconcile
 ( req till pos.example.org "$dir/p4-reconcile.json" ) >"$dir/p4.status" & p1=$!
@@ -704,17 +768,17 @@ state=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM shifts WHE
 # Two-session fence-first commit: blocked opening cannot create a shift or bypass the fence.
 intentP5=50000000-0000-4000-8000-000000000001
 endpoint=/opening
-post_json "{\"intentId\":\"$intentP5\",\"shiftId\":\"fence-p5\",\"openingSen\":55000}" "$dir/body-p5"
+post_opening "{\"intentId\":\"$intentP5\",\"shiftId\":\"fence-p5\",\"openingSen\":55000}" "$dir/body-p5"
 cat >"$dir/blocker-fence-commit.sql" <<SQL
 BEGIN;
-SELECT practice_cash('central','pos.example.org','clerk',$ver,'$till_pin','opening-reconcile','{"intentId":"$intentP5","shiftId":"fence-p5","openingSen":55000}'::jsonb);
+SELECT practice_cash('central','pos.example.org','clerk',$ver,'$till_pin','opening-reconcile','{"intentId":"$intentP5","shiftId":"fence-p5","openingSen":55000,"expectedScope":$scope_a}'::jsonb);
 \! touch "$dir/blocker-held"
 \! while [ ! -f "$dir/blocker-release" ]; do sleep 0.05; done
 COMMIT;
 SQL
 rm -f "$dir/blocker-held" "$dir/blocker-release"
 before=$(snapshot)
-start_child drill psql -X -v ON_ERROR_STOP=1 -f "$dir/blocker-fence-commit.sql" >"$dir/blocker-fence-commit.log" 2>&1
+start_child drill env PGAPPNAME=opening-evidence-blocker psql -X -v ON_ERROR_STOP=1 -f "$dir/blocker-fence-commit.sql" >"$dir/blocker-fence-commit.log" 2>&1
 wait_for_path "$dir/blocker-held"
 ( req till pos.example.org "$dir/p5-open.json" ) >"$dir/p5.status" & p1=$!
 wait_for_lock practice_cash
@@ -729,7 +793,7 @@ state=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM shifts WHE
 # Revocation committed first while reconciliation waits fails closed with no decision or shift.
 intentP8=80000000-0000-4000-8000-000000000001
 endpoint=/opening/reconcile
-post_json "{\"intentId\":\"$intentP8\",\"shiftId\":\"fence-p8\",\"openingSen\":56000}" "$dir/body-p8"
+post_opening "{\"intentId\":\"$intentP8\",\"shiftId\":\"fence-p8\",\"openingSen\":56000}" "$dir/body-p8"
 cat >"$dir/blocker-revoke.log.sql" <<SQL
 BEGIN;
 UPDATE station_devices SET revoked=true WHERE site_id='central' AND fingerprint='$till_pin';
@@ -738,7 +802,7 @@ UPDATE station_devices SET revoked=true WHERE site_id='central' AND fingerprint=
 COMMIT;
 SQL
 rm -f "$dir/blocker-held" "$dir/blocker-release"
-start_child drill psql -X -v ON_ERROR_STOP=1 -f "$dir/blocker-revoke.log.sql" >"$dir/blocker-revoke-reconcile.log" 2>&1
+start_child drill env PGAPPNAME=opening-evidence-blocker psql -X -v ON_ERROR_STOP=1 -f "$dir/blocker-revoke.log.sql" >"$dir/blocker-revoke-reconcile.log" 2>&1
 wait_for_path "$dir/blocker-held"
 ( req till pos.example.org "$dir/p8.json" ) >"$dir/p8.status" & p1=$!
 wait_for_lock practice_cash
@@ -753,16 +817,16 @@ psql -X -v ON_ERROR_STOP=1 -c "UPDATE station_devices SET revoked=false WHERE si
 # Fence-first commits while concurrent revocation waits for the device lock.
 intentP7=70000000-0000-4000-8000-000000000001
 endpoint=/opening/reconcile
-post_json "{\"intentId\":\"$intentP7\",\"shiftId\":\"fence-p7\",\"openingSen\":57000}" "$dir/body-p7"
+post_opening "{\"intentId\":\"$intentP7\",\"shiftId\":\"fence-p7\",\"openingSen\":57000}" "$dir/body-p7"
 cat >"$dir/blocker-fence-revoke.sql" <<SQL
 BEGIN;
-SELECT practice_cash('central','pos.example.org','clerk',$ver,'$till_pin','opening-reconcile','{"intentId":"$intentP7","shiftId":"fence-p7","openingSen":57000}'::jsonb);
+SELECT practice_cash('central','pos.example.org','clerk',$ver,'$till_pin','opening-reconcile','{"intentId":"$intentP7","shiftId":"fence-p7","openingSen":57000,"expectedScope":$scope_a}'::jsonb);
 \! touch "$dir/blocker-held"
 \! while [ ! -f "$dir/blocker-release" ]; do sleep 0.05; done
 COMMIT;
 SQL
 rm -f "$dir/blocker-held" "$dir/blocker-release"
-start_child drill psql -X -v ON_ERROR_STOP=1 -f "$dir/blocker-fence-revoke.sql" >"$dir/blocker-fence-revoke.log" 2>&1
+start_child drill env PGAPPNAME=opening-evidence-blocker psql -X -v ON_ERROR_STOP=1 -f "$dir/blocker-fence-revoke.sql" >"$dir/blocker-fence-revoke.log" 2>&1
 wait_for_path "$dir/blocker-held"
 psql -X -v ON_ERROR_STOP=1 -c "UPDATE station_devices SET revoked=true WHERE site_id='central' AND fingerprint='$till_pin'" >"$dir/revoke-after-fence.log" 2>&1 & rev=$!
 wait_for_lock station_devices
@@ -772,6 +836,9 @@ wait "$rev"
 state=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM shifts WHERE id='fence-p7'), (SELECT count(*) FROM practice_opening_intents WHERE intent_id='$intentP7' AND decision='FENCED_NO_OPENING'), (SELECT revoked FROM station_devices WHERE site_id='central' AND fingerprint='$till_pin')")
 [[ $state == '0|1|t' ]] || { echo "Unexpected fence-first revocation state: $state" >&2; exit 1; }
 psql -X -v ON_ERROR_STOP=1 -c "UPDATE station_devices SET revoked=false WHERE site_id='central' AND fingerprint='$till_pin'"
+
+[[ $(state_fingerprint true) == "$control_before" ]] || { echo "Opening/reconciliation changed non-opening rows or sequences" >&2; exit 1; }
+echo "Opening and fence races retained all financial/control rows and sequences"
 
 # Malformed owner-inserted evidence and altered schema fail closed.
 expect_ready 200
@@ -787,11 +854,12 @@ SQL
 expect_ready 503
 before=$(snapshot)
 endpoint=/opening
-post_json "{\"intentId\":\"$malformedIntent\",\"shiftId\":\"fence-malformed\",\"openingSen\":59000}" "$dir/malformed-api.json"
+post_opening "{\"intentId\":\"$malformedIntent\",\"shiftId\":\"fence-malformed\",\"openingSen\":59000}" "$dir/malformed-api.json"
 expect_status 503 till pos.example.org "$dir/malformed-api-resp"
 # Direct runtime calls still re-derive bindings on read and reject malformed rows/case variants.
 expect_db_error(){
   local message=$1 op=$2 args=$3
+  if [[ "$op" != open ]]; then args=$(opening_payload "$args"); fi
   if psql "$DATABASE_URL" -XAt -v ON_ERROR_STOP=1 \
     -c "SELECT practice_cash('central','pos.example.org','clerk',$ver,'$till_pin','$op','$args'::jsonb)" >"$dir/db.out" 2>"$dir/db.err"; then
     echo "Expected $op to fail closed for malformed evidence" >&2; exit 1
@@ -867,7 +935,7 @@ VALUES('central','$nullIntent','outlet-central','clerk',$ver,'$till_pin',NULL,
   'central:canonical-shift:outlet-central:clerk:fence-null','fence-null',NULL,59001,clock_timestamp());
 SQL
 endpoint=/opening
-post_json "{\"intentId\":\"$nullIntent\",\"shiftId\":\"fence-null\",\"openingSen\":59001}" "$dir/null-api.json"
+post_opening "{\"intentId\":\"$nullIntent\",\"shiftId\":\"fence-null\",\"openingSen\":59001}" "$dir/null-api.json"
 expect_status 503 till pos.example.org "$dir/null-api-resp"
 expect_db_error REQUEST_INCOMPLETE opening-lookup "{\"intentId\":\"$nullIntent\",\"shiftId\":\"fence-null\",\"openingSen\":59001}"
 expect_db_error REQUEST_INCOMPLETE opening "{\"intentId\":\"$nullIntent\",\"shiftId\":\"fence-null\",\"openingSen\":59001}"
@@ -896,7 +964,7 @@ VALUES('central','$openedNullIntent','outlet-central','clerk',$ver,'$till_pin','
   'central:canonical-shift:outlet-central:clerk:fence-null-opened','fence-null-opened',NULL,59002,NULL);
 SQL
 endpoint=/opening
-post_json "{\"intentId\":\"$openedNullIntent\",\"shiftId\":\"fence-null-opened\",\"openingSen\":59002}" "$dir/null-opened-api.json"
+post_opening "{\"intentId\":\"$openedNullIntent\",\"shiftId\":\"fence-null-opened\",\"openingSen\":59002}" "$dir/null-opened-api.json"
 expect_status 503 till pos.example.org "$dir/null-opened-api-resp"
 expect_db_error REQUEST_INCOMPLETE opening-lookup "{\"intentId\":\"$openedNullIntent\",\"shiftId\":\"fence-null-opened\",\"openingSen\":59002}"
 expect_db_error REQUEST_INCOMPLETE opening "{\"intentId\":\"$openedNullIntent\",\"shiftId\":\"fence-null-opened\",\"openingSen\":59002}"
@@ -928,14 +996,15 @@ expect_status 401 till pos.example.org "$dir/scope-rot-old.json"
 hfile="$dir/h-new"
 expect_status 200 till pos.example.org "$dir/scope-rot-new.json"
 jq -e --argjson version "$newver" --arg pin "$till_pin" '.=={schemaVersion:1,installationId:"central",outletId:"outlet-central",staffId:"clerk",sessionVersion:$version,deviceFingerprint:$pin,openingEvidenceEligible:true}' "$dir/scope-rot-new.json" >/dev/null
+scope_new=$(jq -c 'del(.schemaVersion,.openingEvidenceEligible)' "$dir/scope-rot-new.json")
 hfile="$dir/h"
 endpoint=/opening/lookup
-post_json "{\"intentId\":\"$intentA\",\"shiftId\":\"shift-a\",\"openingSen\":20000}" "$dir/rot-old.json"
+post_opening "{\"intentId\":\"$intentA\",\"shiftId\":\"shift-a\",\"openingSen\":20000}" "$dir/rot-old.json"
 expect_status 401 till pos.example.org "$dir/rot-old-resp"
-post_json '{"intentId":"55555555-0000-4000-8000-000000000056","shiftId":"shift-a","openingSen":20000}' "$dir/rot-missing.json"
+post_opening '{"intentId":"55555555-0000-4000-8000-000000000056","shiftId":"shift-a","openingSen":20000}' "$dir/rot-missing.json" "$scope_new"
 hfile="$dir/h-new"
 expect_status 409 till pos.example.org "$dir/rot-missing-resp"
-post_json "{\"intentId\":\"$intentA\",\"shiftId\":\"shift-a\",\"openingSen\":20000}" "$dir/rot-a.json"
+post_opening "{\"intentId\":\"$intentA\",\"shiftId\":\"shift-a\",\"openingSen\":20000}" "$dir/rot-a.json" "$scope_new"
 expect_status 409 till pos.example.org "$dir/rot-a-resp"
 cmp "$dir/rot-a-resp" "$dir/rot-missing-resp"
 endpoint=/opening
@@ -951,17 +1020,26 @@ intentP8=90000000-0000-4000-8000-0000000000a0
 hfile="$dir/h"
 endpoint=/opening
 state_rot=$(state_fingerprint)
-post_json "{\"intentId\":\"$intentP8\",\"shiftId\":\"rotated-old-bearer\",\"openingSen\":57000}" "$dir/rot-old-bearer.json"
+post_opening "{\"intentId\":\"$intentP8\",\"shiftId\":\"rotated-old-bearer\",\"openingSen\":57000}" "$dir/rot-old-bearer.json"
 expect_status 401 till pos.example.org "$dir/rot-old-bearer-resp"
 jq -e '.code=="SESSION_REVOKED" and .statusCode==401' "$dir/rot-old-bearer-resp" >/dev/null || { echo "Old bearer after rotation not refused with SESSION_REVOKED" >&2; exit 1; }
 [[ $(state_fingerprint) == "$state_rot" ]] || { echo "Refused old-bearer opening mutated business rows or sequences" >&2; exit 1; }
 state=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM practice_opening_intents WHERE intent_id='$intentP8'), (SELECT count(*) FROM shifts WHERE id='rotated-old-bearer')")
 [[ $state == '0|0' ]] || { echo "Refused old-bearer opening left rows: $state" >&2; exit 1; }
+# A new, authorized bearer cannot rebind an old captured scope to a new
+# intent, even before any decision exists.
+hfile="$dir/h-new"
+post_opening '{"intentId":"0a000000-0000-4000-8000-000000000002","shiftId":"rotated-scope-binding","openingSen":4200}' "$dir/rotated-scope-binding.json"
+for endpoint in /opening /opening/lookup /opening/reconcile; do
+  expect_status 403 till pos.example.org "$dir/rotated-scope-denied.json"
+  jq -e '.code=="STAFF_FORBIDDEN"' "$dir/rotated-scope-denied.json" >/dev/null
+done
+[[ $(state_fingerprint) == "$state_rot" ]] || { echo "Rotated scope refusal mutated rows or sequences" >&2; exit 1; }
 # A fresh intent under the rotated session can still open normally.
 hfile="$dir/h-new"
 intentP9=90000000-0000-4000-8000-000000000001
 endpoint=/opening
-post_json "{\"intentId\":\"$intentP9\",\"shiftId\":\"rotated-p9\",\"openingSen\":58000}" "$dir/p9.json"
+post_opening "{\"intentId\":\"$intentP9\",\"shiftId\":\"rotated-p9\",\"openingSen\":58000}" "$dir/p9.json" "$scope_new"
 expect_status 200 till pos.example.org "$dir/p9-resp"
 assert_committed "$dir/p9-resp" "$intentP9" rotated-p9 58000 open "$newver"
 state=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM shifts WHERE id='rotated-p9' AND closed_at IS NULL), (SELECT count(*) FROM practice_opening_intents WHERE intent_id='$intentP9' AND decision='COMMITTED' AND session_version=$newver AND committed_shift_id='rotated-p9')")
@@ -978,7 +1056,7 @@ jq -e --argjson version "$newver" --arg pin "$till_pin" '.=={schemaVersion:1,ins
 psql -X -v ON_ERROR_STOP=1 -c "UPDATE station_devices SET revoked=true WHERE site_id='central' AND fingerprint='$till_pin'"
 endpoint=/opening
 intentP10=90000000-0000-4000-8000-000000000002
-post_json "{\"intentId\":\"$intentP10\",\"shiftId\":\"revoked-p10\",\"openingSen\":59000}" "$dir/p10.json"
+post_opening "{\"intentId\":\"$intentP10\",\"shiftId\":\"revoked-p10\",\"openingSen\":59000}" "$dir/p10.json" "$scope_new"
 expect_status 403 till pos.example.org "$dir/p10-resp"
 endpoint=/opening/scope
 bodyfile=""
@@ -987,6 +1065,40 @@ state=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM shifts WHE
 [[ $state == '0|0' ]] || { echo "Revoked device scope/open wrote rows: $state" >&2; exit 1; }
 psql -X -v ON_ERROR_STOP=1 -c "UPDATE station_devices SET revoked=false WHERE site_id='central' AND fingerprint='$till_pin'"
 expect_status 200 till pos.example.org "$dir/scope-restored.json"
+
+# Session rotation commits while the prior bearer request is an actual waiter.
+# Exclude only the explicitly rotated clerk version from the immutable oracle;
+# all other staff fields, every other public table and all sequences must match.
+endpoint=/opening
+post_opening '{"intentId":"0a000000-0000-4000-8000-000000000003","shiftId":"rotation-waiter","openingSen":4200}' "$dir/rotation-waiter.json" "$scope_new"
+rotation_before=$(state_fingerprint false true)
+staff_unchanged(){
+  psql -XAt -v ON_ERROR_STOP=1 -c "SELECT jsonb_agg(CASE WHEN id='clerk' THEN to_jsonb(s)-'session_version' ELSE to_jsonb(s) END ORDER BY id) FROM staff s"
+}
+staff_before=$(staff_unchanged)
+nextver=$((newver+1))
+cat >"$dir/blocker-rotation.sql" <<SQL
+BEGIN;
+UPDATE staff SET session_version=$nextver WHERE id='clerk';
+\! touch "$dir/blocker-held"
+\! while [ ! -f "$dir/blocker-release" ]; do sleep 0.05; done
+COMMIT;
+SQL
+rm -f "$dir/blocker-held" "$dir/blocker-release"
+start_child drill env PGAPPNAME=opening-evidence-blocker psql -X -v ON_ERROR_STOP=1 -f "$dir/blocker-rotation.sql" >"$dir/blocker-rotation.log" 2>&1
+wait_for_path "$dir/blocker-held"
+( req till pos.example.org "$dir/rotation-waiter-response.json" ) >"$dir/rotation-waiter.status" & p1=$!
+# Match any blocked API query; the exact holder PID proof is mandatory.
+wait_for_lock ''
+touch "$dir/blocker-release"
+finish_child "$drill"; drill=
+wait "$p1"
+[[ $(cat "$dir/rotation-waiter.status") == 401 ]] || { echo "Rotation waiter did not refuse stale session" >&2; exit 1; }
+jq -e '.code=="SESSION_REVOKED"' "$dir/rotation-waiter-response.json" >/dev/null
+[[ $(state_fingerprint false true) == "$rotation_before" && $(staff_unchanged) == "$staff_before" &&
+   $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT session_version FROM staff WHERE id='clerk'") == "$nextver" ]] ||
+  { echo "Rotation waiter changed anything except the intended clerk version" >&2; exit 1; }
+echo "Rotation waiter denied; all rows and sequences except intended clerk version retained"
 
 stop_api
 echo "opening evidence checks passed"

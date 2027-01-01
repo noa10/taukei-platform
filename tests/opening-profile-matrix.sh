@@ -58,7 +58,8 @@ JS
 
 scope_status() {
   local host=$1 port=$2 name=$3 secret=$(printf %s "$4") site=$5 actor=${6:-clerk}
-  MATRIX_HOST="$host" MATRIX_PORT="$port" MATRIX_DIR="$scratch" MATRIX_NAME="$name" MATRIX_SECRET="$secret" MATRIX_SITE="$site" MATRIX_ACTOR="$actor" node --input-type=module <<'JS'
+  local operation=${7:-scope} payload=${8:-}
+  MATRIX_HOST="$host" MATRIX_PORT="$port" MATRIX_DIR="$scratch" MATRIX_NAME="$name" MATRIX_SECRET="$secret" MATRIX_SITE="$site" MATRIX_ACTOR="$actor" MATRIX_OPERATION="$operation" MATRIX_PAYLOAD="$payload" node --input-type=module <<'JS'
 import {readFileSync, writeFileSync} from "node:fs";
 import https from "node:https";
 import {createHmac} from "node:crypto";
@@ -67,20 +68,29 @@ const b=v=>Buffer.from(JSON.stringify(v)).toString("base64url");
 const now=Math.floor(Date.now()/1000);
 const d=b({alg:"HS256",typ:"JWT"})+"."+b({sub:process.env.MATRIX_ACTOR,iss:"taukei-local-auth",aud:"taukei-api",sv:1,iat:now,exp:now+3600,inst:process.env.MATRIX_SITE});
 const bearer=d+"."+createHmac("sha256",process.env.MATRIX_SECRET).update(d).digest("base64url");
+const operation=process.env.MATRIX_OPERATION;
+const payload=process.env.MATRIX_PAYLOAD;
+const headers={Host:process.env.MATRIX_HOST, Authorization:"Bearer "+bearer};
+if (payload) {
+  headers["Content-Type"]="application/json";
+  headers["Content-Length"]=String(Buffer.byteLength(payload));
+}
 const request=https.request({
-  host:"127.0.0.1", port:Number(process.env.MATRIX_PORT), path:"/api/v1/catalog/opening/scope",
-  method:"GET", headers:{Host:process.env.MATRIX_HOST, Authorization:"Bearer "+bearer}, rejectUnauthorized:true,
+  host:"127.0.0.1", port:Number(process.env.MATRIX_PORT),
+  path:"/api/v1/catalog/opening"+(operation==="open"?"":"/"+operation),
+  method:payload?"POST":"GET", headers, rejectUnauthorized:true,
   ca:readFileSync(dir+"/ca.crt"), cert:readFileSync(dir+"/client.crt"), key:readFileSync(dir+"/client.key"),
 }, response => {
   const chunks=[];
   response.on("data", chunk => chunks.push(chunk));
   response.on("end", () => {
-    writeFileSync(dir+"/"+name+"/scope.json", Buffer.concat(chunks));
-    writeFileSync(dir+"/"+name+"/scope-headers.json", JSON.stringify(response.headers));
+    writeFileSync(dir+"/"+name+"/"+operation+".json", Buffer.concat(chunks));
+    writeFileSync(dir+"/"+name+"/"+operation+"-headers.json", JSON.stringify(response.headers));
     process.stdout.write(String(response.statusCode));
   });
 });
 request.on("error", error => { console.error(error.message); process.exit(1); });
+if (payload) request.write(payload);
 request.end();
 JS
 }
@@ -165,6 +175,28 @@ SQL
     if [[ $scope_expected == 200 ]]; then
       jq -e --arg site "$site" --arg outlet "outlet-$site" --arg pin "$pin" --arg actor "$actor" '.=={schemaVersion:1,installationId:$site,outletId:$outlet,staffId:$actor,sessionVersion:1,deviceFingerprint:$pin,openingEvidenceEligible:true}' "$base/scope.json" >/dev/null
       jq -e '.["cache-control"]=="no-store"' "$base/scope-headers.json" >/dev/null
+      # Exercise the actual generated authority in both supported opening
+      # profiles, not just readiness. A fixture ID from the other profile is
+      # rejected before any opening/fence; exact scope commits once.
+      local payload wrong result oracle
+      payload=$(jq -c '{intentId:"00000000-0000-4000-8000-000000000011",shiftId:"matrix-opening",openingSen:1234,expectedScope:del(.schemaVersion,.openingEvidenceEligible)}' "$base/scope.json")
+      wrong=$(jq -c '.expectedScope.installationId |= (if .=="central" then "bakaris-synthetic" else "central" end)' <<<"$payload")
+      for operation in open lookup reconcile; do
+        result=$(scope_status "$host" "$port" "$name" "$secret" "$site" "$actor" "$operation" "$wrong")
+        [[ $result == 403 ]] || { echo "Mismatched scope accepted: $name/$operation $result" >&2; exit 1; }
+        jq -e '.code=="STAFF_FORBIDDEN"' "$base/$operation.json" >/dev/null
+      done
+      oracle=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM shifts), (SELECT count(*) FROM practice_opening_intents)")
+      [[ $oracle == '0|0' ]] || { echo "Mismatched scope wrote state: $oracle" >&2; exit 1; }
+      for operation in open lookup reconcile open; do
+        result=$(scope_status "$host" "$port" "$name" "$secret" "$site" "$actor" "$operation" "$payload")
+        [[ $result == 200 ]] || { echo "Exact scope rejected: $name/$operation $result" >&2; exit 1; }
+        jq -e --argjson expected "$payload" '.decision=="COMMITTED" and .status=="open" and .intentId==$expected.intentId and .shiftId==$expected.shiftId and .openingSen==$expected.openingSen and .installationId==$expected.expectedScope.installationId and .outletId==$expected.expectedScope.outletId and .staffId==$expected.expectedScope.staffId and .sessionVersion==$expected.expectedScope.sessionVersion and .deviceFingerprint==$expected.expectedScope.deviceFingerprint' "$base/$operation.json" >/dev/null
+        if [[ -e "$base/accepted.json" ]]; then cmp "$base/accepted.json" "$base/$operation.json"; else cp "$base/$operation.json" "$base/accepted.json"; fi
+      done
+      oracle=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM shifts WHERE id='matrix-opening' AND opening_float_sen=1234 AND closed_at IS NULL), (SELECT count(*) FROM practice_opening_intents WHERE shift_id='matrix-opening' AND opening_sen=1234 AND decision='COMMITTED')")
+      [[ $oracle == '1|1' ]] || { echo "Typed exact scope replay disagrees with database: $oracle" >&2; exit 1; }
+      echo "$name typed scope mismatch rejected and exact replay retained one shift and intent"
     fi
     [[ $scope_actual == "$scope_expected" ]] || { echo "Expected scope $scope_expected for $name, got $scope_actual" >&2; exit 1; }
   fi

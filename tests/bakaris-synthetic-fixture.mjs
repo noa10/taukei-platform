@@ -20,7 +20,7 @@ const profiles = {
   },
   opening: {
     file: 'practice-cash-opening.sql',
-    sourceHash: 'c51956e245ad72dc9cbabb690529eaacde8f998c9d24d192da339f73d485ec87',
+    sourceHash: '51cbbe8a386c0030dc2a61f7f8967e0f86dd7760903ebb62f90a87a40e63dc31',
     substitutions: [
       ["'central'", "'bakaris-synthetic'", 1],
       ["'pos.example.org'", "'pos.bakaris-synthetic.test'", 1],
