@@ -178,3 +178,30 @@ For browser checks from apps/web with Chrome installed:
   `TAUKEI_CANDIDATE_SYNTHETIC=1` runs the synthetic HTTP/sales suites without
   browser dependencies, while `TAUKEI_CANDIDATE_SYNTHETIC_BROWSER=1` runs this
   manager browser suite.
+
+### Typed synthetic practice opening journal
+
+For a synthetic practice build the **Open a practice shift** action now requires
+an enabled opening-evidence server and a fresh authenticated `/catalog/opening/scope`
+response. It never falls back to the legacy `/catalog/open` POST when the new
+profile is disabled. The browser persists a versioned, tokenless intent under
+its station Web Lock before submission. Recovery checks that exact intent with
+fresh matching scope; a refusal or unknown result remains held. Only an explicit
+reconciliation after an incomplete exact lookup can request a durable fence.
+Legacy/unreadable storage is held for manager review. A committed, currently
+open decision can continue; a closed or fenced decision cannot start checkout.
+Existing sale recovery remains a separate path, including ordinary Connect.
+
+From the repository root, after the frozen dependency install, run `pnpm build`,
+`pnpm --filter @taukei/web typecheck`, `pnpm --filter @taukei/web test`,
+`(cd apps/web && pnpm exec node tests/station-open.mjs)` and
+`bash apps/web/tests/station-opening-live.sh`. The last probe creates its own
+private disposable PostgreSQL cluster, test TLS identities and loopback API;
+it checks actual server decisions against independent database rows and real
+Chromium browser recovery. It must never use existing outlet or gateway data.
+The default-off/no-practice browser path and the legacy server contract remain
+separate; `tests/opening-evidence.sh` tests the legacy server's disabled-profile
+contract, not compatibility of the new opening UI with that profile. The older
+`PRACTICE_SALE=yes` station enrollment browser scenario still assumes legacy
+opening and requires a separately reviewed typed-fixture integration. No live
+sales or production qualification are implied.

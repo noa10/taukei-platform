@@ -1,6 +1,11 @@
 import "./staff-entry"
 import "./station.css"
 import {formatSen,parseStationCash} from "./money"
+import {
+  beginOpeningIntent,clearOpeningIntentExact,inspectOpeningJournal,openingRequest,
+  parseOpeningOutcome,parseOpeningScope,sameOpeningIntent,scopeMatchesIntent,
+  type OpeningIntentRecord,type OpeningJournalState,
+} from "./station-opening"
 
 import {estimateTicket,maxLines,maxModifiers,maxQuantity,verifiedLines,type Product,type Line} from "./station-quote"
 const el=(id:string)=>document.getElementById(id)!
@@ -29,17 +34,33 @@ openingRecoveryButton.className="pos-button"
 openingRecoveryButton.textContent="Recover practice opening"
 openingRecoveryButton.hidden=true
 el("notice").before(openingRecoveryButton)
-let openingReturn:{bearer:string,shift:string,workspace:boolean,confirmation:boolean,resume:boolean,lock:boolean}|null=null
-// A corrupt or inaccessible record also blocks entry: it may represent an unresolved opening.
-function savedOpening():{shiftId:string,openingSen:number}|null|false{
-  try{
-    const raw=localStorage.getItem(openingKey)
-    if(raw===null)return null
-    const value=JSON.parse(raw)
-    if(!value||typeof value.shiftId!=="string"||!/^[a-zA-Z0-9_-]{1,100}$/.test(value.shiftId)||
-      !Number.isInteger(value.openingSen)||value.openingSen<0||value.openingSen>99999999)return false
-    return {shiftId:value.shiftId,openingSen:value.openingSen}
-  }catch{return false}
+let openingReturnShift=""
+// Recovery always checks first; reconciliation is only armed by an explicit click.
+let openingAction:"lookup"|"reconcile"="lookup"
+// Set only after an exact authenticated lookup fails closed for the stored
+// intent; reconciliation is never automatic and requires an explicit click.
+let openingLookupUnresolved:string|undefined
+const openingReconcileButton=document.createElement("button")
+openingReconcileButton.type="button"
+openingReconcileButton.className="pos-button"
+openingReconcileButton.textContent="Reconcile unconfirmed opening"
+openingReconcileButton.hidden=true
+openingRecoveryButton.after(openingReconcileButton)
+// A corrupt, legacy or inaccessible record also blocks entry: it may represent an unresolved opening.
+function journalState():OpeningJournalState{
+  try{return inspectOpeningJournal(localStorage,openingKey,site)}catch{return {state:"unreadable"}}
+}
+function journalHeld():boolean{
+  return journalState().state!=="absent"
+}
+function sameJournalRecord(left:OpeningJournalState,right:OpeningJournalState):boolean{
+  if(left.state==="pending"&&right.state==="pending")return left.raw===right.raw&&sameOpeningIntent(left.record,right.record)
+  return left.state==="absent"&&right.state==="absent"
+}
+// Unreadable or incomplete sale storage also forbids a new opening.
+function saleHeld():boolean{
+  try{return !!(sessionStorage.getItem(recoveryKey)||sessionStorage.getItem(pendingKey)||sessionStorage.getItem(amountsKey))}
+  catch{return true}
 }
 const busyNotice="Another station tab is busy. Retry when it finishes."
 async function stationOperation(action:()=>Promise<void>,allowOpening=false){
@@ -55,7 +76,7 @@ async function stationOperation(action:()=>Promise<void>,allowOpening=false){
         el("notice").textContent=busyNotice
         return
       }
-      if(!allowOpening&&savedOpening()!==null){
+      if(!allowOpening&&journalHeld()){
         el("notice").textContent="Practice opening pending in another tab. Recover it to continue."
         updateOpeningAction()
         return
@@ -68,55 +89,84 @@ async function stationOperation(action:()=>Promise<void>,allowOpening=false){
     el("notice").textContent="Station coordination unavailable. Hold for review."
   }
 }
-function showOpeningRecovery(){
-  const saved=savedOpening()
-  if(saved===null)return
+function showOpeningRecovery(message?:string){
+  const journal=journalState()
+  if(journal.state==="absent"){
+    if(message)el("notice").textContent=message
+    updateOpeningAction()
+    return
+  }
   openingOptions.hidden=false
   openingOptions.disabled=true
   input("shift").disabled=true
   openShift.checked=true
   el("openingLabel").hidden=false
-  connect.textContent="Retry practice opening"
-  if(saved){
-    input("shift").value=saved.shiftId
-    opening.value=(saved.openingSen/100).toFixed(2)
-    el("notice").textContent="Practice opening unconfirmed. Re-enter your token to retry the saved shift and float."
+  connect.textContent="Check saved practice opening"
+  if(journal.state==="pending"){
+    input("shift").value=journal.record.shiftId
+    opening.value=(journal.record.openingSen/100).toFixed(2)
     if(!lab){
       connect.disabled=true
-      el("notice").textContent="Saved practice opening requires the practice station. Hold for review before continuing."
+      el("notice").textContent=message??"Saved practice opening requires the practice station. Hold for review before continuing."
+    }else{
+      connect.disabled=false
+      if(openingAction==="reconcile")connect.textContent="Reconcile practice opening"
+      el("notice").textContent=message??(openingAction==="reconcile"
+        ?"Reconcile records this saved opening as not opened if no shift exists. Re-enter your token to confirm."
+        :openingLookupUnresolved===journal.raw
+          ?"Practice opening is still unconfirmed. Re-enter your token to check again, or explicitly reconcile the original intent."
+          :"Practice opening unconfirmed. Re-enter your token to check the saved opening and float.")
     }
+  }else if(journal.state==="legacy"){
+    input("shift").value=journal.shiftId
+    opening.value=(journal.openingSen/100).toFixed(2)
+    // A pre-evidence record has no authenticated identity or intent ID. Never
+    // adopt it under a new session or replay it through the old opening API.
+    connect.disabled=true
+    el("notice").textContent=message??"Legacy practice opening is unresolved. Hold for manager review before continuing."
   }else{
     connect.disabled=true
-    el("notice").textContent="Saved practice opening unavailable. Hold for review before continuing."
+    el("notice").textContent=message??(journal.state==="unreadable"
+      ?"Saved practice opening could not be read. Hold for review before continuing."
+      :"Saved practice opening unavailable. Hold for review before continuing.")
   }
+  updateOpeningAction()
 }
 function updateOpeningAction(){
-  openingRecoveryButton.hidden=!lab||!el("login").hidden||!savedOpening()
+  const journal=journalState()
+  openingRecoveryButton.hidden=!lab||!el("login").hidden||journal.state==="absent"
+  openingReconcileButton.hidden=!lab||el("login").hidden||journal.state!=="pending"||openingLookupUnresolved!==journal.raw||openingAction==="reconcile"
 }
-function returnFromOpening(){
-  if(!openingReturn)return
-  bearer=openingReturn.bearer
-  shift=openingReturn.shift
-  el("workspace").hidden=openingReturn.workspace
-  el("confirmation").hidden=openingReturn.confirmation
-  el("resume").hidden=openingReturn.resume
-  el("lock").hidden=openingReturn.lock
-  openingReturn=null
-  el("login").hidden=true
+function holdOpening(message:string){
+  bearer=""
+  openingAction="lookup"
+  if(journalState().state==="absent"){
+    input("shift").disabled=connect.disabled=false
+    openingOptions.hidden=openingOptions.disabled=!lab||saleHeld()
+    el("notice").textContent=message
+    updateOpeningAction()
+    return
+  }
+  showOpeningRecovery(message)
+}
+function openOpeningRecoveryForm(action:"lookup"|"reconcile"){
+  const journal=journalState()
+  if(action==="lookup"&&(journal.state==="absent"||!el("login").hidden))return
+  if(action==="reconcile"&&(journal.state!=="pending"||openingLookupUnresolved!==journal.raw||connect.disabled))return
+  if(el("login").hidden){
+    openingReturnShift=shift
+    bearer=""
+    epoch++
+    clearPrice()
+    el("workspace").hidden=el("confirmation").hidden=el("resume").hidden=el("lock").hidden=true
+    el("login").hidden=false
+  }
   input("token").value=""
-  updateOpeningAction()
-  el("notice").textContent="Practice opening resolved. You can continue your ticket."
-}
-openingRecoveryButton.onclick=()=>{
-  if(!savedOpening()||!el("login").hidden)return
-  openingReturn={bearer,shift,workspace:el("workspace").hidden,confirmation:el("confirmation").hidden,
-    resume:el("resume").hidden,lock:el("lock").hidden}
-  el("workspace").hidden=el("confirmation").hidden=el("resume").hidden=el("lock").hidden=true
-  el("login").hidden=false
-  connect.disabled=false
-  openingRecoveryButton.hidden=true
+  openingAction=action
   showOpeningRecovery()
 }
+openingRecoveryButton.onclick=()=>openOpeningRecoveryForm("lookup")
+openingReconcileButton.onclick=()=>openOpeningRecoveryForm("reconcile")
 if(lab){
   openShift.onchange=()=>{
     el("openingLabel").hidden=!openShift.checked
@@ -154,8 +204,11 @@ function button(text:string,click:()=>void){
   return b
 }
 function reset(){
-  openingReturn=null
+  openingReturnShift=""
+  openingAction="lookup"
+  openingLookupUnresolved=undefined
   openingRecoveryButton.hidden=true
+  openingReconcileButton.hidden=true
   epoch++
   clearPrice()
   el("resume").hidden=true
@@ -174,26 +227,28 @@ function reset(){
   opening.value=""
   el("openingLabel").hidden=true
   connect.textContent="Connect to outlet"
-  openingOptions.hidden=openingOptions.disabled=!lab||!!sessionStorage.getItem(recoveryKey)||!!sessionStorage.getItem(pendingKey)
+  openingOptions.hidden=openingOptions.disabled=!lab||saleHeld()
   el("login").hidden=connect.disabled=false
   showOpeningRecovery()
 }
-// Only a complete refusal of the opening POST (not catalog GET or transport failure)
-// establishes that this particular attempt made no opening write.
-class OpeningRefused extends Error {
-  constructor(readonly status:number){super(String(status))}
+class OpeningHttpError extends Error {
+  constructor(readonly status:number,readonly code?:string){super(String(status))}
 }
-async function call(body?:object,path="/quote"){
-  const response=await fetch("/api/v1/catalog"+(body?path:""),{
+async function call(body?:object,path=body?"/quote":""){
+  const response=await fetch("/api/v1/catalog"+path,{
     method:body?"POST":"GET",credentials:"same-origin",redirect:"error",cache:"no-store",
     signal:AbortSignal.timeout(10000),
     headers:{Authorization:"Bearer "+bearer,"Content-Type":"application/json"},
     body:body?JSON.stringify(body):undefined
   })
-  if(!response.ok){
-    if(body&&path==="/open"&&[400,403,409].includes(response.status)){
-      await response.text()
-      throw new OpeningRefused(response.status)
+  if(!response.ok||(path.startsWith("/opening")&&response.status!==200)){
+    if(path.startsWith("/opening")){
+      let code:string|undefined
+      try{
+        const error=await response.json()
+        if(error?.statusCode===response.status&&typeof error.code==="string")code=error.code
+      }catch{/* An incomplete error response cannot establish a lookup refusal. */}
+      throw new OpeningHttpError(response.status,code)
     }
     throw new Error(String(response.status))
   }
@@ -202,6 +257,13 @@ async function call(body?:object,path="/quote"){
   return data
 }
 function ticket(keep=false){
+  if(journalHeld()){
+    clearPrice()
+    quote.disabled=true
+    el("notice").textContent="Practice opening pending in another tab. Recover it to continue."
+    updateOpeningAction()
+    return
+  }
   epoch++
   clearPrice()
   if(!keep){
@@ -412,7 +474,7 @@ practice.onclick=()=>{
 el("lookup").onclick=()=>stationOperation(()=>confirmSale())
 el("reconcile").onclick=()=>stationOperation(()=>confirmSale(undefined,true))
 el("next").onclick=()=>{
-  if(el("next").hidden)return
+  if(el("next").hidden||journalHeld())return
   sessionStorage.removeItem(pendingKey)
   sessionStorage.removeItem(amountsKey)
   cart=[]
@@ -426,97 +488,125 @@ el("login").onsubmit=e=>{
   if(connect.disabled)return
   connect.disabled=true
   void stationOperation(async()=>{
-  const current=++epoch
-  bearer=input("token").value.trim()
-  input("token").value=""
-  const saved=savedOpening()
-  if(saved===false||(!lab&&saved)){
-    bearer=""
-    showOpeningRecovery()
-    return
-  }
-  shift=saved?saved.shiftId:input("shift").value
-  const openingRequested=!!saved||(lab&&!openingOptions.disabled&&openShift.checked)
-  const openingSen=saved?saved.openingSen:parseStationCash(opening.value)
-  let freshOpening:string|undefined
-  if(openingRequested&&(openingSen===null||openingSen>99999999||!/^[a-zA-Z0-9_-]{1,100}$/.test(shift))){
-    bearer=shift=""
-    connect.disabled=false
-    el("notice").textContent="Enter an opening float from RM0.00 to RM999,999.99 and re-enter your token."
-    return
-  }
-  openingOptions.disabled=input("shift").disabled=true
-  try{
-    const data=await call()
-    if(current!==epoch)return
-    // Recheck after the asynchronous catalog request, including for ordinary Connect.
-    const latest=savedOpening()
-    if(latest===false||(!saved&&latest)|| (saved&&(!latest||latest.shiftId!==shift||latest.openingSen!==openingSen)))throw Error("recovery")
-    if(openingRequested){
-      if(!saved&&(sessionStorage.getItem(recoveryKey)||sessionStorage.getItem(pendingKey)))throw Error("recovery")
-      if(!saved){
-        const record=JSON.stringify({shiftId:shift,openingSen})
-        localStorage.setItem(openingKey,record)
-        freshOpening=record
-        if(localStorage.getItem(openingKey)!==record)throw Error("recovery")
-      }
-      const result=await call({shiftId:shift,openingSen},"/open")
-      if(current!==epoch)return
-      if(result.shiftId!==shift||result.openingSen!==openingSen||result.practice!==true||result.status!=="open")throw Error("opening")
-      const stored=savedOpening()
-      if(!stored||stored.shiftId!==shift||stored.openingSen!==openingSen)throw Error("recovery")
-      localStorage.removeItem(openingKey)
-      if(openingReturn){
-        returnFromOpening()
-        return
-      }
-      if(saved&&(sessionStorage.getItem(recoveryKey)||sessionStorage.getItem(pendingKey))){
-        reset()
-        el("notice").textContent="Practice opening verified. Reconnect with the original shift to recover your ticket."
-        return
-      }
-    }
-    products=data.products
-    menu()
-    requestId=sessionStorage.getItem(recoveryKey)??""
-    ticket(!!requestId)
-    recover.disabled=false
-    el("resume").hidden=!requestId
-    el("shiftLabel").textContent="SHIFT · "+shift
-    el("login").hidden=true
-    el("workspace").hidden=!!requestId
-    el("lock").hidden=false
-    if(lab&&sessionStorage.getItem(pendingKey)){
-      requestId=sessionStorage.getItem(pendingKey)!
-      await confirmSale()
-    }
-  }catch(error){
-    if(current!==epoch)return
-    if(openingRequested){
-      // A definitive first POST refusal can release only the exact fresh record.
-      // A refused retry cannot resolve a previous possibly committed opening.
-      let declined=false
-      if(freshOpening&&error instanceof OpeningRefused){
-        try{
-          if(localStorage.getItem(openingKey)===freshOpening){
-            localStorage.removeItem(openingKey)
-            declined=localStorage.getItem(openingKey)===null
-          }
-        }catch{/* Keep recovery held if storage cannot be verified. */}
-      }
-      bearer=shift=""
-      openingOptions.disabled=input("shift").disabled=connect.disabled=false
-      el("notice").textContent=declined&&error instanceof OpeningRefused
-        ?error.status===403?"Practice opening refused. Check your permissions."
-          :error.status===409?"Practice opening refused. Check the shift ID and existing shift."
-          :"Practice opening rejected. Check the shift ID and float."
-        :"Practice opening unconfirmed. Re-enter your token and retry."
+    const current=++epoch
+    bearer=input("token").value.trim()
+    input("token").value=""
+    const journal=journalState()
+    if(journal.state!=="absent"&&(journal.state!=="pending"||!lab)){
+      bearer=""
       showOpeningRecovery()
       return
     }
-    reset()
-    if(savedOpening()===null)el("notice").textContent="Menu unavailable. Check staff access and station enrollment."
-  }
+    const pending=journal.state==="pending"?journal:undefined
+    const wantsReconcile=!!pending&&openingAction==="reconcile"&&openingLookupUnresolved===pending.raw
+    openingAction="lookup"
+    openingLookupUnresolved=undefined
+    shift=pending?pending.record.shiftId:input("shift").value
+    const openingRequested=!!pending||(lab&&!openingOptions.disabled&&openShift.checked)
+    const openingSen=pending?pending.record.openingSen:parseStationCash(opening.value)
+    if(openingRequested&&(openingSen===null||openingSen>99999999||!/^[a-zA-Z0-9_-]{1,100}$/.test(shift))){
+      bearer=shift=""
+      connect.disabled=false
+      el("notice").textContent="Enter an opening float from RM0.00 to RM999,999.99 and re-enter your token."
+      return
+    }
+    openingOptions.disabled=input("shift").disabled=true
+    let lookupSent=false
+    let openingSent=false
+    let intent:OpeningIntentRecord|undefined
+    let raw:string|undefined
+    try{
+      let data
+      if(openingRequested){
+        // Only the fresh authenticated mTLS scope establishes identity. Scope
+        // failure, including a disabled endpoint, never falls back to legacy /open.
+        if(!pending&&saleHeld())throw Error("sale pending")
+        const scope=parseOpeningScope(await call(undefined,"/opening/scope"),site)
+        if(current!==epoch)return
+        if(!scope||!sameJournalRecord(journal,journalState()))throw Error("scope")
+        if(pending){
+          if(!scopeMatchesIntent(scope,pending.record))throw Error("scope changed")
+          intent=pending.record
+          raw=pending.raw
+        }else{
+          if(saleHeld()||openingSen===null)throw Error("sale pending")
+          intent=beginOpeningIntent(localStorage,openingKey,site,{scope,shiftId:shift,openingSen,
+            intentId:crypto.randomUUID(),createdAt:new Date().toISOString()})
+          raw=JSON.stringify(intent)
+        }
+        const exact=journalState()
+        if(exact.state!=="pending"||exact.raw!==raw||!sameOpeningIntent(exact.record,intent))throw Error("recovery")
+        // A cold retry is lookup only. An absent/ambiguous lookup is not proof
+        // of non-commitment; fencing requires a separate explicit action.
+        const path=pending?wantsReconcile?"/opening/reconcile":"/opening/lookup":"/opening"
+        lookupSent=path==="/opening/lookup"
+        openingSent=true
+        const outcome=parseOpeningOutcome(await call(openingRequest(intent),path),scope,intent)
+        if(current!==epoch)return
+        if(!outcome||(!pending&&outcome.kind!=="open"))throw Error("opening")
+        // A still-open authoritative disposition and a fresh menu are required
+        // before checkout; any failed refresh retains the saved opening.
+        if(outcome.kind==="open"){
+          data=await call()
+          if(current!==epoch)return
+        }
+        if(!clearOpeningIntentExact(localStorage,openingKey,site,intent,raw))throw Error("recovery")
+        const originalShift=openingReturnShift
+        const priorTicket=saleHeld()
+        // Do not revive a previous tab/session's bearer or assume its shift
+        // is valid. Preserve original sale storage for explicit re-entry.
+        if(outcome.kind!=="open"||originalShift||priorTicket){
+          reset()
+          input("shift").value=originalShift
+          const disposition=outcome.kind==="closed"?"Practice opening confirmed; the shift is closed."
+            :outcome.kind==="fenced"?"Practice opening reconciled: no shift opened."
+            :"Practice opening verified."
+          el("notice").textContent=disposition+(originalShift||priorTicket
+            ?" Reconnect with the original shift to recover your ticket."
+            :" Enter a new shift explicitly to continue.")
+          return
+        }
+      }else{
+        data=await call()
+        if(current!==epoch)return
+        // Ordinary Connect remains a distinct path for existing shifts/sales.
+        if(!sameJournalRecord(journal,journalState()))throw Error("recovery")
+      }
+      products=data.products
+      menu()
+      requestId=sessionStorage.getItem(recoveryKey)??""
+      ticket(!!requestId)
+      recover.disabled=false
+      el("resume").hidden=!requestId
+      el("shiftLabel").textContent="SHIFT · "+shift
+      el("login").hidden=true
+      el("workspace").hidden=!!requestId
+      el("lock").hidden=false
+      if(lab&&sessionStorage.getItem(pendingKey)){
+        requestId=sessionStorage.getItem(pendingKey)!
+        await confirmSale()
+      }
+    }catch(error){
+      if(current!==epoch)return
+      if(openingRequested){
+        const saved=journalState()
+        // Only an exact authenticated lookup refusal arms a later explicit
+        // reconcile; never derive authority from a network failure or stale row.
+        if(lookupSent&&error instanceof OpeningHttpError&&error.status===409&&error.code==="REQUEST_INCOMPLETE"
+          &&saved.state==="pending"&&saved.raw===raw&&sameOpeningIntent(saved.record,intent)){
+          openingLookupUnresolved=raw
+        }
+        shift=""
+        holdOpening(openingLookupUnresolved
+          ?"Practice opening is still unconfirmed. Check again or explicitly reconcile the original intent."
+          :!openingSent&&saved.state==="absent"
+            ?"Practice opening not sent. Check station access, scope and storage."
+            :"Practice opening unconfirmed. Hold the original intent and sign in again to check it.")
+        return
+      }
+      reset()
+      if(!journalHeld())el("notice").textContent="Menu unavailable. Check staff access and station enrollment."
+    }
   },true)
 }
 if(!import.meta.env.VITE_TAUKEI_STAFF_HOST)throw Error("Staff host required")
@@ -525,27 +615,27 @@ el("lock").onclick=reset
 quote.onclick=()=>stationOperation(()=>price(false))
 recover.onclick=()=>stationOperation(()=>price(true))
 addEventListener("storage",event=>{
-  if(event.key!==openingKey)return
-  if(!el("login").hidden){
-    if(savedOpening()!==null)showOpeningRecovery()
-    else if(openingReturn)returnFromOpening()
-    else{
-      input("shift").disabled=false
-      openShift.checked=false
-      el("openingLabel").hidden=true
-      openingOptions.hidden=openingOptions.disabled=!lab||!!sessionStorage.getItem(recoveryKey)||!!sessionStorage.getItem(pendingKey)
-      connect.disabled=false
-      connect.textContent="Connect to outlet"
-      el("notice").textContent="Practice opening is no longer pending. Connect with your original shift."
-    }
-    return
+  if(event.key!==openingKey&&event.key!==null)return
+  // Cross-tab changes invalidate in-flight callbacks and authorizations. The
+  // lock still serializes network actions; no disappeared row proves success.
+  epoch++
+  openingAction="lookup"
+  openingLookupUnresolved=undefined
+  if(journalHeld()){
+    clearPrice()
+    quote.disabled=true
+    if(!el("login").hidden)showOpeningRecovery()
+    else el("notice").textContent="Practice opening pending in another tab. Recover it to continue."
+    updateOpeningAction()
+  }else{
+    const prior=openingReturnShift||shift
+    reset()
+    input("shift").value=prior
+    el("notice").textContent="Practice opening changed in another tab. Sign in again to verify your shift."
   }
-  const message="Practice opening pending in another tab. Recover it to continue."
-  if(savedOpening()!==null)el("notice").textContent=message
-  else if(el("notice").textContent===message)el("notice").textContent=""
-  updateOpeningAction()
 })
 el("discard").onclick=()=>{
+  if(journalHeld())return
   ticket()
   el("resume").hidden=true
   el("workspace").hidden=false
