@@ -694,3 +694,66 @@ physical cash and production remain unavailable. This protects the
 tested API/runtime role; a trusted database owner is outside the
 security boundary, including deliberately regranted private functions.
 Logical commit/lost response is not a host-loss or storage durability proof.
+
+### C03 — disposable balanced count witness evidence (not closure)
+
+This test-only profile is a separate opt-in
+`TAUKEI_STRICT_CATALOG_DRAWER_WITNESS=enabled` with exact A/B0 flags,
+fixed loopback synthetic installation and three independently mapped
+test identities. The harness constructs a fresh private C02 fixture
+from scratch, uses the unchanged authorized API to create an actual
+synthetic day and one immutable count, verifies the private data
+directory and stops the C02 server before installing C03. This controlled
+scratch construction is the fresh-provenance evidence; matching SQL
+shape/digests alone cannot prove arbitrary old data came from it.
+No generic populated migration or privileged-owner authenticity claim.
+C02/B2br source and old profiles remain unchanged. C03 seals the old
+runtime dispatcher grants; the older C02 guards depend on their own
+previous grants and are not bypassed. No new C02 count or posting route
+is mounted. Exact existing opening, paid-intent and count **lookups**
+are available only through their old matching current scope and
+historical contract. The C03 API has one new state transition,
+`POST /catalog/strict/drawer/witness`, and an exact recovery lookup.
+
+The owner view exposes immutable count/basis evidence, actual count ID,
+shift, expected and counted sen, variance, observed revision, frozen
+prior B2br permit-set digest, and server-computed proposal SHA256 over
+the exact canonical C02 count and permit rows. The typed witness request
+is exactly `{witnessId,countId,shiftId,observedRevision,
+countProposalFingerprint,priorPermitSetDigest,expectedScope}`. The
+witness ID and count ID are distinct canonical UUIDs. The server never
+accepts client amounts, role or expiry as authority.
+
+Only a balanced count may receive `BALANCED_WITNESSED`. A current
+owner with verified bearer expiry and the matching enrolled TLS peer
+must be a different mapped staff identity **and device** from the
+original count manager and historical cashier. Under the same outlet
+gate the manager's recorded role, staff generation, membership and
+mapped non-revoked enrolled device must still be current, locked and
+checked again at the actual deferred commit decision. This does not
+replay or fabricate a manager bearer, and a naturally expired old
+bearer alone does not invalidate an otherwise-current mapping. It is
+synthetic actor continuity, not evidence of a real human's attendance
+or a dynamically reassigned witness. Known manager authorization
+denials leave the held current state visible with witness eligibility
+false. Unexpected database errors fail closed.
+
+One new immutable permit and attestation terminal are tied to the
+actual transaction, verified owner scope/expiry, frozen count
+proposal/revision/prior permit set and distinct cashier/manager
+scopes; insert and deferred guards enforce exact integrity. A new
+witness cannot rewrite any prior row or allocate a sequence. No
+additional witness is accepted. Historical exact lookup/replay
+requires the original witness's current matching owner scope and
+returns the stored canonical receipt, not fresh actionability;
+subsequent manager revocation cannot erase accepted history. Current
+owner rotation/revocation or peer mismatch does not rebind it.
+Historical readiness does not require former authorization to stay
+live.
+
+Nonzero variance remains untouched. The shift remains open, the count
+and drawer stay held, and all new posting, count, closure, release,
+variance resolution, movements, no-cash and reports remain disabled.
+No physical witness, actual operation, power-loss/restore or
+persistent/production qualification is implied. A trusted privileged
+database owner and compromised runtime remain outside this boundary.

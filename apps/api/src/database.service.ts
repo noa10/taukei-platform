@@ -1,7 +1,7 @@
 import { ApiProblem } from "./errors";
 import { Inject, Injectable, OnModuleDestroy } from "@nestjs/common";
 import { Pool, PoolClient, QueryResultRow } from "pg";
-import { APP_CONFIG, staffCatalogEnabled, practiceCashEnabled, syntheticIntegratedEnabled, openingEvidenceEnabled, strictCatalogEnabled, strictCatalogActive, strictCatalogCashEnabled, strictCatalogCashActive, strictCatalogPrepareEnabled, strictCatalogPrepareActive, strictCatalogSettlementEnabled, strictCatalogSettlementActive, strictCatalogPostingEnabled, strictCatalogPostingActive, strictCatalogDrawerReadEnabled, strictCatalogDrawerReadActive, strictCatalogDrawerCountEnabled, strictCatalogDrawerCountActive, AppConfig } from "./config";
+import { APP_CONFIG, staffCatalogEnabled, practiceCashEnabled, syntheticIntegratedEnabled, openingEvidenceEnabled, strictCatalogEnabled, strictCatalogActive, strictCatalogCashEnabled, strictCatalogCashActive, strictCatalogPrepareEnabled, strictCatalogPrepareActive, strictCatalogSettlementEnabled, strictCatalogSettlementActive, strictCatalogPostingEnabled, strictCatalogPostingActive, strictCatalogDrawerReadEnabled, strictCatalogDrawerReadActive, strictCatalogDrawerCountEnabled, strictCatalogDrawerCountActive, strictCatalogDrawerWitnessEnabled, strictCatalogDrawerWitnessActive, AppConfig } from "./config";
 
 @Injectable()
 export class DatabaseService implements OnModuleDestroy {
@@ -47,7 +47,7 @@ export class DatabaseService implements OnModuleDestroy {
     return this.transaction(async client => {
       // C01 must observe the fresh post-lock statement snapshot, even when
       // the surrounding connection defaults to REPEATABLE READ.
-      if (strictCatalogDrawerReadEnabled || strictCatalogDrawerCountEnabled) await client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+      if (strictCatalogDrawerReadEnabled || strictCatalogDrawerCountEnabled || strictCatalogDrawerWitnessEnabled) await client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
       const guard = async () => {
         if (!await this.ready(client)) throw new ApiProblem("DATABASE_UNAVAILABLE","Register not ready",503);
       };
@@ -75,6 +75,7 @@ export class DatabaseService implements OnModuleDestroy {
     if (strictCatalogPostingEnabled ? !strictCatalogPostingActive() : process.env.TAUKEI_STRICT_CATALOG_POSTING !== undefined) return false;
     if (strictCatalogDrawerReadEnabled ? !strictCatalogDrawerReadActive() : process.env.TAUKEI_STRICT_CATALOG_DRAWER_READ !== undefined) return false;
     if (strictCatalogDrawerCountEnabled ? !strictCatalogDrawerCountActive() : process.env.TAUKEI_STRICT_CATALOG_DRAWER_COUNT !== undefined) return false;
+    if (strictCatalogDrawerWitnessEnabled ? !strictCatalogDrawerWitnessActive() : process.env.TAUKEI_STRICT_CATALOG_DRAWER_WITNESS !== undefined) return false;
     const intent = "(text,text,text,integer,text,timestamptz,text,text,text,text,text,integer,text,text)";
     const sale = "(text,text,text,text,text,jsonb,text,integer,timestamptz)";
     const strict = process.env.TAUKEI_STRICT === "required";
@@ -135,15 +136,18 @@ export class DatabaseService implements OnModuleDestroy {
       "public.strict_drawer_read_command(text,text,text,integer,text,bigint,text,jsonb)"];
     const drawerCountCommands = ["public.strict_drawer_count_ready()",
       "public.strict_drawer_count_command(text,text,text,integer,text,bigint,text,jsonb)"];
-    const required = strictCatalogDrawerCountEnabled ? [...strictBase, ...drawerCountCommands] : strictCatalogDrawerReadEnabled ? [...strictBase, ...drawerReadCommands] : strictCatalogPostingEnabled ? [...strictBase, ...postingCommands] : strictCatalogSettlementEnabled ? [...strictBase, ...settlementCommands] : strictCatalogPrepareEnabled ? [...strictBase, ...prepareCommands] : strictCatalogCashEnabled ? [...strictBase, ...cashCommands] :
+    const drawerWitnessCommands = ["public.strict_drawer_witness_ready()",
+      "public.strict_drawer_witness_command(text,text,text,integer,text,bigint,text,jsonb)"];
+    const required = strictCatalogDrawerWitnessEnabled ? [...strictBase, ...drawerWitnessCommands] : strictCatalogDrawerCountEnabled ? [...strictBase, ...drawerCountCommands] : strictCatalogDrawerReadEnabled ? [...strictBase, ...drawerReadCommands] : strictCatalogPostingEnabled ? [...strictBase, ...postingCommands] : strictCatalogSettlementEnabled ? [...strictBase, ...settlementCommands] : strictCatalogPrepareEnabled ? [...strictBase, ...prepareCommands] : strictCatalogCashEnabled ? [...strictBase, ...cashCommands] :
       strictCatalogEnabled ? [...strictBase, ...strictCommands] : baselineRequired;
     const forbidden = ["public.worker_claim_events(text,integer)", "public.admin_bind_installation(text,text,text,text)", "public.api_retire_idempotency_key(text)", "public.api_get_checkout(text,text)", "public.cash_intent_v6" + intent, "public.api_create_sale" + sale,
       "public.create_sale_v6" + sale,
       ...(strictCatalogEnabled ? baselineRequired.filter(signature => !strictBase.includes(signature)) : []),
       ...(strictCatalogCashEnabled ? strictCommands : []),
-      ...(strictCatalogPrepareEnabled || strictCatalogSettlementEnabled || strictCatalogPostingEnabled || strictCatalogDrawerReadEnabled || strictCatalogDrawerCountEnabled ? cashCommands : []),
-      ...(strictCatalogDrawerReadEnabled || strictCatalogDrawerCountEnabled ? postingCommands : []),
-      ...(strictCatalogDrawerCountEnabled ? drawerReadCommands : [])];
+      ...(strictCatalogPrepareEnabled || strictCatalogSettlementEnabled || strictCatalogPostingEnabled || strictCatalogDrawerReadEnabled || strictCatalogDrawerCountEnabled || strictCatalogDrawerWitnessEnabled ? cashCommands : []),
+      ...(strictCatalogDrawerReadEnabled || strictCatalogDrawerCountEnabled || strictCatalogDrawerWitnessEnabled ? postingCommands : []),
+      ...(strictCatalogDrawerCountEnabled || strictCatalogDrawerWitnessEnabled ? drawerReadCommands : []),
+      ...(strictCatalogDrawerWitnessEnabled ? drawerCountCommands : [])];
     try {
       const { rows: [row] } = await (client ?? this.pool).query<{ ready: boolean }>(`
         SELECT current_user = 'taukei_app'
@@ -158,8 +162,8 @@ export class DatabaseService implements OnModuleDestroy {
               ('strict_catalog','contract_digest','','text',false,false,'s','sql','search_path=pg_catalog, public, strict_catalog, pg_temp','12cb408ea840859ec16f95e2aac9ad96ff8fc60973b8c0d7d2b9c081ddf6d342'),
               ('strict_catalog','freeze_mapping','','trigger',false,false,'v','plpgsql','search_path=pg_catalog','b19bcea04d6e8919a840f211a93271d622e52963fcc81df76e648089350bb2d7')
               ${strictCatalogCashEnabled ? `
-              ,('public','strict_cash_ready','','text[]',true,${!strictCatalogPrepareEnabled && !strictCatalogSettlementEnabled && !strictCatalogPostingEnabled && !strictCatalogDrawerReadEnabled && !strictCatalogDrawerCountEnabled},'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, pg_temp','adfe7aa453df22283ac4a4ba43df04651e7bf1f272bd41db86798c4cfc568195')
-              ,('public','strict_cash_command','text, text, text, integer, text, bigint, text, jsonb','jsonb',true,${!strictCatalogPrepareEnabled && !strictCatalogSettlementEnabled && !strictCatalogPostingEnabled && !strictCatalogDrawerReadEnabled && !strictCatalogDrawerCountEnabled},'v','plpgsql','search_path=pg_catalog, public, strict_catalog, strict_cash, pg_temp','1034272d55a391d7e6e771b9db09b9ff2cff5c7169d4cc0e4f2d13d6011092b4')
+              ,('public','strict_cash_ready','','text[]',true,${!strictCatalogPrepareEnabled && !strictCatalogSettlementEnabled && !strictCatalogPostingEnabled && !strictCatalogDrawerReadEnabled && !strictCatalogDrawerCountEnabled && !strictCatalogDrawerWitnessEnabled},'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, pg_temp','adfe7aa453df22283ac4a4ba43df04651e7bf1f272bd41db86798c4cfc568195')
+              ,('public','strict_cash_command','text, text, text, integer, text, bigint, text, jsonb','jsonb',true,${!strictCatalogPrepareEnabled && !strictCatalogSettlementEnabled && !strictCatalogPostingEnabled && !strictCatalogDrawerReadEnabled && !strictCatalogDrawerCountEnabled && !strictCatalogDrawerWitnessEnabled},'v','plpgsql','search_path=pg_catalog, public, strict_catalog, strict_cash, pg_temp','1034272d55a391d7e6e771b9db09b9ff2cff5c7169d4cc0e4f2d13d6011092b4')
               ,('strict_cash','contract_digest','','text',false,false,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, pg_temp','2cfb6ebed22f5fe58b90d31ea3ce7327e73f61247477c15613f94caf31428bae')
               ` : ""}
               ${strictCatalogPrepareEnabled ? `
@@ -172,20 +176,25 @@ export class DatabaseService implements OnModuleDestroy {
               ,('public','strict_settle_command','text, text, text, integer, text, bigint, text, jsonb','jsonb',true,true,'v','plpgsql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_settle, pg_temp','c9974f29acedad2a6cda9dafd233b4add4d6be513a7f69f4d6a8b9422e26f074')
               ,('strict_settle','contract_digest','','text',false,false,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_settle, pg_temp','b897826e0a5fe57e292860c4548120a86496e4081a1d0a6235c339e5b3417741')
               ` : ""}
-              ${strictCatalogPostingEnabled || strictCatalogDrawerReadEnabled || strictCatalogDrawerCountEnabled ? `
+              ${strictCatalogPostingEnabled || strictCatalogDrawerReadEnabled || strictCatalogDrawerCountEnabled || strictCatalogDrawerWitnessEnabled ? `
               ,('public','strict_post_ready','','text[]',true,${strictCatalogPostingEnabled},'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, pg_temp','622bb18f793bd99634210e80c9667d31fdbede7f8ee8efde571c82e80458f9a0')
               ,('public','strict_post_command','text, text, text, integer, text, bigint, text, jsonb','jsonb',true,${strictCatalogPostingEnabled},'v','plpgsql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, pg_temp','edda80dbdc89499451e75f2797d632c6d2486782024c678c2e8072e10ce1a22b')
               ,('strict_post','contract_digest','','text',false,false,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_post, pg_temp','5ad9d44f9c21fb29afc0aa23f854d1c88bd80a25f12c00cefb70f12cd109a793')
               ` : ""}
-              ${strictCatalogDrawerReadEnabled || strictCatalogDrawerCountEnabled ? `
+              ${strictCatalogDrawerReadEnabled || strictCatalogDrawerCountEnabled || strictCatalogDrawerWitnessEnabled ? `
               ,('public','strict_drawer_read_ready','','text[]',true,${strictCatalogDrawerReadEnabled},'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, strict_drawer_read, pg_temp','60857da7afcd9a23c353c42519b7d1519e39231aaa835b8ba6013abe8614796c')
               ,('public','strict_drawer_read_command','text, text, text, integer, text, bigint, text, jsonb','jsonb',true,${strictCatalogDrawerReadEnabled},'v','plpgsql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, strict_drawer_read, pg_temp','e5e04134d7a44e13c18b094f83b707fad8d85b81b12d928b38a3dec16991d685')
               ,('strict_drawer_read','contract_digest','','text',false,false,'s','sql','search_path=pg_catalog, public, strict_drawer_read, pg_temp','4c4ff520a6b0bd420bb567f9a87610385692711ca8e7f015f5abcdd8e6c4fcce')
               ` : ""}
-              ${strictCatalogDrawerCountEnabled ? `
-              ,('public','strict_drawer_count_ready','','text[]',true,true,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, strict_drawer_read, strict_drawer_count, pg_temp','50425b72068f7dec225af95306e47f00532d0af1369734a170484a9a9a803e30')
-              ,('public','strict_drawer_count_command','text, text, text, integer, text, bigint, text, jsonb','jsonb',true,true,'v','plpgsql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, strict_drawer_read, strict_drawer_count, pg_temp','50654565fd227aabc6da317980d506afb5ecb9dc75ac4d1aa49e8b66a07ad0ac')
+              ${strictCatalogDrawerCountEnabled || strictCatalogDrawerWitnessEnabled ? `
+              ,('public','strict_drawer_count_ready','','text[]',true,${strictCatalogDrawerCountEnabled},'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, strict_drawer_read, strict_drawer_count, pg_temp','50425b72068f7dec225af95306e47f00532d0af1369734a170484a9a9a803e30')
+              ,('public','strict_drawer_count_command','text, text, text, integer, text, bigint, text, jsonb','jsonb',true,${strictCatalogDrawerCountEnabled},'v','plpgsql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, strict_drawer_read, strict_drawer_count, pg_temp','50654565fd227aabc6da317980d506afb5ecb9dc75ac4d1aa49e8b66a07ad0ac')
               ,('strict_drawer_count','contract_digest','','text',false,false,'s','sql','search_path=pg_catalog, public, strict_drawer_count, pg_temp','3d38daf7a9e90cafebf9b19cab9c37837c62177015ce3f59245f371710ad052d')
+              ` : ""}
+              ${strictCatalogDrawerWitnessEnabled ? `
+              ,('public','strict_drawer_witness_ready','','text[]',true,true,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, strict_drawer_read, strict_drawer_count, strict_drawer_witness, pg_temp','5461918f3ac25c8c76ebe6bb62e5b7591e7e32c2bf19e8be8c2b424c3b38cf3d')
+              ,('public','strict_drawer_witness_command','text, text, text, integer, text, bigint, text, jsonb','jsonb',true,true,'v','plpgsql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, strict_drawer_read, strict_drawer_count, strict_drawer_witness, pg_temp','ebbd5906ea84e76d779aa79d4388e3f76845c5644a726adcc306819b76659789')
+              ,('strict_drawer_witness','contract_digest','','text',false,false,'s','sql','search_path=pg_catalog, public, strict_drawer_witness, pg_temp','5238a42059bbfeca18a7ce87151821a859d525a8023f5ff13f671884d4d4af05')
               ` : ""}
             ) expected(namespace,name,argtypes,return_type,definer,granted,volatility,language,path,digest)
             WHERE NOT EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
@@ -196,13 +205,13 @@ export class DatabaseService implements OnModuleDestroy {
                 AND p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.payments'::regclass)
                 AND p.prosecdef=expected.definer AND p.provolatile::text=expected.volatility
                 AND l.lanname=expected.language AND p.proconfig=
-                  CASE WHEN expected.namespace IN ('strict_post','strict_drawer_read','strict_drawer_count') OR (expected.namespace='public' AND
-                    expected.name IN ('strict_post_ready','strict_post_command','strict_drawer_read_ready','strict_drawer_read_command','strict_drawer_count_ready','strict_drawer_count_command'))
+                  CASE WHEN expected.namespace IN ('strict_post','strict_drawer_read','strict_drawer_count','strict_drawer_witness') OR (expected.namespace='public' AND
+                    expected.name IN ('strict_post_ready','strict_post_command','strict_drawer_read_ready','strict_drawer_read_command','strict_drawer_count_ready','strict_drawer_count_command','strict_drawer_witness_ready','strict_drawer_witness_command'))
                     THEN ARRAY[expected.path,'TimeZone=UTC','DateStyle=ISO, YMD']
                     ELSE ARRAY[expected.path] END
                 AND encode(sha256(convert_to(replace(p.prosrc,chr(13)||chr(10),chr(10)),'UTF8')),'hex')=expected.digest
                 AND has_function_privilege(p.oid,'EXECUTE')=expected.granted)
-          ) THEN ${strictCatalogDrawerCountEnabled ? 'public.strict_drawer_count_ready()' : strictCatalogDrawerReadEnabled ? 'public.strict_drawer_read_ready()' : strictCatalogPostingEnabled ? 'public.strict_post_ready()' : strictCatalogSettlementEnabled ? 'public.strict_settle_ready()' : strictCatalogPrepareEnabled ? 'public.strict_prepare_ready()' : strictCatalogCashEnabled ? 'public.strict_cash_ready()' : 'public.strict_catalog_ready()'} = $7::text[] ELSE false END
+          ) THEN ${strictCatalogDrawerWitnessEnabled ? 'public.strict_drawer_witness_ready()' : strictCatalogDrawerCountEnabled ? 'public.strict_drawer_count_ready()' : strictCatalogDrawerReadEnabled ? 'public.strict_drawer_read_ready()' : strictCatalogPostingEnabled ? 'public.strict_post_ready()' : strictCatalogSettlementEnabled ? 'public.strict_settle_ready()' : strictCatalogPrepareEnabled ? 'public.strict_prepare_ready()' : strictCatalogCashEnabled ? 'public.strict_cash_ready()' : 'public.strict_catalog_ready()'} = $7::text[] ELSE false END
           ` : `
           AND to_regnamespace('strict_catalog') IS NULL
           AND to_regprocedure('public.strict_catalog_ready()') IS NULL
@@ -229,26 +238,33 @@ export class DatabaseService implements OnModuleDestroy {
           AND to_regprocedure('public.strict_settle_ready()') IS NULL
           AND to_regprocedure('public.strict_settle_command(text,text,text,integer,text,bigint,text,jsonb)') IS NULL
           `}
-          ${strictCatalogPostingEnabled || strictCatalogDrawerReadEnabled || strictCatalogDrawerCountEnabled ? `
+          ${strictCatalogPostingEnabled || strictCatalogDrawerReadEnabled || strictCatalogDrawerCountEnabled || strictCatalogDrawerWitnessEnabled ? `
           AND to_regnamespace('strict_post') IS NOT NULL
           ` : `
           AND to_regnamespace('strict_post') IS NULL
           AND to_regprocedure('public.strict_post_ready()') IS NULL
           AND to_regprocedure('public.strict_post_command(text,text,text,integer,text,bigint,text,jsonb)') IS NULL
           `}
-          ${strictCatalogDrawerReadEnabled || strictCatalogDrawerCountEnabled ? `
+          ${strictCatalogDrawerReadEnabled || strictCatalogDrawerCountEnabled || strictCatalogDrawerWitnessEnabled ? `
           AND to_regnamespace('strict_drawer_read') IS NOT NULL
           ` : `
           AND to_regnamespace('strict_drawer_read') IS NULL
           AND to_regprocedure('public.strict_drawer_read_ready()') IS NULL
           AND to_regprocedure('public.strict_drawer_read_command(text,text,text,integer,text,bigint,text,jsonb)') IS NULL
           `}
-          ${strictCatalogDrawerCountEnabled ? `
+          ${strictCatalogDrawerCountEnabled || strictCatalogDrawerWitnessEnabled ? `
           AND to_regnamespace('strict_drawer_count') IS NOT NULL
           ` : `
           AND to_regnamespace('strict_drawer_count') IS NULL
           AND to_regprocedure('public.strict_drawer_count_ready()') IS NULL
           AND to_regprocedure('public.strict_drawer_count_command(text,text,text,integer,text,bigint,text,jsonb)') IS NULL
+          `}
+          ${strictCatalogDrawerWitnessEnabled ? `
+          AND to_regnamespace('strict_drawer_witness') IS NOT NULL
+          ` : `
+          AND to_regnamespace('strict_drawer_witness') IS NULL
+          AND to_regprocedure('public.strict_drawer_witness_ready()') IS NULL
+          AND to_regprocedure('public.strict_drawer_witness_command(text,text,text,integer,text,bigint,text,jsonb)') IS NULL
           `}
           ${syntheticIntegratedEnabled ? `
           AND EXISTS (SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('public.synthetic_site_ready()')

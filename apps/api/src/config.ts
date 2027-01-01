@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 export const staffCatalogEnabled = process.env.TAUKEI_STAFF_CATALOG === "enabled";
 export const syntheticIntegratedEnabled = process.env.TAUKEI_SYNTHETIC_INTEGRATED === "enabled";
 export const strictCatalogEnabled = process.env.TAUKEI_STRICT_CATALOG === "enabled";
+export const strictCatalogDrawerWitnessEnabled = process.env.TAUKEI_STRICT_CATALOG_DRAWER_WITNESS === "enabled";
 export const strictCatalogDrawerCountEnabled = process.env.TAUKEI_STRICT_CATALOG_DRAWER_COUNT === "enabled";
 export const strictCatalogDrawerReadEnabled = process.env.TAUKEI_STRICT_CATALOG_DRAWER_READ === "enabled";
 export const strictCatalogPostingEnabled = process.env.TAUKEI_STRICT_CATALOG_POSTING === "enabled";
@@ -131,6 +132,12 @@ export function validStationAddress(site: string, host: string): boolean {
 // Enforce at bootstrap, including production workers that have no HTTP listener.
 export function checkProduction(env: NodeJS.ProcessEnv, worker = false): void {
   const nodeEnv = normalizedNodeEnv(env);
+  if (env.TAUKEI_STRICT_CATALOG_DRAWER_WITNESS !== undefined &&
+      (env.TAUKEI_STRICT_CATALOG_DRAWER_WITNESS !== "enabled" || env.TAUKEI_STRICT_CATALOG_CASH !== "enabled" ||
+        env.TAUKEI_STRICT_CATALOG !== "enabled" || env.TAUKEI_STRICT_CATALOG_PREPARE !== undefined ||
+        env.TAUKEI_STRICT_CATALOG_SETTLEMENT !== undefined || env.TAUKEI_STRICT_CATALOG_POSTING !== undefined ||
+        env.TAUKEI_STRICT_CATALOG_DRAWER_READ !== undefined || env.TAUKEI_STRICT_CATALOG_DRAWER_COUNT !== undefined))
+    throw Error("Strict drawer witness C03 requires exact A+B0 and a newly seeded private C02 fixture, without other profile flags");
   if (env.TAUKEI_STRICT_CATALOG_DRAWER_COUNT !== undefined &&
       (env.TAUKEI_STRICT_CATALOG_DRAWER_COUNT !== "enabled" || env.TAUKEI_STRICT_CATALOG_CASH !== "enabled" ||
         env.TAUKEI_STRICT_CATALOG !== "enabled" || env.TAUKEI_STRICT_CATALOG_PREPARE !== undefined ||
@@ -267,6 +274,14 @@ export function strictCatalogDrawerCountActive(env: NodeJS.ProcessEnv = process.
     env.TAUKEI_STRICT_CATALOG_SETTLEMENT === undefined && env.TAUKEI_STRICT_CATALOG_POSTING === undefined && strictCatalogCashActive(env);
 }
 
+// C03 is a separate synthetic witness-only profile over one frozen count.
+export function strictCatalogDrawerWitnessActive(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.TAUKEI_STRICT_CATALOG_DRAWER_WITNESS === "enabled" &&
+    env.TAUKEI_STRICT_CATALOG_DRAWER_COUNT === undefined && env.TAUKEI_STRICT_CATALOG_DRAWER_READ === undefined &&
+    env.TAUKEI_STRICT_CATALOG_PREPARE === undefined && env.TAUKEI_STRICT_CATALOG_SETTLEMENT === undefined &&
+    env.TAUKEI_STRICT_CATALOG_POSTING === undefined && strictCatalogCashActive(env);
+}
+
 // Opening evidence authority is re-derived at request time; anything other
 // than the exact tested profile fails closed.
 export function openingEvidenceActive(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -286,7 +301,7 @@ export function openingEvidenceActive(env: NodeJS.ProcessEnv = process.env): boo
 // not silently inherit production mode or rehearsal switches.
 export function checkGuestProduction(env: NodeJS.ProcessEnv, site: string, host: string): void {
   const nodeEnv = normalizedNodeEnv(env);
-  if (env.TAUKEI_STRICT_CATALOG !== undefined || env.TAUKEI_STRICT_CATALOG_CASH !== undefined || env.TAUKEI_STRICT_CATALOG_PREPARE !== undefined || env.TAUKEI_STRICT_CATALOG_SETTLEMENT !== undefined || env.TAUKEI_STRICT_CATALOG_POSTING !== undefined || env.TAUKEI_STRICT_CATALOG_DRAWER_READ !== undefined || env.TAUKEI_STRICT_CATALOG_DRAWER_COUNT !== undefined)
+  if (env.TAUKEI_STRICT_CATALOG !== undefined || env.TAUKEI_STRICT_CATALOG_CASH !== undefined || env.TAUKEI_STRICT_CATALOG_PREPARE !== undefined || env.TAUKEI_STRICT_CATALOG_SETTLEMENT !== undefined || env.TAUKEI_STRICT_CATALOG_POSTING !== undefined || env.TAUKEI_STRICT_CATALOG_DRAWER_READ !== undefined || env.TAUKEI_STRICT_CATALOG_DRAWER_COUNT !== undefined || env.TAUKEI_STRICT_CATALOG_DRAWER_WITNESS !== undefined)
     throw Error("Strict catalog mode is unavailable to guest processes");
   if (env.TAUKEI_SYNTHETIC_INTEGRATED !== undefined)
     throw Error("Synthetic integrated mode is unavailable to guest processes");
