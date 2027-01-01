@@ -226,7 +226,10 @@ request 200 client pos.bakaris-synthetic.test "/reports/sales?businessDate=$date
 jq -e '.saleCount==3 and .totalSen==3750 and .tenderedSen==6000 and .changeSen==2250' "$scratch/response" >/dev/null
 request 200 witness pos.bakaris-synthetic.test "/reports/sales?businessDate=$date&include=transactions" auth
 jq -e '.saleCount==3 and .totalSen==3750' "$scratch/response" >/dev/null
-printf '%s' '{"installationId":"bakaris-synthetic","kind":"count","eventId":"50500000-0000-4000-8000-000000000002","amountSen":23750,"observed":"3:0"}' >"$scratch/count.json"
+# Complete controller-valid count shape, including the mandatory reason.
+# The observed revision is hypothetical: the absent strict ledger cannot
+# authorize it. This is a route/readiness refusal probe, not a real count.
+printf '%s' '{"installationId":"bakaris-synthetic","kind":"count","eventId":"50500000-0000-4000-8000-000000000002","amountSen":23750,"reason":"Synthetic route compatibility probe","observed":"3:0"}' >"$scratch/count.json"
 for actor in cashier manager auth; do
   cert=client; [[ $actor == auth ]] && cert=witness
   request 404 "$cert" pos.bakaris-synthetic.test /cash/drawer/typed-strict-gap "$actor"
