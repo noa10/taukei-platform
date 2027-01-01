@@ -241,3 +241,84 @@ the Stage A and original baseline tests.
   compromised-runtime, physical cash/print, restore or deployment claim.
 
 B0 requires separate exact-source/log review before any B1/B2 change.
+
+## B1 — typed opening, authoritative quote, immutable prepare
+
+B1 is a separate default-off **disposable synthetic-only** profile:
+`TAUKEI_STRICT_CATALOG_PREPARE=enabled` requires the exact A+B0 flags and
+three frozen, separately enrolled role/device pairs. Install its exact
+`tests/bakaris-strict-prepare-authority.sql` overlay only on the clean
+B0 rehearsal database after stopping the API. It adds an immutable stage
+marker, private schema and five-function runtime allowlist (three original
+health/auth functions plus the new ready/command pair); the previous A/B0
+RPC grants are revoked. No old migration or helper changes. An inverse
+marker/flag or source/ACL/trigger/schema digest mismatch fails readiness.
+B1's own pure readiness evaluates the prior structural/mapping predicates
+and exact historical joins, not the A/B0 empty-state helper or current
+token/quote expiry. Current revoked or rotated authority is denied in the
+operation; existing audit evidence and health are preserved.
+
+Only these routes are mounted, under the existing authenticated `/catalog`
+prefix (no-store; actual mTLS, current bearer and frozen mapped device):
+
+- GET catalog, strict/scope and cashier opening/scope.
+- POST opening, opening/lookup and opening/reconcile: original exact
+  typed expectedScope, intentId, shiftId and integer openingSen. Existing
+  immutable COMMITTED/FENCED_NO_OPENING record is authoritative. A previous
+  fence makes POST opening conflict; lookup/reconcile returns the exact fence.
+  A committed opening is historical evidence, not permission to accept cash.
+  No legacy opening, settlement or close routes.
+- POST strict/quote: requestId, shiftId, ordered items and five-field
+  expectedScope. Only the pinned owner-only station quote helper calculates
+  the exact server snapshot. Preserve the source cart, ordered line and
+  modifier identities, quantities, MYR amounts and real five-minute expiry
+  in immutable companion evidence; strict quote digest includes scope, ID,
+  shift, cart and server snapshot. Existing replay never recalculates it.
+- POST strict/prepare and strict/lookup: intentId, requestId, shiftId,
+  quoteFingerprint, totalSen, tenderedSen, changeSen and expectedScope.
+  Require the exact existing authoritative committed opening and frozen quote,
+  current matching identity, valid shift, unchanged quote hash and integer
+  tender/change arithmetic. The stored ordered helper basket, expected lines
+  and distinct helper checkout fingerprint bind a possible **future** exact
+  settlement to the original request ID; no sales helper is invoked here.
+  Exactly one immutable PREPARED intent ever per B1 outlet. No release,
+  automatic reprice, no-cash or rebind, even when its quote expires.
+  Every preparation/history response says `cashAcceptanceAvailable:false`
+  and `settlementAvailable:false`. An expired prepared record remains held
+  and readable under current matching authority (scope/generation unchanged);
+  a new unprepared expired quote is refused. Absence is incomplete evidence,
+  not an irreversible no-prepare decision. Current quote/shift/hold status
+  is separate from the frozen evidence. B2 must separately review any change
+  to the B1 one-ever invariant permitting multiple completed histories.
+
+Canonical identities share a cross-operation registry, including opening
+intent and shift even when fenced, quote request and preparation intent.
+A site-constant advisory gate serializes absent rows and competing writers;
+the original helper keys are acquired before current SQL auth locks. The
+verified B0 bearer expiration is checked using actual `clock_timestamp()`
+after waits and before new writes; no client expiry or clock override.
+Exact already-recorded operations classify before creating any permit and
+perform no business writes. For a new transition, a private xid8 permit
+and distinct terminal bind exact scope/body/expiry. New inserts into each
+allowed table require a current uncompleted matching permit. Existing
+opening decisions, shifts, station quotes and B1 evidence are append-only
+in this profile. Owner-owned, fixed-search-path deferred constraint
+triggers check precise terminal cardinality/anti-joins and actual expiry
+at the real COMMIT decision. Incomplete permits fail even under runtime
+COMMIT. This is decision-before-expiry, not a wall-clock WAL flush claim.
+All sales, payment, allocations, receipts, legacy intents, outbox, print,
+worker, drawer, count, release, witness and settlement state stay empty;
+there is no cash acceptance UI or API.
+
+Run after build: `node --test tests/strict-catalog-prepare.test.mjs` and
+`bash tests/bakaris-strict-prepare-authority.sh`, as well as previous A/B0,
+opening profile and compatibility rehearsals. The B1 fixture uses actual
+private PG18.7/mTLS, real blocked-PID ordering and runtime COMMIT, natural
+quote expiry with and without a hold, real short-lived signed bearer,
+revocation/rotation and exact changed/unchanged row fingerprints. The
+ordinary sequence oracle includes actual CACHE=1, last_value and is_called;
+no allocation helper is reached in B1. No privileged configuration edits
+or clock override qualify a result. Retained fixture failure is a blocker
+to investigate, not an instruction to delete another cluster. B2 atomic
+ledger settlement and C witnessed reconciliation remain separate approvals;
+none of this is a live, physical, signing, publication or restore claim.
