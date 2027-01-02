@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 const profiles = {
   baseline: {
     file: 'practice-cash.sql',
-    sourceHash: '08cc179bf97fa274e8aa683f2e80f43bf0d0bd80e8b38c23aae00daae308ff83',
+    sourceHash: 'ab26830815392647ef054a5674e6fc8dc8bd0d9562bd5069fbf6806d8d90088b',
     substitutions: [
       ["'central'", "'bakaris-synthetic'", 1],
       ["'pos.example.org'", "'pos.bakaris-synthetic.test'", 1],
@@ -20,7 +20,7 @@ const profiles = {
   },
   opening: {
     file: 'practice-cash-opening.sql',
-    sourceHash: '51cbbe8a386c0030dc2a61f7f8967e0f86dd7760903ebb62f90a87a40e63dc31',
+    sourceHash: 'c0f73477985323a5d0edb1b303f84a95345cdc787dd32f70b3cc2c48e8ec4c56',
     substitutions: [
       ["'central'", "'bakaris-synthetic'", 1],
       ["'pos.example.org'", "'pos.bakaris-synthetic.test'", 1],

@@ -90,6 +90,29 @@ If receipt lookup cannot confirm a sale, the practice screen offers **Close if u
 
 After a lost closure response, sign in again in the same tab. Ordinary receipt lookup recovers the confirmed closure and shows **Unpaid practice ticket closed**. The tab keeps the pending reference until Next so the operator can inspect the outcome. Closure works only in the disposable synthetic cash build. Production endpoints do not mount the practice or reconciliation routes.
 
+For an isolated practice kitchen screen, start a separate API process with `NODE_ENV=test`, `TAUKEI_STAFF_CATALOG=enabled`, `TAUKEI_CASH_LAB=synthetic` and `TAUKEI_PRACTICE_KITCHEN=enabled`, together with the same device TLS and secure-cookie settings. That process mounts only the kitchen, authentication and health **controllers**; because `NODE_ENV=test`, Swagger UI `/api/v1/docs` and JSON `/api/v1/docs-json` are also mounted behind the device TLS gate but outside the Nest authentication guard. Do not treat the docs as bearer-protected or publish these endpoints. Grant `kitchen_access` to a dedicated staff identity and issue its bearer token only for the synthetic host. It does not mount the cashier catalog, sales, table or reporting routes. The isolated kitchen flag cannot be combined with the integrated, typed-opening or strict catalog profiles. Never expose this profile on public DNS or use it with live money.
+
+The kitchen profile rejects worker mode, so keep the normal outbox worker running as a separate process against the same synthetic database. Deploy the cashier API, kitchen API and worker from the same commit. Run the worker with `NODE_ENV=test`, `TAUKEI_STAFF_CATALOG=enabled`, `TAUKEI_CASH_LAB=synthetic`, `INSTALLATION_ID=central` and the verified private database socket. Pin the database port in both its connection URL and `PGPORT`, and clear any inherited port or service overrides so it cannot select another cluster. Leave `TAUKEI_PRACTICE_KITCHEN` unset on the worker because startup rejects it in worker mode. The worker must publish the sale and each kitchen advance before the kitchen screen can project them.
+
+An existing **private synthetic Central rehearsal** needs the matching `practice_cash` function before switching any of those binaries. Readiness compares its normalized body with the reviewed digest compiled into the API and worker. This replacement-only procedure is limited to the baseline `central` / `pos.example.org` fixture. It does not migrate typed-opening, integrated, strict, unknown or outlet databases. The five tables and `CREATE FUNCTION` in `tests/practice-cash.sql` are fresh-install only: **do not rerun that file** on an existing rehearsal.
+
+1. Identify the exact private socket, database, data directory and migration owner from the independent deployment record. Record the previously installed body SHA256 from the approved build, not from a value learned from the database being checked. Keep the normal backup/recovery evidence. Stop and confirm exit of the old cashier API, kitchen API and worker; none may continue writing during the update.
+2. From the reviewed replacement commit, generate a replace-only SQL file in an operator-owned scratch directory. The generator reads only `tests/practice-cash.sql`, verifies its complete source and the single function body against fixed reviewed hashes, and changes only that function definition to `CREATE OR REPLACE FUNCTION`. It rejects unknown old hashes. Supply the recorded database name and old body hash (the supported old hashes are enumerated in the generator):
+
+   ```sh
+   node scripts/practice-cash-replace.mjs "$RECORDED_DATABASE" "$RECORDED_OLD_BODY_SHA256" > "$SCRATCH/practice-cash-replacement.sql"
+   ```
+
+3. Verify the selected private PostgreSQL 18 connection and `SHOW data_directory` against that independent record. As the existing migration owner, set the recorded `PGHOST` (private Unix socket directory), `PGPORT` and `PGDATABASE`, clear inherited address/service/session overrides, and run only the generated file:
+
+   ```sh
+   unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS PGTARGETSESSIONATTRS
+   psql -X -v ON_ERROR_STOP=1 -f "$SCRATCH/practice-cash-replacement.sql"
+   ```
+
+   The single transaction checks the exact database, site/host/outlet, five-table metadata and owner/grants, existing function signature/owner/security settings and recorded old body digest before replacing it. It explicitly revokes PUBLIC execute, grants only `taukei_app` execute (the owner retains its rights), then rechecks the expected new normalized body SHA256 `4ba01e34ee01ad5987ee33189b570ca6a4d19401e29157857e804b48fa49f46a` and the same metadata/grants before COMMIT. Any mismatch aborts the transaction. Stop on failure; never change the recorded digest, weaken readiness or substitute the fresh-install script to make it pass. This is not protection against a privileged administrator or uncoordinated writers.
+4. Start the three matching processes only after the replacement commits. Require both HTTP health checks and confirm the real worker heartbeat. Before opening the kitchen screen, submit one synthetic sale, publish it through the real worker and confirm the queued projection. Advance it once, publish that event through the worker and confirm the preparing projection. Direct test SQL publication does not establish worker readiness. Do not apply this fixture or its transitions to an outlet database.
+
 ### Owner price editor
 
 Serve prices.html only on the staff origin. The API requires TAUKEI_OWNER_PRICES=enabled and a provisioning administrator must enable station_devices.price_editor for the specific owner-enrolled certificate. Both are off by default. An owner token alone cannot edit prices. Test with PRICE_BROWSER_TEST=yes alongside the station checks.

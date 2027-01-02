@@ -45,7 +45,7 @@ CREATE FUNCTION strict_drawer_read.prior_pins(runtime_granted boolean) RETURNS b
 LANGUAGE sql STABLE SET search_path=pg_catalog,public,strict_drawer_read,pg_temp SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
  SELECT NOT EXISTS(
   SELECT FROM (VALUES
-   ('public.strict_post_ready()','text[]',true,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, pg_temp','622bb18f793bd99634210e80c9667d31fdbede7f8ee8efde571c82e80458f9a0',runtime_granted),
+   ('public.strict_post_ready()','text[]',true,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, pg_temp','ea8fde9f54c33f406b40eb21ff0f60fbe93a1cc115c9c8fe6694a8e2091ed7f7',runtime_granted),
    ('public.strict_post_command(text,text,text,integer,text,bigint,text,jsonb)','jsonb',true,'v','plpgsql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, pg_temp','edda80dbdc89499451e75f2797d632c6d2486782024c678c2e8072e10ce1a22b',runtime_granted),
    ('strict_post.contract_digest()','text',false,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_post, pg_temp','5ad9d44f9c21fb29afc0aa23f854d1c88bd80a25f12c00cefb70f12cd109a793',false)
   ) x(sig,ret,definer,vol,lang,path,digest,granted)
@@ -59,7 +59,7 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,public,strict_drawer_read,pg_temp
    OR has_function_privilege('taukei_app',p.oid,'EXECUTE')<>x.granted
    OR EXISTS(SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE a.grantee<>p.proowner
       AND (NOT x.granted OR a.grantee<>'taukei_app'::regrole OR a.privilege_type<>'EXECUTE' OR a.is_grantable))
- ) AND strict_post.contract_digest()='e0bdbca821e41f46be77907fb61a42031fd4bc0a7ca661885457faf110b9f4d2'
+ ) AND strict_post.contract_digest()='91b2df4ee6f22977328eea3f298f06f65c55a787baf60d184870acf7ec21ef4f'
 $$;
 
 DO $$ BEGIN
@@ -187,7 +187,7 @@ $$;
 CREATE FUNCTION public.strict_drawer_read_ready() RETURNS text[]
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,strict_catalog,strict_cash,strict_post,strict_drawer_read,pg_temp SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
 SELECT CASE WHEN
- strict_drawer_read.contract_digest()='a23c7986494109bf1c69773fb072cfe57a318ca0fb220b6078376d1a1cacf176'
+ strict_drawer_read.contract_digest()='8b343e7a0168bf6cd24b248b8d2120b1f9c8ad515169669db3b04cfcf6e82041'
  AND strict_drawer_read.prior_pins(false)
  AND (SELECT nspowner=(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)
     FROM pg_namespace WHERE nspname='strict_drawer_read')

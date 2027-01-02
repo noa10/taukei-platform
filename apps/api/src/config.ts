@@ -15,6 +15,8 @@ export const strictCatalogCashEnabled = process.env.TAUKEI_STRICT_CATALOG_CASH =
 export const practiceCashEnabled = staffCatalogEnabled &&
   process.env.NODE_ENV === "test" && process.env.TAUKEI_CASH_LAB === "synthetic";
 
+export const practiceKitchenEnabled = practiceCashEnabled &&
+  process.env.TAUKEI_PRACTICE_KITCHEN === "enabled";
 export const openingEvidenceEnabled = practiceCashEnabled &&
   process.env.TAUKEI_OPENING_EVIDENCE === "enabled";
 
@@ -131,6 +133,15 @@ export function validStationAddress(site: string, host: string): boolean {
 
 // Enforce at bootstrap, including production workers that have no HTTP listener.
 export function checkProduction(env: NodeJS.ProcessEnv, worker = false): void {
+  if (env.TAUKEI_PRACTICE_KITCHEN !== undefined &&
+      (env.TAUKEI_PRACTICE_KITCHEN !== "enabled" || env.NODE_ENV !== "test" ||
+       env.TAUKEI_STAFF_CATALOG !== "enabled" || env.TAUKEI_CASH_LAB !== "synthetic" ||
+       !env.TAUKEI_MTLS_PINS?.trim() || env.AUTH_COOKIE_SECURE?.trim().toLowerCase() !== "true" || worker ||
+       ["TAUKEI_SYNTHETIC_INTEGRATED", "TAUKEI_OPENING_EVIDENCE", "TAUKEI_SYNTHETIC_SHIFT_CLOSE",
+        "TAUKEI_STRICT_CATALOG", "TAUKEI_STRICT_CATALOG_CASH", "TAUKEI_STRICT_CATALOG_PREPARE",
+        "TAUKEI_STRICT_CATALOG_SETTLEMENT", "TAUKEI_STRICT_CATALOG_POSTING", "TAUKEI_STRICT_CATALOG_DRAWER_READ",
+        "TAUKEI_STRICT_CATALOG_DRAWER_COUNT", "TAUKEI_STRICT_CATALOG_DRAWER_WITNESS"].some(key => env[key] !== undefined)))
+    throw Error("Practice kitchen requires a synthetic station API with device TLS and secure cookies");
   const nodeEnv = normalizedNodeEnv(env);
   if (env.TAUKEI_STRICT_CATALOG_DRAWER_WITNESS !== undefined &&
       (env.TAUKEI_STRICT_CATALOG_DRAWER_WITNESS !== "enabled" || env.TAUKEI_STRICT_CATALOG_CASH !== "enabled" ||
@@ -212,6 +223,12 @@ export function checkProduction(env: NodeJS.ProcessEnv, worker = false): void {
       !env.AUTH_AUDIENCE?.trim() ||
       (env.AUTH_COOKIE_SECURE?.trim().toLowerCase() || "true") !== "true")
     throw Error("Production requires local binding, device TLS, issuer, audience and secure cookies");
+}
+
+// The isolated kitchen must not coexist with any typed/strict synthetic profile.
+export function practiceKitchenActive(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.TAUKEI_PRACTICE_KITCHEN !== "enabled") return false;
+  try { checkProduction(env); return true; } catch { return false; }
 }
 
 // Controllers recheck this at request time so a misregistered route still fails closed.
@@ -301,6 +318,8 @@ export function openingEvidenceActive(env: NodeJS.ProcessEnv = process.env): boo
 // not silently inherit production mode or rehearsal switches.
 export function checkGuestProduction(env: NodeJS.ProcessEnv, site: string, host: string): void {
   const nodeEnv = normalizedNodeEnv(env);
+  if (env.TAUKEI_PRACTICE_KITCHEN !== undefined)
+    throw Error("Practice kitchen mode is unavailable to guest processes");
   if (env.TAUKEI_STRICT_CATALOG !== undefined || env.TAUKEI_STRICT_CATALOG_CASH !== undefined || env.TAUKEI_STRICT_CATALOG_PREPARE !== undefined || env.TAUKEI_STRICT_CATALOG_SETTLEMENT !== undefined || env.TAUKEI_STRICT_CATALOG_POSTING !== undefined || env.TAUKEI_STRICT_CATALOG_DRAWER_READ !== undefined || env.TAUKEI_STRICT_CATALOG_DRAWER_COUNT !== undefined || env.TAUKEI_STRICT_CATALOG_DRAWER_WITNESS !== undefined)
     throw Error("Strict catalog mode is unavailable to guest processes");
   if (env.TAUKEI_SYNTHETIC_INTEGRATED !== undefined)

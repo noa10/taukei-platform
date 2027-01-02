@@ -66,7 +66,7 @@ CREATE FUNCTION strict_drawer_witness.prior_pins(runtime_granted boolean) RETURN
 LANGUAGE sql STABLE SET search_path=pg_catalog,public,strict_drawer_count,strict_drawer_witness,pg_temp SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
  SELECT NOT EXISTS(
   SELECT FROM (VALUES
-   ('public.strict_drawer_count_ready()','text[]',true,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, strict_drawer_read, strict_drawer_count, pg_temp','50425b72068f7dec225af95306e47f00532d0af1369734a170484a9a9a803e30',runtime_granted),
+   ('public.strict_drawer_count_ready()','text[]',true,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, strict_drawer_read, strict_drawer_count, pg_temp','165394d0a4bcc3c3eef43d928fa87a7afd1ef0c5aa0ab1d22494fe121a38c2e7',runtime_granted),
    ('public.strict_drawer_count_command(text,text,text,integer,text,bigint,text,jsonb)','jsonb',true,'v','plpgsql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, strict_drawer_read, strict_drawer_count, pg_temp','50654565fd227aabc6da317980d506afb5ecb9dc75ac4d1aa49e8b66a07ad0ac',runtime_granted),
    ('strict_drawer_count.contract_digest()','text',false,'s','sql','search_path=pg_catalog, public, strict_drawer_count, pg_temp','3d38daf7a9e90cafebf9b19cab9c37837c62177015ce3f59245f371710ad052d',false)
   ) x(sig,ret,definer,vol,lang,path,digest,granted)
@@ -80,7 +80,7 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,public,strict_drawer_count,strict
    OR has_function_privilege('taukei_app',p.oid,'EXECUTE')<>x.granted
    OR EXISTS(SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE a.grantee<>p.proowner
       AND (NOT x.granted OR a.grantee<>'taukei_app'::regrole OR a.privilege_type<>'EXECUTE' OR a.is_grantable))
- ) AND strict_drawer_count.contract_digest()='a33ba352fa3c672d714fc17fe96690925b91d4fc379b793ab0f0c3494cf03f68'
+ ) AND strict_drawer_count.contract_digest()='06a64b3f95b0fac82d70cf093517a213cfe7edb872023525cc6e7091bcc94d9d'
  AND strict_drawer_count.prior_pins(false)
  AND (SELECT count(*) FROM strict_drawer_count.marker)=1
  AND EXISTS(SELECT FROM strict_drawer_count.marker WHERE site_id='bakaris-synthetic' AND outlet_id='outlet-bakaris-synthetic' AND merchant_id='merchant-bakaris-synthetic' AND stage='immutable-count-c02-v1')
@@ -297,7 +297,7 @@ $$;
 CREATE FUNCTION public.strict_drawer_witness_ready() RETURNS text[]
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,strict_catalog,strict_cash,strict_post,strict_drawer_read,strict_drawer_count,strict_drawer_witness,pg_temp SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
 SELECT CASE WHEN
- strict_drawer_witness.contract_digest()='e03f8177615f8e8c8034aef0edd6de3ce9aaf99ef7153d58d664ae8123a40c27'
+ strict_drawer_witness.contract_digest()='74a61c304c3dfe378be96dfb877c6226d66fb5bc35dc84a11545f04e4217d440'
  AND strict_drawer_witness.prior_pins(false)
  AND (SELECT nspowner=(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)
     FROM pg_namespace WHERE nspname='strict_drawer_witness')

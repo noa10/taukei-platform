@@ -467,7 +467,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,strict_ca
 SELECT CASE WHEN
  strict_catalog.contract_digest()='ebc5139735469226d39d7d32078fb73ad86dd44893f5e878915bfe5f05fffa9c'
  AND strict_cash.contract_digest()='88446d0fbda48ad25412d5f1a06b49a48403b6155c8949cc284bd1f37aea8914'
- AND strict_settle.contract_digest()='997c4135da93d2ba2d24a461a673d94ac6135c820a9310b4eb5a00e6b5b18b02'
+ AND strict_settle.contract_digest()='ca1c5cd738d499695d68b53f5dcb505e32ed9145113789bd84d6c0cd60b6b428'
  AND NOT EXISTS (SELECT FROM pg_namespace n WHERE n.nspname IN ('strict_catalog','strict_cash','strict_settle')
   AND (n.nspowner<>(SELECT relowner FROM pg_class WHERE oid='public.installations'::regclass)
     OR has_schema_privilege('taukei_app',n.oid,'USAGE,CREATE')))

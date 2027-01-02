@@ -15,7 +15,7 @@ import { APP_GUARD } from "@nestjs/core";
 import { AuthController } from "./auth.controller";
 import { AuthGuard } from "./auth.guard";
 import { AuthService } from "./auth.service";
-import { APP_CONFIG, staffCatalogEnabled, syntheticIntegratedEnabled, syntheticShiftCloseEnabled, strictCatalogEnabled, strictCatalogCashEnabled, strictCatalogPrepareEnabled, strictCatalogSettlementEnabled, strictCatalogPostingEnabled, strictCatalogDrawerReadEnabled, strictCatalogDrawerCountEnabled, strictCatalogDrawerWitnessEnabled, loadConfig } from "./config";
+import { APP_CONFIG, staffCatalogEnabled, practiceKitchenEnabled, syntheticIntegratedEnabled, syntheticShiftCloseEnabled, strictCatalogEnabled, strictCatalogCashEnabled, strictCatalogPrepareEnabled, strictCatalogSettlementEnabled, strictCatalogPostingEnabled, strictCatalogDrawerReadEnabled, strictCatalogDrawerCountEnabled, strictCatalogDrawerWitnessEnabled, loadConfig } from "./config";
 import { DatabaseService } from "./database.service";
 import { KitchenController, KitchenFeed } from "./kitchen.controller";
 import { HealthController } from "./health.controller";
@@ -26,7 +26,9 @@ import { SalesService } from "./sales.service";
 
 @Module({
   // The qualification station cannot submit a quote to the legacy cash routes.
-  controllers: strictCatalogDrawerWitnessEnabled ? [StrictCatalogDrawerWitnessController, HealthController] : strictCatalogDrawerCountEnabled ? [StrictCatalogDrawerCountController, HealthController] : strictCatalogDrawerReadEnabled ? [StrictCatalogDrawerReadController, HealthController] : strictCatalogPostingEnabled ? [StrictCatalogPostingController, HealthController] : strictCatalogSettlementEnabled ? [StrictCatalogSettlementController, HealthController] : strictCatalogPrepareEnabled ? [StrictCatalogPrepareController, HealthController] : strictCatalogCashEnabled ? [StrictCatalogCashController, HealthController] : strictCatalogEnabled ? [StrictCatalogController, HealthController] : staffCatalogEnabled
+  controllers: strictCatalogDrawerWitnessEnabled ? [StrictCatalogDrawerWitnessController, HealthController] : strictCatalogDrawerCountEnabled ? [StrictCatalogDrawerCountController, HealthController] : strictCatalogDrawerReadEnabled ? [StrictCatalogDrawerReadController, HealthController] : strictCatalogPostingEnabled ? [StrictCatalogPostingController, HealthController] : strictCatalogSettlementEnabled ? [StrictCatalogSettlementController, HealthController] : strictCatalogPrepareEnabled ? [StrictCatalogPrepareController, HealthController] : strictCatalogCashEnabled ? [StrictCatalogCashController, HealthController] : strictCatalogEnabled ? [StrictCatalogController, HealthController] : practiceKitchenEnabled
+    ? [KitchenController, AuthController, HealthController]
+    : staffCatalogEnabled
     ? [CatalogController, HealthController, ...(syntheticIntegratedEnabled ? [AuthController, KitchenController, ReportsController, ReceiptCheckoutController, ...(syntheticShiftCloseEnabled() ? [SyntheticShiftCloseController] : [])] : [])]
     : [TableController, CashController, HealthController, KitchenController, AuthController, SalesController, ReportsController],
   providers: [
@@ -34,7 +36,7 @@ import { SalesService } from "./sales.service";
     { provide: APP_GUARD, useClass: AuthGuard },
     DatabaseService,
     AuthService,
-    ...(strictCatalogEnabled ? [] : staffCatalogEnabled ? (syntheticIntegratedEnabled ? [KitchenFeed, ReportsService, SalesService] : []) : [KitchenFeed, ReportsService, SalesService]),
+    ...(strictCatalogEnabled ? [] : practiceKitchenEnabled ? [KitchenFeed] : staffCatalogEnabled ? (syntheticIntegratedEnabled ? [KitchenFeed, ReportsService, SalesService] : []) : [KitchenFeed, ReportsService, SalesService]),
   ],
   exports: [APP_CONFIG, DatabaseService],
 })

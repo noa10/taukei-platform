@@ -362,10 +362,10 @@ one digest:
 
 | Profile | `TAUKEI_STAFF_CATALOG` | `TAUKEI_CASH_LAB` | `TAUKEI_OPENING_EVIDENCE` | `TAUKEI_SYNTHETIC_INTEGRATED` | `practice_cash` digest |
 | --- | --- | --- | --- | --- | --- |
-| Central baseline | `enabled` | `synthetic` | unset | unset | `8814d03caff25a7d9b15c6e8f12890b729f46db98fd5d4c1e007b5b6ed05420b` |
-| Central opening | `enabled` | `synthetic` | `enabled` | unset | `03a3bcbdefbb28513450e66045bc8ff91cdd322738575e39af8c4d189d953558` |
-| Integrated baseline | `enabled` | `synthetic` | unset | `enabled` | `97ad37ca1dfa64164be41ab220d02d8f1c06df56cd849bd402c706edb4d06325` |
-| Integrated opening | `enabled` | `synthetic` | `enabled` | `enabled` | `e1a4cb11f08895ca5e790db6bb6a49475e727e7e5123a40c2a6055b1874449e3` |
+| Central baseline | `enabled` | `synthetic` | unset | unset | `4ba01e34ee01ad5987ee33189b570ca6a4d19401e29157857e804b48fa49f46a` |
+| Central opening | `enabled` | `synthetic` | `enabled` | unset | `33b9b4dd97e7abb5390f4b77401da45a8339b001f7241551ed27d5cb8776dd9f` |
+| Integrated baseline | `enabled` | `synthetic` | unset | `enabled` | `1fd0e5c579993edb6b73693edd0fba3e4d70f21035bbaa22ae86584b91b88cec` |
+| Integrated opening | `enabled` | `synthetic` | `enabled` | `enabled` | `2533ee1b58b381e0fb940a2dd6e28b966be7243713451abbd629e1f6c629598c` |
 | Integrated no-practice | `enabled` | unset | unset | `enabled` | none (no `practice_cash` function or grant) |
 
 `tests/opening-profile-matrix.sh` exercises all four practice profiles on fresh

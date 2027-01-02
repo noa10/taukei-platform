@@ -72,8 +72,12 @@ ROLLBACK;
 SQL
 
 # Optional integration check against this script's disposable cluster only.
+if [[ ${KITCHEN_API_TEST:-} == yes && ${CASH_BROWSER_TEST:-} != yes ]]; then
+  echo "CASH_BROWSER_TEST=yes is required when KITCHEN_API_TEST=yes" >&2
+  exit 2
+fi
 if [[ ${CATALOG_TLS_TEST:-} != yes ]]; then
-  for flag in PRICE_BROWSER_TEST CASH_BROWSER_TEST GUEST_BROWSER_TEST STATION_BROWSER_TEST STATION_FLUTTER_TEST; do
+  for flag in PRICE_BROWSER_TEST CASH_BROWSER_TEST GUEST_BROWSER_TEST STATION_BROWSER_TEST STATION_FLUTTER_TEST KITCHEN_API_TEST; do
     if [[ ${!flag:-} == yes ]]; then
       echo "CATALOG_TLS_TEST=yes is required when $flag=yes" >&2
       exit 2
@@ -649,6 +653,14 @@ JS
   psql -XAt -v ON_ERROR_STOP=1 -c "SELECT t FROM api_kitchen_tickets('central','pos.example.org','clerk',$clerkver,NULL,now()) t WHERE t->>'stage'='queued'" >"$dir/ticket"
   psql -XAt -v ON_ERROR_STOP=1 -v rid=00000000-0000-4000-8000-000000000058 -v pin="$TAUKEI_MTLS_PINS" -f tests/practice-authority.sql >"$dir/second"
   node tests/practice-mixed.mjs "$dir" "$rid"
+  # Capture the existing second sale's original queued snapshot; do not make a
+  # fourth sale or another open shift for late dispatch.
+  late_rid=00000000-0000-4000-8000-000000000058
+  late_receipt=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT result->>'receiptId' FROM practice_receipts WHERE request_id='$late_rid'")
+  late_order=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT (result->>'orderId')::uuid FROM practice_receipts WHERE request_id='$late_rid'")
+  late_number=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT order_number FROM orders WHERE id='$late_order'")
+  mkdir -p "$dir/late"
+  cp "$dir/ticket" "$dir/late/ticket"
   # One plain rice and one with egg. Replay the same tender after losing the response.
   endpoint=/quote
   printf '%s' '{"requestId":"00000000-0000-4000-8000-000000000059","shiftId":"morning","items":[{"productId":"rice","quantity":1,"modifiers":[]},{"productId":"rice","quantity":1,"modifiers":["egg"]}]}' >"$dir/body"
@@ -678,6 +690,25 @@ JS
       sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT worker_complete_event(id,'test') FROM worker_claim_events('central','test',1)") || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
       [[ $sql_result == t ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
     done
+    if [[ $stage == queued ]]; then
+      # The second ticket is now preparing; dispatch must retain its original
+      # queued publication and claim exactly once, never the advanced ticket.
+      [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT stage||'|'||revision FROM kitchen_tickets WHERE order_id='$late_order'") == preparing\|2 ]]
+      psql -XAt -v ON_ERROR_STOP=1 -v rid="$late_rid" -v pin="$TAUKEI_MTLS_PINS" -f tests/practice-authority.sql >"$dir/late/authority"
+      endpoint=/dispatch
+      printf '{"requestId":"%s","shiftId":"morning","receiptId":"%s"}' "$late_rid" "$late_receipt" >"$dir/body"
+      expect_status 200 till pos.example.org
+      cp "$dir/resp" "$dir/late/claimed"
+      psql -XAt -v ON_ERROR_STOP=1 -c "SELECT jsonb_object_agg(kind,attempt) FROM practice_attempts WHERE request_id='$late_rid'" >"$dir/late/persisted-attempts"
+      node tests/practice-late.mjs "$dir/late" morning
+      jq -e --arg receipt "$late_receipt" --arg number "$late_number" '.ticket.stage=="queued" and .ticket.revision==1 and .ticket.orderNumber==$number and .ticket.items[0].name=="Rice" and .sale.receiptId==$receipt and (.attempts|length)==2' "$dir/resp" >/dev/null
+      [[ $(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT count(claimed_at)||'|'||(SELECT count(*) FROM practice_attempts WHERE request_id='$late_rid') FROM station_print_pairs WHERE request_id='$late_rid'") == 1\|2 ]]
+      psql -XAt -v ON_ERROR_STOP=1 -f tests/practice-state.sql >"$dir/late/before-replay"
+      expect_status 409 till pos.example.org
+      psql -XAt -v ON_ERROR_STOP=1 -f tests/practice-state.sql >"$dir/late/after-replay"
+      cmp "$dir/late/before-replay" "$dir/late/after-replay"
+      echo "Queued print pair claimed after kitchen advanced to preparing"
+    fi
   done
   sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM kitchen_tickets WHERE stage='ready'") || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
   [[ $sql_result == 3 ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
@@ -704,7 +735,7 @@ JS
   dispatch_body "$receipt"
   expect_status 403 till pos.example.org
   sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT count(*),count(claimed_at) FROM station_print_pairs') || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
-  [[ $sql_result == '3|1' ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
+  [[ $sql_result == '3|2' ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
   # The inactive-owner close test rotates the session. Exercise both guards.
   cp "$dir/reviewer" "$dir/h"
   inspection receipt "$paper_receipt" complete 401
@@ -766,4 +797,17 @@ JS
   sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT result FROM practice_receipts WHERE request_id='$paid_request'") || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
   [[ $sql_result == "$(cat "$dir/paid-record")" ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
   echo "Practice concurrency, cleanup failure, late denial and settled receipt readback verified without control changes"
+
+  if [[ ${KITCHEN_API_TEST:-} == yes ]]; then
+    kitchen_order=$(psql -XAtc "SELECT (pr.result->>'orderId')::uuid FROM practice_receipts pr JOIN outbox_events e ON e.order_id=(pr.result->>'orderId')::uuid AND e.revision=1 AND e.status='pending' JOIN kitchen_tickets k ON k.order_id=e.order_id AND k.revision=0 AND k.stage IS NULL WHERE pr.request_id='$paid_request'")
+    [[ -n $kitchen_order ]]
+    psql -XAt -v ON_ERROR_STOP=1 -c "SELECT jsonb_build_object('stage',stage,'revision',revision,'eventId',event_id) FROM kitchen_tickets WHERE order_id='$kitchen_order'" | jq -e '.stage==null and .revision==0 and .eventId==null' >/dev/null
+    stop_child "$api"
+    api=
+    start_child api env NODE_ENV=test TAUKEI_CASH_LAB=synthetic TAUKEI_PRACTICE_KITCHEN=enabled AUTH_COOKIE_SECURE=true node apps/api/dist/main.js >"$dir/kitchen.log" 2>&1
+    for i in {1..50}; do grep -q api_started "$dir/kitchen.log" && break; sleep .1; done
+    grep -q api_started "$dir/kitchen.log"
+    DATABASE_URL='postgresql://wrong@localhost/wrong?host=/nonexistent' PGPORT=6543 INSTALLATION_ID=wrong TAUKEI_STAFF_CATALOG=disabled timeout -k 5 30 node tests/practice-kitchen.mjs "$dir" "$PORT" "$kitchen_order"
+    echo "Synthetic TLS kitchen profile and event stream verified"
+  fi
 fi

@@ -881,7 +881,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,strict_ca
 SELECT CASE WHEN
  strict_catalog.contract_digest()='ebc5139735469226d39d7d32078fb73ad86dd44893f5e878915bfe5f05fffa9c'
  AND strict_cash.contract_digest()='88446d0fbda48ad25412d5f1a06b49a48403b6155c8949cc284bd1f37aea8914'
- AND strict_post.contract_digest()='e0bdbca821e41f46be77907fb61a42031fd4bc0a7ca661885457faf110b9f4d2'
+ AND strict_post.contract_digest()='91b2df4ee6f22977328eea3f298f06f65c55a787baf60d184870acf7ec21ef4f'
  -- Protect direct runtime entry too, not just the HTTP guardedQuery check.
  AND (SELECT count(*) FROM pg_proc p WHERE p.oid IN (to_regprocedure('public.strict_post_ready()'),
     to_regprocedure('public.strict_post_command(text,text,text,integer,text,bigint,text,jsonb)'))

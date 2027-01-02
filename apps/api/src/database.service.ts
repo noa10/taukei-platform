@@ -1,7 +1,7 @@
 import { ApiProblem } from "./errors";
 import { Inject, Injectable, OnModuleDestroy } from "@nestjs/common";
 import { Pool, PoolClient, QueryResultRow } from "pg";
-import { APP_CONFIG, staffCatalogEnabled, practiceCashEnabled, syntheticIntegratedEnabled, openingEvidenceEnabled, strictCatalogEnabled, strictCatalogActive, strictCatalogCashEnabled, strictCatalogCashActive, strictCatalogPrepareEnabled, strictCatalogPrepareActive, strictCatalogSettlementEnabled, strictCatalogSettlementActive, strictCatalogPostingEnabled, strictCatalogPostingActive, strictCatalogDrawerReadEnabled, strictCatalogDrawerReadActive, strictCatalogDrawerCountEnabled, strictCatalogDrawerCountActive, strictCatalogDrawerWitnessEnabled, strictCatalogDrawerWitnessActive, AppConfig } from "./config";
+import { APP_CONFIG, staffCatalogEnabled, practiceCashEnabled, practiceKitchenEnabled, practiceKitchenActive, syntheticIntegratedEnabled, openingEvidenceEnabled, strictCatalogEnabled, strictCatalogActive, strictCatalogCashEnabled, strictCatalogCashActive, strictCatalogPrepareEnabled, strictCatalogPrepareActive, strictCatalogSettlementEnabled, strictCatalogSettlementActive, strictCatalogPostingEnabled, strictCatalogPostingActive, strictCatalogDrawerReadEnabled, strictCatalogDrawerReadActive, strictCatalogDrawerCountEnabled, strictCatalogDrawerCountActive, strictCatalogDrawerWitnessEnabled, strictCatalogDrawerWitnessActive, AppConfig } from "./config";
 
 @Injectable()
 export class DatabaseService implements OnModuleDestroy {
@@ -68,6 +68,7 @@ export class DatabaseService implements OnModuleDestroy {
   }
 
   async ready(client?: PoolClient): Promise<boolean> {
+    if (practiceKitchenEnabled ? !practiceKitchenActive() : process.env.TAUKEI_PRACTICE_KITCHEN !== undefined) return false;
     if (strictCatalogEnabled ? !strictCatalogActive() : process.env.TAUKEI_STRICT_CATALOG !== undefined) return false;
     if (strictCatalogCashEnabled ? !strictCatalogCashActive() : process.env.TAUKEI_STRICT_CATALOG_CASH !== undefined) return false;
     if (strictCatalogPrepareEnabled ? !strictCatalogPrepareActive() : process.env.TAUKEI_STRICT_CATALOG_PREPARE !== undefined) return false;
@@ -87,11 +88,11 @@ export class DatabaseService implements OnModuleDestroy {
     // the flag combination selects the one digest derived from reviewed SQL.
     const practiceDigest = syntheticIntegratedEnabled
       ? (openingEvidenceEnabled
-        ? "e1a4cb11f08895ca5e790db6bb6a49475e727e7e5123a40c2a6055b1874449e3"
-        : "97ad37ca1dfa64164be41ab220d02d8f1c06df56cd849bd402c706edb4d06325")
+        ? "2533ee1b58b381e0fb940a2dd6e28b966be7243713451abbd629e1f6c629598c"
+        : "1fd0e5c579993edb6b73693edd0fba3e4d70f21035bbaa22ae86584b91b88cec")
       : (openingEvidenceEnabled
-        ? "03a3bcbdefbb28513450e66045bc8ff91cdd322738575e39af8c4d189d953558"
-        : "8814d03caff25a7d9b15c6e8f12890b729f46db98fd5d4c1e007b5b6ed05420b");
+        ? "33b9b4dd97e7abb5390f4b77401da45a8339b001f7241551ed27d5cb8776dd9f"
+        : "4ba01e34ee01ad5987ee33189b570ca6a4d19401e29157857e804b48fa49f46a");
     const baselineRequired = [
       ...(syntheticIntegratedEnabled ? ["public.synthetic_site_ready()"] : []),
       ...(syntheticClose ? ["public.synthetic_shift_close(text,text,text,integer,text,timestamptz,text,uuid,integer)"] : []),
@@ -172,27 +173,27 @@ export class DatabaseService implements OnModuleDestroy {
               ,('strict_prepare','contract_digest','','text',false,false,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_prepare, pg_temp','55bc44c33965688f408622c37258ebf30f43a6ea283d353cd67dcf24b67c0520')
               ` : ""}
               ${strictCatalogSettlementEnabled ? `
-              ,('public','strict_settle_ready','','text[]',true,true,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_settle, pg_temp','ee01ab87ec2a00bbcf381532aa15c1456a205450a6be0c46c03796c492e34bf1')
+              ,('public','strict_settle_ready','','text[]',true,true,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_settle, pg_temp','899833f50481efc68846eb89e2e9cec138ae9a811ad8985656065043eb6082b9')
               ,('public','strict_settle_command','text, text, text, integer, text, bigint, text, jsonb','jsonb',true,true,'v','plpgsql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_settle, pg_temp','c9974f29acedad2a6cda9dafd233b4add4d6be513a7f69f4d6a8b9422e26f074')
               ,('strict_settle','contract_digest','','text',false,false,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_settle, pg_temp','b897826e0a5fe57e292860c4548120a86496e4081a1d0a6235c339e5b3417741')
               ` : ""}
               ${strictCatalogPostingEnabled || strictCatalogDrawerReadEnabled || strictCatalogDrawerCountEnabled || strictCatalogDrawerWitnessEnabled ? `
-              ,('public','strict_post_ready','','text[]',true,${strictCatalogPostingEnabled},'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, pg_temp','622bb18f793bd99634210e80c9667d31fdbede7f8ee8efde571c82e80458f9a0')
+              ,('public','strict_post_ready','','text[]',true,${strictCatalogPostingEnabled},'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, pg_temp','ea8fde9f54c33f406b40eb21ff0f60fbe93a1cc115c9c8fe6694a8e2091ed7f7')
               ,('public','strict_post_command','text, text, text, integer, text, bigint, text, jsonb','jsonb',true,${strictCatalogPostingEnabled},'v','plpgsql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, pg_temp','edda80dbdc89499451e75f2797d632c6d2486782024c678c2e8072e10ce1a22b')
               ,('strict_post','contract_digest','','text',false,false,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_post, pg_temp','5ad9d44f9c21fb29afc0aa23f854d1c88bd80a25f12c00cefb70f12cd109a793')
               ` : ""}
               ${strictCatalogDrawerReadEnabled || strictCatalogDrawerCountEnabled || strictCatalogDrawerWitnessEnabled ? `
-              ,('public','strict_drawer_read_ready','','text[]',true,${strictCatalogDrawerReadEnabled},'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, strict_drawer_read, pg_temp','60857da7afcd9a23c353c42519b7d1519e39231aaa835b8ba6013abe8614796c')
+              ,('public','strict_drawer_read_ready','','text[]',true,${strictCatalogDrawerReadEnabled},'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, strict_drawer_read, pg_temp','4f71ed48efebceb8ea78ea1bc9cbba540779e67d493fbe5126cad48be9984ee4')
               ,('public','strict_drawer_read_command','text, text, text, integer, text, bigint, text, jsonb','jsonb',true,${strictCatalogDrawerReadEnabled},'v','plpgsql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, strict_drawer_read, pg_temp','e5e04134d7a44e13c18b094f83b707fad8d85b81b12d928b38a3dec16991d685')
               ,('strict_drawer_read','contract_digest','','text',false,false,'s','sql','search_path=pg_catalog, public, strict_drawer_read, pg_temp','4c4ff520a6b0bd420bb567f9a87610385692711ca8e7f015f5abcdd8e6c4fcce')
               ` : ""}
               ${strictCatalogDrawerCountEnabled || strictCatalogDrawerWitnessEnabled ? `
-              ,('public','strict_drawer_count_ready','','text[]',true,${strictCatalogDrawerCountEnabled},'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, strict_drawer_read, strict_drawer_count, pg_temp','50425b72068f7dec225af95306e47f00532d0af1369734a170484a9a9a803e30')
+              ,('public','strict_drawer_count_ready','','text[]',true,${strictCatalogDrawerCountEnabled},'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, strict_drawer_read, strict_drawer_count, pg_temp','165394d0a4bcc3c3eef43d928fa87a7afd1ef0c5aa0ab1d22494fe121a38c2e7')
               ,('public','strict_drawer_count_command','text, text, text, integer, text, bigint, text, jsonb','jsonb',true,${strictCatalogDrawerCountEnabled},'v','plpgsql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, strict_drawer_read, strict_drawer_count, pg_temp','50654565fd227aabc6da317980d506afb5ecb9dc75ac4d1aa49e8b66a07ad0ac')
               ,('strict_drawer_count','contract_digest','','text',false,false,'s','sql','search_path=pg_catalog, public, strict_drawer_count, pg_temp','3d38daf7a9e90cafebf9b19cab9c37837c62177015ce3f59245f371710ad052d')
               ` : ""}
               ${strictCatalogDrawerWitnessEnabled ? `
-              ,('public','strict_drawer_witness_ready','','text[]',true,true,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, strict_drawer_read, strict_drawer_count, strict_drawer_witness, pg_temp','5461918f3ac25c8c76ebe6bb62e5b7591e7e32c2bf19e8be8c2b424c3b38cf3d')
+              ,('public','strict_drawer_witness_ready','','text[]',true,true,'s','sql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, strict_drawer_read, strict_drawer_count, strict_drawer_witness, pg_temp','ce530127ee523d6c67a8db27595c074dbe0ca0d4efd1b0ec5747e78fa35ecd7f')
               ,('public','strict_drawer_witness_command','text, text, text, integer, text, bigint, text, jsonb','jsonb',true,true,'v','plpgsql','search_path=pg_catalog, public, strict_catalog, strict_cash, strict_post, strict_drawer_read, strict_drawer_count, strict_drawer_witness, pg_temp','ebbd5906ea84e76d779aa79d4388e3f76845c5644a726adcc306819b76659789')
               ,('strict_drawer_witness','contract_digest','','text',false,false,'s','sql','search_path=pg_catalog, public, strict_drawer_witness, pg_temp','5238a42059bbfeca18a7ce87151821a859d525a8023f5ff13f671884d4d4af05')
               ` : ""}
