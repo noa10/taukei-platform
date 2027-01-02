@@ -1,45 +1,61 @@
-export type Choice={id:string,name:string,priceSen:number}
-export type Product=Choice & {modifiers:Choice[]}
+export type Choice={id:string,name:string,priceSen:number,available?:boolean}
+export type Product=Choice & {category?:string,modifiers:Choice[]}
 export type Line={productId:string,quantity:number,modifiers:string[]}
 
-const maxLines=50, maxQuantity=99, maxModifiers=10
+export const maxLines=50, maxQuantity=99, maxModifiers=10
 function invalid():never{throw Error("invalid")}
 function record(value:unknown):value is Record<string,unknown>{
   return typeof value==="object"&&value!==null&&!Array.isArray(value)
 }
 function money(value:unknown):value is number{
-  return typeof value==="number"&&Number.isSafeInteger(value)&&value>=0
+  return typeof value==="number"&&Number.isSafeInteger(value)&&value>=0&&value<=2147483647
 }
 function quantityValue(value:unknown):value is number{
   return typeof value==="number"&&Number.isSafeInteger(value)&&value>=1&&value<=maxQuantity
+}
+
+// Estimates are display-only. Only a verified server quote enables tender.
+export function estimateTicket(lines:Line[],products:Product[]){
+  if(lines.length>maxLines)invalid()
+  let totalSen=0
+  const lineTotals=lines.map(line=>{
+    const product=products.find(p=>p.id===line.productId)
+    if(!product||product.available===false||!money(product.priceSen)||!quantityValue(line.quantity)||
+       line.modifiers.length>maxModifiers||new Set(line.modifiers).size!==line.modifiers.length)invalid()
+    let unit=product.priceSen
+    for(const id of line.modifiers){
+      const choice=product.modifiers.find(m=>m.id===id)
+      if(!choice||choice.available===false||!money(choice.priceSen))invalid()
+      unit+=choice.priceSen
+    }
+    const amount=unit*line.quantity
+    totalSen+=amount
+    if(!money(totalSen))invalid()
+    return amount
+  })
+  return {totalSen,lineTotals}
 }
 
 // A restored ticket can only be edited using the same menu and prices it displayed.
 export function verifiedLines(items:unknown,products:Product[],total:number):Line[]{
   if(!Array.isArray(items)||!items.length||items.length>maxLines)invalid()
   const rawItems:unknown[]=items
-  let sum=0
   const lines=rawItems.map(raw=>{
     if(!record(raw))invalid()
-    const id=raw.id,name=raw.name,quantity=raw.quantity,modifiers=raw.modifiers,lineSen=raw.lineSen
+    const {id,name,quantity,modifiers}=raw
     const p=products.find(p=>p.id===id)
-    if(!p||!money(p.priceSen)||p.name!==name||p.priceSen!==raw.priceSen||!Array.isArray(p.modifiers)||
-      !quantityValue(quantity)||
-      !Array.isArray(modifiers)||modifiers.length>maxModifiers)invalid()
-    let unit=p.priceSen
+    if(!p||p.name!==name||p.priceSen!==raw.priceSen||!Array.isArray(p.modifiers)||
+      !quantityValue(quantity)||!Array.isArray(modifiers)||modifiers.length>maxModifiers)invalid()
     const rawModifiers:unknown[]=modifiers
     const selected=rawModifiers.map(rawModifier=>{
       if(!record(rawModifier))invalid()
       const choice=p.modifiers.find(c=>c.id===rawModifier.id)
-      if(!choice||!money(choice.priceSen)||choice.name!==rawModifier.name||choice.priceSen!==rawModifier.priceSen)invalid()
-      unit+=choice.priceSen
+      if(!choice||choice.name!==rawModifier.name||choice.priceSen!==rawModifier.priceSen)invalid()
       return choice.id
     })
-    if(!money(lineSen)||new Set(selected).size!==selected.length||unit*quantity!==lineSen)invalid()
-    sum+=lineSen
-    if(!Number.isSafeInteger(sum))invalid()
     return {productId:p.id,quantity,modifiers:selected}
   })
-  if(!Number.isSafeInteger(total)||total<=0||sum!==total)invalid()
+  const {totalSen,lineTotals}=estimateTicket(lines,products)
+  if(total<=0||totalSen!==total||rawItems.some((raw,i)=>!record(raw)||raw.lineSen!==lineTotals[i]))invalid()
   return lines
 }

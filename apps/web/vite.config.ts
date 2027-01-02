@@ -38,8 +38,36 @@ export function validateProxyEnvironment(
   return {target,installation}
 }
 
-export default defineConfig(({command})=>{
-  const build={build:{target:"es2022",rollupOptions:{input:["index.html","kitchen.html","manager.html","station.html","prices.html"]}}}
+export const SYNTHETIC_TEST_MODE="synthetic-test"
+export const SYNTHETIC_TEST_SITE="bakaris-synthetic"
+export const SYNTHETIC_TEST_HOST="pos.bakaris-synthetic.test"
+
+export function syntheticBuildDefines(command:string,mode:string,env:NodeJS.ProcessEnv):Record<string,string> {
+  const site=env.VITE_TAUKEI_INSTALLATION_ID?.trim()
+  const host=env.VITE_TAUKEI_STAFF_HOST?.trim()
+  const testRequested=mode===SYNTHETIC_TEST_MODE||env.TAUKEI_TEST_SYNTHETIC_STAFF==="enabled"
+  if(testRequested){
+    if(command!=="build"||mode!==SYNTHETIC_TEST_MODE||env.TAUKEI_TEST_SYNTHETIC_STAFF!=="enabled"
+      ||site!==SYNTHETIC_TEST_SITE||host!==SYNTHETIC_TEST_HOST||env.VITE_TAUKEI_MANAGER_MODE?.trim()!=="read-only")
+      throw new Error("Synthetic staff builds require mode synthetic-test, TAUKEI_TEST_SYNTHETIC_STAFF=enabled, installation bakaris-synthetic, host pos.bakaris-synthetic.test and manager mode read-only.")
+    return {
+      __TAUKEI_TEST_SYNTHETIC_STAFF__:"true",
+      __TAUKEI_TEST_SYNTHETIC_SITE__:JSON.stringify(SYNTHETIC_TEST_SITE),
+      __TAUKEI_TEST_SYNTHETIC_HOST__:JSON.stringify(SYNTHETIC_TEST_HOST),
+    }
+  }
+  if(site===SYNTHETIC_TEST_SITE||host===SYNTHETIC_TEST_HOST)
+    throw new Error("Refusing to build the synthetic staff identity outside the test-only synthetic-test mode.")
+  return {
+    __TAUKEI_TEST_SYNTHETIC_STAFF__:"false",
+    __TAUKEI_TEST_SYNTHETIC_SITE__:'""',
+    __TAUKEI_TEST_SYNTHETIC_HOST__:'""',
+  }
+}
+
+export default defineConfig(({command,mode})=>{
+  const define=syntheticBuildDefines(command,mode,process.env)
+  const build={define,build:{target:"es2022",rollupOptions:{input:["index.html","kitchen.html","manager.html","station.html","prices.html","shift.html"]}}}
   if(command==="build")return build
   const target=validateProxyEnvironment(process.env.TAUKEI_API_TARGET,process.env.VITE_TAUKEI_INSTALLATION_ID).target
   const proxy={"/api":{target,changeOrigin:true}}

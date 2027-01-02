@@ -189,7 +189,7 @@ export function createCashierApi(options:ApiClientOptions={}):CashierApi {
     },
 
     async getCheckout(staffToken,checkoutId,signal) {
-      return request(`/api/v1/checkouts/${encodeURIComponent(checkoutId)}`,{method:"GET"},staffToken,signal,async response=>{
+      return request(`/api/v1/checkouts/${encodeURIComponent(checkoutId)}`,{method:"GET",cache:"no-store"},staffToken,signal,async response=>{
         if(response.status===200)return readSale(response)
         if(response.ok)throw new CashierApiError({kind:"invalid-response",message:"Unexpected receipt status. Ask a manager to reconcile."})
         const failure=await readFailure(response)

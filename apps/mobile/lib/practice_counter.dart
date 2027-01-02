@@ -2,19 +2,92 @@ import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
+import 'opening.dart';
 import 'station.dart';
 
 const practiceEnabled =
     String.fromEnvironment('TAUKEI_CASH_LAB') == 'synthetic';
 
-String money(int sen) => 'RM ${(sen / 100).toStringAsFixed(2)}';
+String decimal(int sen) =>
+    '${sen ~/ 100}.${(sen % 100).toString().padLeft(2, '0')}';
+String money(int sen) => 'RM ${decimal(sen)}';
 
+class _Line {
+  _Line(this.product);
+  final MenuProduct product;
+  int quantity = 1;
+  final selected = <String>{};
+  Iterable<MenuOption> get options =>
+      product.options.where((o) => selected.contains(o.id));
+  bool matches(dynamic raw) {
+    if (raw is! Map ||
+        raw['id'] != product.item.id ||
+        raw['name'] != product.item.name ||
+        raw['quantity'] is! int ||
+        raw['quantity'] != quantity ||
+        raw['priceSen'] is! int ||
+        raw['priceSen'] != product.item.price ||
+        raw['lineSen'] is! int ||
+        raw['lineSen'] != subtotal) {
+      return false;
+    }
+    final mods = raw['modifiers'];
+    final remaining = {for (final o in options) o.id: o};
+    if (mods is! List || mods.length != selected.length) return false;
+    for (final m in mods) {
+      if (m is! Map) return false;
+      final o = remaining.remove(m['id']);
+      if (o == null ||
+          m['name'] != o.name ||
+          m['priceSen'] is! int ||
+          m['priceSen'] != o.price) {
+        return false;
+      }
+    }
+    return remaining.isEmpty;
+  }
+
+  int get subtotal =>
+      quantity *
+      options.fold<int>(product.item.price, (sum, o) => sum + o.price);
+  Map<String, dynamic> get request => {
+    'productId': product.item.id,
+    'quantity': quantity,
+    'modifiers': selected.toList(),
+  };
+}
+
+const _pendingTable =
+    'CREATE TABLE pending(slot INTEGER PRIMARY KEY CHECK(slot=1), request TEXT NOT NULL, origin TEXT NOT NULL, site TEXT NOT NULL, shift TEXT NOT NULL, total INTEGER NOT NULL, tender INTEGER NOT NULL)';
+const _openingTableV1 =
+    'CREATE TABLE pending_opening(slot INTEGER PRIMARY KEY CHECK(slot=1), origin TEXT NOT NULL, site TEXT NOT NULL, shift TEXT NOT NULL, opening INTEGER NOT NULL)';
+const _openingTable =
+    'CREATE TABLE pending_opening(slot INTEGER PRIMARY KEY CHECK(slot=1), origin TEXT NOT NULL, site TEXT NOT NULL, shift TEXT NOT NULL, opening INTEGER NOT NULL, attempt TEXT NOT NULL)';
+
+/// Versioned practice journal. Upgrades are additive and run inside the
+/// sqflite version transaction, so a failed migration leaves the previous
+/// version and every pending sale or legacy opening row byte-for-byte intact.
 Future<Database> openPracticeJournal() => openDatabase(
   'taukei-practice.db',
-  version: 1,
-  onCreate: (db, version) => db.execute(
-    'CREATE TABLE pending(slot INTEGER PRIMARY KEY CHECK(slot=1), request TEXT NOT NULL, origin TEXT NOT NULL, site TEXT NOT NULL, shift TEXT NOT NULL, total INTEGER NOT NULL, tender INTEGER NOT NULL)',
-  ),
+  version: 4,
+  onCreate: (db, version) async {
+    await db.execute(_pendingTable);
+    await db.execute(_openingTable);
+    await db.execute(openingIntentTable);
+  },
+  onUpgrade: (db, oldVersion, newVersion) async {
+    if (oldVersion < 2) {
+      await db.execute(_openingTableV1);
+    }
+    if (oldVersion < 3) {
+      await db.execute(
+        "ALTER TABLE pending_opening ADD COLUMN attempt TEXT NOT NULL DEFAULT ''",
+      );
+    }
+    if (oldVersion < 4) {
+      await db.execute(openingIntentTable);
+    }
+  },
 );
 
 class PracticeCounter extends StatefulWidget {
@@ -24,7 +97,11 @@ class PracticeCounter extends StatefulWidget {
     this.menu, {
     super.key,
     this.journal,
+    this.now,
+    this.isCurrent,
   });
+  final DateTime Function()? now;
+  final bool Function()? isCurrent;
   final Database? journal;
   final StationClient station;
   final String staff;
@@ -38,11 +115,27 @@ class _CounterState extends State<PracticeCounter>
   @override
   bool get wantKeepAlive => true;
   final shift = TextEditingController();
+  final opening = TextEditingController();
+  bool showOpening = false;
+  bool reconciling = false;
+  bool legacyOpeningHold = false;
+  bool openingChecked = false;
+  bool openingScopeVerified = false;
+  bool pendingRecoveryAllowed = false;
+  bool pendingDetailsAuthorized = false;
+  OpeningRecord? openingRecord;
+  bool get current => mounted && (widget.isCurrent?.call() ?? true);
+  bool get checkoutAllowed =>
+      openingScopeVerified &&
+      openingChecked &&
+      (openingRecord?.enablesCheckout ?? false);
   final tender = TextEditingController();
-  final quantities = <String, int>{};
-  final extras = <String, Set<String>>{};
+  late List<MenuProduct> menu = widget.menu;
+  final lines = <_Line>[];
+  String? category;
   String message = '';
   String? quote;
+  late DateTime expires;
   int total = 0;
   bool busy = true;
   bool ready = false;
@@ -62,96 +155,428 @@ class _CounterState extends State<PracticeCounter>
   @override
   void dispose() {
     shift.dispose();
+    opening.dispose();
     tender.dispose();
     super.dispose();
   }
 
   Future<void> load() async {
+    ready = false;
+    openingChecked = false;
+    openingScopeVerified = false;
+    pendingRecoveryAllowed = false;
+    pendingDetailsAuthorized = false;
+    openingRecord = null;
+    legacyOpeningHold = false;
     try {
-      final rows = await (await database).query('pending');
-      if (!mounted) return;
-      pending = rows.firstOrNull;
+      final db = await database;
+      final records = await db.transaction(
+        (txn) async => (
+          await txn.query('pending'),
+          await txn.query('pending_opening'),
+          await txn.query('opening_intent'),
+        ),
+      );
+      if (!current) return;
       final profile = widget.station.profile;
-      if (pending != null &&
-          (pending!['site'] != profile.installation ||
-              pending!['origin'] != profile.origin.host)) {
-        message =
-            'Pending ticket belongs to another station. Contact your manager.';
+      pending = records.$1.singleOrNull;
+      if (records.$1.length > 1) throw const FormatException('Invalid journal');
+      if (records.$3.isNotEmpty) {
+        final record = OpeningRecord.decode(records.$3.single['record']);
+        if (record.origin != profile.origin.host ||
+            record.scope.installationId != profile.installation) {
+          message = 'Manager reconciliation required. Opening and checkout are blocked.';
+          return;
+        }
+        openingRecord = record;
+      }
+      // A pending sale always has priority, but do not disclose its local
+      // details before current authorization. A legacy unbound sale can
+      // recover only through the authoritative receipt, never through locally
+      // inferred actor/device identity.
+      if (pending != null) {
+        if (pending!['site'] != profile.installation ||
+            pending!['origin'] != profile.origin.host ||
+            pending!['shift'] is! String ||
+            pending!['request'] is! String ||
+            pending!['total'] is! int ||
+            pending!['tender'] is! int ||
+            (openingRecord != null &&
+                pending!['shift'] != openingRecord!.intent.shiftId)) {
+          message =
+              'Manager reconciliation required. Pending records remain held.';
+          return;
+        }
+        ready = await authorizePendingSale();
+        return;
+      }
+      resetOpeningForm();
+      if (records.$2.isNotEmpty) {
+        legacyOpeningHold = true;
+        ready = true;
+        message = 'Legacy opening has no verified staff or device binding. Contact your manager. Do not retry or collect cash.';
+        return;
+      }
+      if (openingRecord == null) {
+        ready = true;
         return;
       }
       ready = true;
-    } on Exception {
-      message = 'Cannot check pending sales. Contact your manager.';
+      // Restart and re-entry are lookup-only. Never repeat the opening or
+      // manufacture a fence in response to a lost reply.
+      await checkOpening(loadMenu: true);
+    } catch (_) {
+      message = 'Cannot check opening or pending sales. Contact your manager.';
     } finally {
-      if (mounted) {
-        setState(() {
-          busy = false;
-        });
+      if (current) {
+        setState(() => busy = false);
       }
     }
   }
 
+  Future<bool> authorizePendingSale() async {
+    final row = pending;
+    pendingRecoveryAllowed = false;
+    pendingDetailsAuthorized = false;
+    if (row == null || !current) return false;
+    try {
+      final db = await database;
+      final record = openingRecord;
+      // The current durable rows must still match the view before we issue
+      // even a receipt read or an explicitly requested closure.
+      final unchanged = await db.transaction((txn) async {
+        final sale = (await txn.query('pending')).singleOrNull;
+        final openingRow = (await txn.query('opening_intent')).singleOrNull;
+        return sale != null &&
+            sale.length == row.length &&
+            row.entries.every((e) => sale[e.key] == e.value) &&
+            (record == null
+                ? openingRow == null
+                : openingRow?['record'] == record.encode());
+      });
+      if (!current || !unchanged) throw StateError('Journal changed');
+      if (record == null) {
+        // Authenticates site/outlet only. Never authorizes a new opening or
+        // local sale disclosure; details appear only on exact receipt result.
+        await widget.station.menu(widget.staff);
+      } else {
+        if (row['shift'] != record.intent.shiftId) {
+          throw StateError('Wrong shift');
+        }
+        final scope = await widget.station.openingScope(widget.staff);
+        if (!record.sameBinding(scope)) throw StateError('Wrong scope');
+        if (!current) return false;
+        pendingDetailsAuthorized = true;
+      }
+      if (!current) return false;
+      pendingRecoveryAllowed = true;
+      return true;
+    } catch (_) {
+      receipt = null;
+      closed = false;
+      confirming = false;
+      message = 'Manager reconciliation required. Pending records remain held.';
+      return false;
+    }
+  }
+
   Future<void> run(Future<void> Function() operation) async {
-    if (busy || !ready) return;
+    if (busy || !ready || !current) return;
     setState(() {
       busy = true;
       message = '';
     });
     try {
       await operation();
-    } on Exception {
-      if (!mounted) return;
-      message = pending == null
-          ? 'Could not verify this ticket. Check the shift and connection.'
-          : 'Payment unconfirmed. Check the original receipt before collecting again.';
+    } catch (_) {
+      if (!current) return;
+      if (pending == null) {
+        openingChecked = false;
+        openingScopeVerified = false;
+        shift.clear();
+        opening.clear();
+        quote = null;
+        tender.clear();
+        message = 'Could not verify this ticket or opening. Check the original record.';
+      } else {
+        message = 'Payment unconfirmed. Check the original receipt before collecting again.';
+      }
     } finally {
-      if (mounted) {
-        setState(() {
-          busy = false;
-        });
+      if (current) {
+        setState(() => busy = false);
       }
     }
   }
 
-  int subtotal(MenuProduct product) {
-    final selected = extras[product.item.id];
-    final unit = product.options
-        .where((option) => selected?.contains(option.id) == true)
-        .fold(product.item.price, (sum, option) => sum + option.price);
-    return unit * (quantities[product.item.id] ?? 0);
+  Future<bool> reserveSale(Database db, Map<String, Object?> record) =>
+      db.transaction((txn) async {
+        final expected = openingRecord;
+        if (!current ||
+            !checkoutAllowed ||
+            expected == null ||
+            record['shift'] != expected.intent.shiftId ||
+            (await txn.query('pending', limit: 1)).isNotEmpty ||
+            !await OpeningStore.saleAllowed(txn, expected)) {
+          return false;
+        }
+        await txn.insert('pending', record);
+        return true;
+      });
+
+  int get estimate => lines.fold(0, (sum, line) => sum + line.subtotal);
+
+  Future<void> openShift() async {
+    if (openingRecord != null || legacyOpeningHold || pending != null) return;
+    final id = shift.text.trim();
+    if (!RegExp(r'^[a-zA-Z0-9_-]{1,100}$').hasMatch(id)) {
+      message = 'Enter a valid shift ID.';
+      return;
+    }
+    if (!RegExp(r'^[0-9]{1,8}$').hasMatch(opening.text)) {
+      message = 'Enter whole sen from 0 to 99999999.';
+      return;
+    }
+    final sen = int.parse(opening.text);
+    final db = await database;
+    final store = OpeningStore(db);
+    // Check existing obligations before even asking for a new scope.
+    final occupied = await db.transaction(
+      (txn) async =>
+          (await txn.query('pending', limit: 1)).isNotEmpty ||
+          (await txn.query('pending_opening', limit: 1)).isNotEmpty ||
+          (await txn.query('opening_intent', limit: 1)).isNotEmpty,
+    );
+    if (!current) return;
+    if (occupied) {
+      ready = false;
+      message = 'Journal changed. Sign in again to check pending records.';
+      return;
+    }
+    final OpeningScope scope;
+    try {
+      scope = await widget.station.openingScope(widget.staff);
+    } catch (_) {
+      message = 'Opening scope unavailable. Check access before attempting an opening.';
+      return;
+    }
+    if (!current) return;
+    final intent = OpeningIntent.create(id, sen);
+    final record = OpeningRecord.pending(
+      profile: widget.station.profile,
+      scope: scope,
+      intent: intent,
+    );
+    try {
+      if (!await store.reserve(record)) {
+        ready = false;
+        message = 'Journal changed. Sign in again to check pending records.';
+        return;
+      }
+      // A durable readback is required before the first POST. If the view
+      // locks or another actor changes the journal, leave the intent held.
+      if ((await store.read())?.encode() != record.encode()) {
+        throw StateError('Opening record changed');
+      }
+    } catch (_) {
+      ready = false;
+      message = 'Cannot verify opening journal. Sign in again to check pending records.';
+      return;
+    }
+    if (!current) return;
+    openingRecord = record;
+    openingChecked = false;
+    openingScopeVerified = true;
+    showOpening = false;
+    try {
+      final evidence = await widget.station.submitOpening(
+        widget.staff,
+        record.scope,
+        record.intent,
+      );
+      if (!current) return;
+      if (!evidence.enablesCheckout) {
+        throw const FormatException('Unexpected opening submission decision');
+      }
+      openingRecord = await store.resolve(record, evidence);
+      if (!current) return;
+      await acceptOpening(loadMenu: true);
+    } catch (_) {
+      openingChecked = false;
+      openingScopeVerified = false;
+      message = 'Opening unconfirmed. Check access to the opening; do not retry or collect cash.';
+    }
   }
 
-  int get estimate =>
-      widget.menu.fold(0, (sum, product) => sum + subtotal(product));
+  /// Recheck both current authenticated binding and exact durable disposition.
+  /// Only the explicitly confirmed reconciliation action may write a fence.
+  Future<bool> checkOpening({
+    bool reconcile = false,
+    bool loadMenu = false,
+  }) async {
+    final record = openingRecord;
+    openingChecked = false;
+    openingScopeVerified = false;
+    reconciling = false;
+    if (record == null ||
+        legacyOpeningHold ||
+        pending != null ||
+        (reconcile && !record.isPending)) {
+      return false;
+    }
+    try {
+      final db = await database;
+      final store = OpeningStore(db);
+      final unchanged = await db.transaction(
+        (txn) async =>
+            (await txn.query('pending', limit: 1)).isEmpty &&
+            (await txn.query('pending_opening', limit: 1)).isEmpty &&
+            (await txn.query('opening_intent')).singleOrNull?['record'] ==
+                record.encode(),
+      );
+      if (!current) return false;
+      if (!unchanged) {
+        ready = false;
+        quote = null;
+        tender.clear();
+        message = 'Journal changed. Sign in again to check pending records.';
+        return false;
+      }
+      final scope = await widget.station.openingScope(widget.staff);
+      if (!current) return false;
+      if (!record.sameBinding(scope)) {
+        quote = null;
+        tender.clear();
+        message = 'Manager reconciliation required. Opening and checkout are blocked.';
+        return false;
+      }
+      openingScopeVerified = true;
+      shift.text = record.intent.shiftId;
+      opening.text = '${record.intent.openingSen}';
+      final evidence = reconcile
+          ? await widget.station.reconcileOpening(
+              widget.staff,
+              record.scope,
+              record.intent,
+            )
+          : await widget.station.lookupOpening(
+              widget.staff,
+              record.scope,
+              record.intent,
+            );
+      if (!current) return false;
+      openingRecord = await store.resolve(record, evidence);
+      if (!current) return false;
+      await acceptOpening(loadMenu: loadMenu);
+      return checkoutAllowed;
+    } on OpeningRefused catch (error) {
+      openingChecked = false;
+      quote = null;
+      tender.clear();
+      // A read-only unknown (409) following a matching scope remains held;
+      // that scope does not prove an opening exists. Revoked/denied or other
+      // refusal invalidates local disclosure and all reconciliation controls.
+      if (!openingScopeVerified || error.status != 409) {
+        openingScopeVerified = false;
+        shift.clear();
+        opening.clear();
+        message = 'Manager reconciliation required. Opening and checkout are blocked.';
+      } else {
+        message = 'Opening remains unconfirmed. Keep the original reference and contact your manager.';
+      }
+      return false;
+    } catch (_) {
+      openingChecked = false;
+      openingScopeVerified = false;
+      quote = null;
+      tender.clear();
+      shift.clear();
+      opening.clear();
+      message =
+          'Manager reconciliation required. Opening and checkout are blocked.';
+      return false;
+    }
+  }
+
+  Future<void> acceptOpening({required bool loadMenu}) async {
+    final record = openingRecord!;
+    if (record.enablesCheckout) {
+      final db = await database;
+      final unblocked = await db.transaction(
+        (txn) async =>
+            (await txn.query('pending', limit: 1)).isEmpty &&
+            await OpeningStore.saleAllowed(txn, record),
+      );
+      if (!current) return;
+      if (!unblocked) throw StateError('Opening journal changed');
+      if (loadMenu && menu.isEmpty) {
+        final refreshed = await widget.station.menu(widget.staff);
+        if (!current) return;
+        menu = refreshed;
+        category = null;
+      }
+      message =
+          'Practice shift ${record.intent.shiftId} open with ${money(record.intent.openingSen)}.';
+    } else {
+      quote = null;
+      lines.clear();
+      tender.clear();
+      message = record.decision == OpeningEvidence.decisionFenced
+          ? 'Opening fenced. The original opening cannot be submitted.'
+          : 'Historical shift closed. Checkout is blocked.';
+    }
+    openingChecked = true;
+  }
+
+  Future<void> startAnotherOpening() async {
+    final before = openingRecord;
+    if (before == null || !openingChecked || before.enablesCheckout) return;
+    await checkOpening();
+    if (!current || !openingChecked || openingRecord!.enablesCheckout) return;
+    await OpeningStore(await database).discard(openingRecord!);
+    if (!current) return;
+    openingRecord = null;
+    openingChecked = false;
+    openingScopeVerified = false;
+    menu = [];
+    resetOpeningForm();
+  }
+
+  void resetOpeningForm() {
+    showOpening = false;
+    reconciling = false;
+    shift.clear();
+    opening.clear();
+    message = '';
+  }
 
   Future<void> verify() async {
-    final shiftId = shift.text.trim();
+    if (!checkoutAllowed || !await checkOpening() || !current) return;
+    final shiftId = openingRecord!.intent.shiftId;
     if (!RegExp(r'^[a-zA-Z0-9_-]{1,100}$').hasMatch(shiftId)) {
       message = 'Enter an open shift ID.';
       return;
     }
     final request = const Uuid().v4();
-    final items = [
-      for (final entry in quantities.entries)
-        {
-          'productId': entry.key,
-          'quantity': entry.value,
-          'modifiers': extras[entry.key]?.toList() ?? <String>[],
-        },
-    ];
-    final amount = await widget.station.quote(
+    final items = [for (final line in lines) line.request];
+    final result = await widget.station.quoteDetails(
       widget.staff,
       request,
       shiftId,
       items,
+      now: widget.now,
     );
-    if (!mounted) return;
-    if (amount != estimate) {
-      message = 'Prices changed. Sign in again to refresh the menu.';
+    if (!current) return;
+    final raw = result.lines;
+    if (result.total != estimate ||
+        raw is! List ||
+        raw.length != lines.length ||
+        lines.asMap().entries.any((e) => !e.value.matches(raw[e.key]))) {
+      message = 'Prices changed. Clear the ticket and refresh availability.';
       return;
     }
     quote = request;
-    total = amount;
+    total = result.total;
+    expires = result.expiry;
   }
 
   int? get entered {
@@ -185,6 +610,13 @@ class _CounterState extends State<PracticeCounter>
   }
 
   Future<void> pay() async {
+    if (!checkoutAllowed || !await checkOpening() || !current) return;
+    if (!expires.isAfter(widget.now?.call() ?? DateTime.now())) {
+      quote = null;
+      tender.clear();
+      message = 'Quote expired. Verify the ticket again.';
+      return;
+    }
     final profile = widget.station.profile;
     final record = {
       'slot': 1,
@@ -196,19 +628,24 @@ class _CounterState extends State<PracticeCounter>
       'tender': cash!,
     };
     try {
-      await (await database).insert('pending', record);
-    } on Exception {
+      if (!await reserveSale(await database, record)) {
+        ready = false;
+        message = 'Journal changed. Sign in again to check pending records.';
+        return;
+      }
+    } catch (_) {
       ready = false;
       message =
           'Could not reserve the ticket. Sign in again to check pending sales.';
       return;
     }
-    if (!mounted) return;
+    if (!current) return;
     pending = record;
     await resolve(send: true);
   }
 
   Future<void> resolve({bool send = false, bool closeUnpaid = false}) async {
+    if (!current || !await authorizePendingSale() || !current) return;
     final row = pending!;
     final amounts = (
       totalSen: row['total'] as int,
@@ -217,30 +654,44 @@ class _CounterState extends State<PracticeCounter>
     confirming = false;
     final requestId = row['request'] as String;
     final shiftId = row['shift'] as String;
-    receipt = send
-        ? await widget.station.practice(
-            widget.staff,
-            requestId,
-            shiftId,
-            amounts,
-          )
-        : await widget.station.recoverPractice(
-            widget.staff,
-            requestId,
-            shiftId,
-            amounts,
-            closeUnpaid: closeUnpaid,
-          );
-    closed = receipt == null;
+    try {
+      final received = send
+          ? await widget.station.practice(
+              widget.staff,
+              requestId,
+              shiftId,
+              amounts,
+            )
+          : await widget.station.recoverPractice(
+              widget.staff,
+              requestId,
+              shiftId,
+              amounts,
+              closeUnpaid: closeUnpaid,
+            );
+      if (!current) return;
+      receipt = received;
+      closed = receipt == null;
+      // Only the authoritative exact receipt/abandonment reveals legacy data.
+      pendingDetailsAuthorized = true;
+    } catch (_) {
+      if (!current) return;
+      receipt = null;
+      closed = false;
+      pendingDetailsAuthorized = false;
+      confirming = false;
+      message = 'Payment unconfirmed. Check the original receipt before collecting again.';
+    }
   }
 
   Future<void> next() async {
+    if (!await authorizePendingSale() || !current) return;
     final count = await (await database).delete(
       'pending',
       where: 'request=?',
       whereArgs: [pending!['request']],
     );
-    if (!mounted) return;
+    if (!current) return;
     if (count != 1) {
       message = 'Ticket changed. Sign in again.';
       return;
@@ -249,15 +700,38 @@ class _CounterState extends State<PracticeCounter>
     closed = false;
     pending = null;
     quote = null;
-    quantities.clear();
-    extras.clear();
+    lines.clear();
+    category = null;
     tender.clear();
+    ready = false;
+    await load();
   }
 
   Widget productRow(MenuProduct product) {
+    final variants = lines.where(
+      (line) => line.product.item.id == product.item.id,
+    );
+    if (variants.isEmpty) return lineRow(product, null);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final line in variants) lineRow(product, line),
+        TextButton.icon(
+          onPressed: lines.length >= 50
+              ? null
+              : () => setState(() => lines.add(_Line(product))),
+          icon: const Icon(Icons.playlist_add),
+          label: const Text('New line'),
+        ),
+        const Divider(),
+      ],
+    );
+  }
+
+  Widget lineRow(MenuProduct product, _Line? line) {
     final item = product.item;
-    final quantity = quantities[item.id] ?? 0;
-    final selected = extras.putIfAbsent(item.id, () => {});
+    final quantity = line?.quantity ?? 0;
+    final selected = line?.selected ?? const <String>{};
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -284,14 +758,13 @@ class _CounterState extends State<PracticeCounter>
             ),
             IconButton(
               tooltip: 'Remove ${item.name}',
-              onPressed: quantity == 0
+              onPressed: line == null
                   ? null
                   : () => setState(() {
-                      if (quantity == 1) {
-                        quantities.remove(item.id);
-                        selected.clear();
+                      if (line.quantity == 1) {
+                        lines.remove(line);
                       } else {
-                        quantities[item.id] = quantity - 1;
+                        line.quantity--;
                       }
                     }),
               icon: const Icon(Icons.remove_circle_outline),
@@ -299,10 +772,15 @@ class _CounterState extends State<PracticeCounter>
             Text('$quantity'),
             IconButton(
               tooltip: 'Add ${item.name}',
-              onPressed:
-                  quantity >= 99 || quantity == 0 && quantities.length >= 50
+              onPressed: quantity >= 99 || line == null && lines.length >= 50
                   ? null
-                  : () => setState(() => quantities[item.id] = quantity + 1),
+                  : () => setState(() {
+                      if (line == null) {
+                        lines.add(_Line(product));
+                      } else {
+                        line.quantity++;
+                      }
+                    }),
               icon: const Icon(Icons.add_circle_outline),
             ),
           ],
@@ -328,8 +806,10 @@ class _CounterState extends State<PracticeCounter>
                 ),
             ],
           ),
-        if (quantity > 0) amountRow('Line total', subtotal(product)),
-        const Divider(),
+        if (line != null)
+          amountRow('Line total', line.subtotal)
+        else
+          const Divider(),
       ],
     );
   }
@@ -351,11 +831,12 @@ class _CounterState extends State<PracticeCounter>
       children: [
         if (message.isNotEmpty)
           Semantics(liveRegion: true, child: Text(message)),
-        if (ready && pending != null) ...[
-          Text(
-            'Shift ${pending!['shift']} · ${money(pending!['total'] as int)}',
-          ),
-          if (receipt == null) ...[
+        if (ready && pending != null && pendingRecoveryAllowed) ...[
+          if (pendingDetailsAuthorized)
+            Text(
+              'Shift ${pending!['shift']} · ${money(pending!['total'] as int)}',
+            ),
+          if (pendingDetailsAuthorized && receipt == null) ...[
             const Text('Ticket ID'),
             SelectableText(pending!['request'] as String),
           ],
@@ -408,20 +889,136 @@ class _CounterState extends State<PracticeCounter>
               child: const Text('Next ticket'),
             ),
           ],
-        ] else if (ready && quote == null) ...[
-          TextField(
-            controller: shift,
-            decoration: const InputDecoration(labelText: 'Open shift ID'),
+        ] else if (pending != null) ...[
+          const Text(
+            'Manager reconciliation required. Pending records remain held.',
           ),
+        ] else if (ready && !checkoutAllowed) ...[
+          if (legacyOpeningHold)
+            const Text(
+              'Manager reconciliation required. Opening and checkout are blocked.',
+            )
+          else if (openingRecord != null) ...[
+            if (openingScopeVerified) ...[
+              Text(
+                'Shift ${openingRecord!.intent.shiftId} · ${money(openingRecord!.intent.openingSen)}',
+              ),
+              const Text('Original opening reference'),
+              SelectableText(openingRecord!.intent.intentId),
+            ],
+            FilledButton(
+              onPressed: () => run(() async {
+                await checkOpening(loadMenu: true);
+              }),
+              child: const Text('Check opening'),
+            ),
+            if (openingScopeVerified && openingRecord!.isPending)
+              if (reconciling) ...[
+                const Text(
+                  'If no opening exists, this permanently fences the original intent. If it exists, its recorded disposition is returned.',
+                ),
+                OutlinedButton(
+                  onPressed: () => run(() async {
+                    await checkOpening(reconcile: true, loadMenu: true);
+                  }),
+                  child: const Text('Confirm opening reconciliation'),
+                ),
+                TextButton(
+                  onPressed: () => setState(() => reconciling = false),
+                  child: const Text('Cancel'),
+                ),
+              ] else
+                TextButton(
+                  onPressed: () => setState(() => reconciling = true),
+                  child: const Text('Reconcile opening'),
+                ),
+            if (openingScopeVerified &&
+                openingChecked &&
+                !openingRecord!.enablesCheckout)
+              TextButton(
+                onPressed: () => run(startAnotherOpening),
+                child: const Text('Start another practice shift'),
+              ),
+          ] else if (showOpening) ...[
+            TextField(
+              controller: shift,
+              decoration: const InputDecoration(labelText: 'Practice shift ID'),
+            ),
+            TextField(
+              controller: opening,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'Opening float (sen)',
+              ),
+            ),
+            FilledButton(
+              onPressed: () => run(openShift),
+              child: const Text('Confirm opening'),
+            ),
+            TextButton(
+              onPressed: () => setState(resetOpeningForm),
+              child: const Text('Cancel opening'),
+            ),
+          ] else
+            TextButton(
+              onPressed: () => setState(() {
+                showOpening = true;
+                message = '';
+              }),
+              child: const Text('Open practice shift'),
+            ),
+        ] else if (ready && checkoutAllowed && quote == null) ...[
+          Text('Shift ${openingRecord!.intent.shiftId}'),
           const SizedBox(height: 16),
-          if (widget.menu.isEmpty) const Text('No items available'),
-          for (final product in widget.menu) productRow(product),
+          if (lines.isNotEmpty)
+            TextButton(
+              onPressed: () => setState(() {
+                lines.clear();
+                message =
+                    'Ticket cleared. Refresh availability before continuing.';
+              }),
+              child: const Text('Clear ticket'),
+            ),
+          if (lines.isEmpty)
+            TextButton.icon(
+              onPressed: () => run(() async {
+                if (!await checkOpening() || !current) return;
+                menu = await widget.station.menu(widget.staff);
+                category = null;
+              }),
+              icon: const Icon(Icons.refresh),
+              label: const Text('Refresh availability'),
+            ),
+          if (menu.isEmpty) const Text('No items available'),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final value in <String?>{
+                null,
+                for (final product in menu) product.category,
+              })
+                ChoiceChip(
+                  label: Text(value ?? 'All items'),
+                  selected: category == value,
+                  onSelected: (_) => setState(() => category = value),
+                ),
+            ],
+          ),
+          for (final product in menu)
+            if (category == null || category == product.category)
+              productRow(product),
+          if (lines.isNotEmpty)
+            Text('${lines.length} / 50 ticket lines · all categories'),
+          if (estimate > 2147483647)
+            const Text('Ticket exceeds the payment limit.'),
           FilledButton(
-            onPressed: quantities.isEmpty ? null : () => run(verify),
+            onPressed: lines.isEmpty || estimate > 2147483647
+                ? null
+                : () => run(verify),
             child: Text('Verify shift and total · ${money(estimate)}'),
           ),
-        ] else if (ready) ...[
-          Text('Shift ${shift.text.trim()}'),
+        ] else if (ready && checkoutAllowed) ...[
+          Text('Shift ${openingRecord!.intent.shiftId}'),
           Card(
             color: Colors.white,
             elevation: 0,
@@ -431,19 +1028,14 @@ class _CounterState extends State<PracticeCounter>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  for (final product in widget.menu)
-                    if (quantities.containsKey(product.item.id)) ...[
-                      amountRow(
-                        '${quantities[product.item.id]} × ${product.item.name}',
-                        subtotal(product),
-                      ),
-                      for (final option in product.options)
-                        if (extras[product.item.id]?.contains(option.id) ==
-                            true)
-                          Text(
-                            '+ ${option.name} · ${money(option.price)} each',
-                          ),
-                    ],
+                  for (final line in lines) ...[
+                    amountRow(
+                      '${line.quantity} × ${line.product.item.name}',
+                      line.subtotal,
+                    ),
+                    for (final option in line.options)
+                      Text('+ ${option.name} · ${money(option.price)} each'),
+                  ],
                   const Divider(),
                   amountRow('Total', total, emphasis: true),
                 ],
@@ -470,9 +1062,7 @@ class _CounterState extends State<PracticeCounter>
                     label: Text(amount == total ? 'Exact' : money(amount)),
                     onPressed: () {
                       FocusScope.of(context).unfocus();
-                      setState(
-                        () => tender.text = (amount / 100).toStringAsFixed(2),
-                      );
+                      setState(() => tender.text = decimal(amount));
                     },
                   ),
             ],

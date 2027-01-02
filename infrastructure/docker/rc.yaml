@@ -1,0 +1,16 @@
+# Overlay on compose.yaml; distinct project, environment and volume per slot.
+services:
+  db:
+    restart: unless-stopped
+    mem_limit: 384m
+    cpus: 0.5
+  api:
+    image: taukei-rc1:5a99cbb
+    restart: unless-stopped
+    mem_limit: 320m
+    cpus: 0.5
+  worker:
+    image: taukei-rc1:5a99cbb
+    restart: unless-stopped
+    mem_limit: 192m
+    cpus: 0.25

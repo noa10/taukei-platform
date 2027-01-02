@@ -14,7 +14,7 @@
       <span id="connection" role="status">Connecting…</span>
       <button id="signout" hidden>Sign out</button>
     </header>
-    <main>
+    <main id="role-main" tabindex="-1">
       <form id="signin" hidden>
         <p class="eyebrow">Kitchen access</p>
         <h1>Open your kitchen</h1>
@@ -26,7 +26,10 @@
       <div id="message" role="alert"></div>
       <section id="workspace" hidden>
         <div class="title">
-          <h1>Kitchen</h1>
+          <div>
+            <h1>Kitchen</h1>
+            <p class="guide">Order times in Malaysia time · Ready orders are for pickup.</p>
+          </div>
           <button id="refresh">Refresh</button>
         </div>
         <div id="lanes">

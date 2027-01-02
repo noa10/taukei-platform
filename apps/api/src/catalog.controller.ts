@@ -4,7 +4,7 @@ import {TLSSocket} from "node:tls";
 import {ApiExcludeController} from "@nestjs/swagger";
 import {RequireAuth} from "./auth.decorators";
 import {AuthenticatedRequest} from "./auth.guard";
-import {APP_CONFIG, staffCatalogEnabled, practiceCashEnabled, AppConfig} from "./config";
+import {APP_CONFIG, staffCatalogEnabled, practiceCashEnabled, openingEvidenceEnabled, openingEvidenceActive, AppConfig} from "./config";
 import {DatabaseService} from "./database.service";
 import {ApiProblem, problemForDatabaseError} from "./errors";
 
@@ -14,6 +14,21 @@ function exact(value: unknown, keys: string[]): value is Record<string, unknown>
 }
 const id = (v: unknown) => typeof v === "string" && /^[a-zA-Z0-9_-]{1,100}$/.test(v);
 const requestId = (v:unknown) => typeof v === "string" && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
+function validOpeningScope(scope: unknown): boolean {
+  const identity = (v: unknown) => typeof v === "string" && v.length > 0 &&
+    v.length <= 256 && !/[\x00-\x1f\x7f]/.test(v);
+  return exact(scope,["installationId","outletId","staffId","sessionVersion","deviceFingerprint"]) &&
+    identity(scope.installationId) && identity(scope.outletId) && identity(scope.staffId) &&
+    typeof scope.sessionVersion === "number" && Number.isInteger(scope.sessionVersion) &&
+    scope.sessionVersion > 0 && scope.sessionVersion <= 2147483647 &&
+    typeof scope.deviceFingerprint === "string" && scope.deviceFingerprint.length === 95 &&
+    /^[0-9A-F]{2}(?::[0-9A-F]{2}){31}$/.test(scope.deviceFingerprint);
+}
+function validOpening(data: unknown): data is Record<string, unknown> {
+  return exact(data,["intentId","shiftId","openingSen","expectedScope"]) && requestId(data.intentId) &&
+    id(data.shiftId) && typeof data.openingSen==="number" && Number.isInteger(data.openingSen) &&
+    data.openingSen >= 0 && data.openingSen <= 99999999 && validOpeningScope(data.expectedScope);
+}
 export function validCart(data: unknown): boolean {
   return exact(data,["requestId","shiftId","items"]) && id(data.shiftId) &&
     requestId(data.requestId) &&
@@ -40,6 +55,12 @@ export class CatalogController {
   @Header("Cache-Control","no-store")
   prices(@Req() req: AuthenticatedRequest) {
     return this.command(req,"prices",{});
+  }
+
+  @Get("opening/scope")
+  @Header("Cache-Control","no-store")
+  openingScope(@Req() req: AuthenticatedRequest) {
+    return this.command(req,"opening-scope",{});
   }
 
   @Post("menu")
@@ -93,6 +114,41 @@ export class CatalogController {
     if (!exact(body,["requestId","shiftId"]) || !requestId(body.requestId) || !id(body.shiftId))
       throw new ApiProblem("INVALID_REQUEST","Invalid recovery request",400);
     return this.command(req,"recover",body);
+  }
+
+  @Post("open")
+  @HttpCode(200)
+  @Header("Cache-Control","no-store")
+  open(@Req() req: AuthenticatedRequest,@Body() body: unknown) {
+    if (!exact(body,["shiftId","openingSen"]) || !id(body.shiftId) ||
+        typeof body.openingSen !== "number" || !Number.isInteger(body.openingSen) ||
+        body.openingSen < 0 || body.openingSen > 99999999)
+      throw new ApiProblem("INVALID_REQUEST","Invalid opening float",400);
+    return this.command(req,"open",body);
+  }
+
+  @Post("opening")
+  @HttpCode(200)
+  @Header("Cache-Control","no-store")
+  opening(@Req() req: AuthenticatedRequest,@Body() body: unknown) {
+    if (!validOpening(body)) throw new ApiProblem("INVALID_REQUEST","Invalid opening intent",400);
+    return this.command(req,"opening",body);
+  }
+
+  @Post("opening/lookup")
+  @HttpCode(200)
+  @Header("Cache-Control","no-store")
+  openingLookup(@Req() req: AuthenticatedRequest,@Body() body: unknown) {
+    if (!validOpening(body)) throw new ApiProblem("INVALID_REQUEST","Invalid opening intent",400);
+    return this.command(req,"opening-lookup",body);
+  }
+
+  @Post("opening/reconcile")
+  @HttpCode(200)
+  @Header("Cache-Control","no-store")
+  openingReconcile(@Req() req: AuthenticatedRequest,@Body() body: unknown) {
+    if (!validOpening(body)) throw new ApiProblem("INVALID_REQUEST","Invalid opening intent",400);
+    return this.command(req,"opening-reconcile",body);
   }
 
   @Post("practice")
@@ -165,9 +221,12 @@ export class CatalogController {
       throw new ApiProblem("DISABLED","Catalog unavailable",404);
     if (["prices","price","create","publish"].includes(op) && process.env.TAUKEI_OWNER_PRICES!=="enabled")
       throw new ApiProblem("DISABLED","Price editor unavailable",404);
-    const practice = op==="practice" || op==="receipt" || op==="reconcile" || op==="dispatch" || op==="inspection" || op==="consume";
+    const opening = op==="opening" || op==="opening-lookup" || op==="opening-reconcile" || op==="opening-scope";
+    const practice = op==="open" || opening || op==="practice" || op==="receipt" || op==="reconcile" || op==="dispatch" || op==="inspection" || op==="consume";
     if (practice && !practiceCashEnabled)
       throw new ApiProblem("DISABLED","Practice unavailable",404);
+    if (opening && !(openingEvidenceEnabled && openingEvidenceActive()))
+      throw new ApiProblem("DISABLED","Opening evidence unavailable",404);
     const staff=req.staff!;
     const pin=req.socket.getPeerCertificate().fingerprint256;
     try {

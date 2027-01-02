@@ -1,4 +1,4 @@
-import "./staff-entry"
+import {handoff} from "./staff-entry"
 import "./styles.css"
 import {createCashierApi} from "./api"
 import {CashierController,SLICE_TOTAL_SEN} from "./controller"
@@ -303,6 +303,10 @@ function render(snapshot:CashierSnapshot):void {
   const {blocked}=snapshot
   const canOperate=snapshot.apiReady&&snapshot.tokenStatus==="verified"&&!snapshot.coordinationError
   const view=receipt?"receipt":blocked?"blocked":pending?(pending.phase==="reconciliation"?"review":"pending"):"ready"
+  handoff(pending||blocked ? "Resolve the saved checkout before switching roles."
+    : snapshot.busy ? "Checking till…"
+    : snapshot.tokenSet ? "Sign out before switching roles."
+    : !snapshot.installationId||snapshot.coordinationError||snapshot.sessionError ? "Verify till access before switching roles." : "")
   renderConnection(snapshot.health,snapshot.healthError)
   renderSession(snapshot)
 
@@ -372,9 +376,10 @@ function render(snapshot:CashierSnapshot):void {
     :"ready"
   const receiptUnsaved=view==="receipt"&&Boolean(pending&&receipt)
   const activeLost=Boolean(activeBefore&&activeBefore!==document.body&&!controlIsUsable(activeBefore))
-  const firstReceipt=previousViewKey===null&&(view==="receipt"||view==="pending"||view==="review")
+  // Keep the role and session controls in view on a fresh till. Recovery still takes focus.
+  const initialReady=previousViewKey===null&&view==="ready"
   const settledReceipt=previousViewKey===viewKey&&previousReceiptUnsaved&&!receiptUnsaved
-  if(viewKey!==previousViewKey||activeLost||settledReceipt||firstReceipt)
+  if((viewKey!==previousViewKey&&!initialReady)||activeLost||settledReceipt)
     focusView(view)
   previousViewKey=viewKey
   previousReceiptUnsaved=receiptUnsaved

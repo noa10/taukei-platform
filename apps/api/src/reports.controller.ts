@@ -38,6 +38,15 @@ export class ReportsController {
     response.json({
       businessDate,
       saleCount: rows.length,
+      transactions: request.query.include === "transactions" ? rows.map(row => ({
+        receiptId: row.receipt_id,
+        orderNumber: row.order_number,
+        cashierId: row.cashier_id,
+        paidAt: row.paid_at,
+        totalSen: row.total_sen,
+        tenderedSen: row.tendered_sen,
+        changeSen: row.change_sen,
+      })).reverse() : undefined,
       totalSen: rows.reduce((sum, row) => sum + row.total_sen, 0),
       tenderedSen: rows.reduce((sum, row) => sum + row.tendered_sen, 0),
       changeSen: rows.reduce((sum, row) => sum + row.change_sen, 0),

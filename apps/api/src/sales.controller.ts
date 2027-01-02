@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Headers,
   HttpCode,
   Param,
@@ -57,6 +58,23 @@ const SALE_RESPONSE_EXAMPLE: SaleResponse = {
 
 @ApiTags("sales")
 @ApiBearerAuth("staffSession")
+@Controller()
+export class ReceiptCheckoutController {
+  constructor(private readonly sales: SalesService) {}
+
+  @Get("checkouts/:checkoutId")
+  @RequireAuth("either")
+  @Header("Cache-Control", "no-store")
+  async getCheckout(
+    @Req() request: AuthenticatedRequest,
+    @Param("checkoutId") checkoutId: string,
+  ): Promise<SaleResponse> {
+    return this.sales.getCheckout(request.staff!, checkoutId);
+  }
+}
+
+@ApiTags("sales")
+@ApiBearerAuth("staffSession")
 @ApiUnauthorizedResponse({ type: ApiErrorDto, description: "Invalid, expired or revoked staff session" })
 @ApiForbiddenResponse({ type: ApiErrorDto, description: "Staff assignment unavailable or forbidden" })
 @ApiInternalServerErrorResponse({ type: ApiErrorDto, description: "Internal server error" })
@@ -100,6 +118,7 @@ export class SalesController {
 
   @Get("checkouts/:checkoutId")
   @RequireAuth("either")
+  @Header("Cache-Control", "no-store")
   @ApiOperation({ summary: "Resolve a committed or uncertain checkout" })
   @ApiParam({ name: "checkoutId", schema: { type: "string", example: "checkout-synthetic-001" } })
   @ApiOkResponse({ description: "Original sale result", type: SaleResponseDto })

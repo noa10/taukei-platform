@@ -48,8 +48,8 @@ DECLARE
   q station_quotes%ROWTYPE;
   ticket jsonb; basket jsonb; sale jsonb; expected jsonb; fp text;
 BEGIN
-  IF site IS DISTINCT FROM 'central'
-     OR op IS NULL OR op NOT IN ('practice','receipt','reconcile','dispatch','inspection','consume')
+  IF site IS DISTINCT FROM 'central' OR hostname IS DISTINCT FROM 'pos.example.org'
+     OR op IS NULL OR op NOT IN ('open','practice','receipt','reconcile','dispatch','inspection','consume')
      OR (op<>'inspection' AND actor IS DISTINCT FROM 'clerk') THEN
     RAISE EXCEPTION 'STAFF_FORBIDDEN';
   END IF;
@@ -58,6 +58,31 @@ BEGIN
   IF op <> 'inspection' AND EXISTS (
     SELECT FROM practice_witnesses WHERE site_id=site AND fingerprint=pin
   ) THEN RAISE EXCEPTION 'STAFF_FORBIDDEN'; END IF;
+  IF op='open' THEN
+    IF taukei_auth_context(site,hostname,actor,ver,NULL,clock_timestamp())->>'role'
+         IS DISTINCT FROM 'cashier' OR jsonb_typeof(args) IS DISTINCT FROM 'object'
+       OR jsonb_typeof(args->'shiftId') IS DISTINCT FROM 'string'
+       OR args->>'shiftId' !~ '^[a-zA-Z0-9_-]{1,100}$'
+       OR jsonb_typeof(args->'openingSen') IS DISTINCT FROM 'number'
+       OR args->>'openingSen' !~ '^[0-9]{1,8}$' THEN
+      RAISE EXCEPTION 'STAFF_FORBIDDEN';
+    END IF;
+    -- Serialize different IDs too. An exact retry never edits or reopens a shift.
+    PERFORM pg_advisory_xact_lock(hashtextextended(site||':open:'||actor,0));
+    IF EXISTS (SELECT FROM shifts WHERE staff_id=actor AND outlet_id='outlet-central'
+               AND closed_at IS NULL AND id<>args->>'shiftId') THEN
+      RAISE EXCEPTION 'REQUEST_INCOMPLETE';
+    END IF;
+    INSERT INTO shifts(id,staff_id,opened_at,opening_float_sen,outlet_id)
+      VALUES(args->>'shiftId',actor,clock_timestamp(),(args->>'openingSen')::integer,'outlet-central')
+      ON CONFLICT (id) DO NOTHING;
+    PERFORM FROM shifts WHERE id=args->>'shiftId' AND staff_id=actor AND outlet_id='outlet-central'
+      AND opening_float_sen=(args->>'openingSen')::integer AND closed_at IS NULL FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'REQUEST_INCOMPLETE'; END IF;
+    RETURN jsonb_build_object('installationId',site,'outletId','outlet-central',
+                              'shiftId',args->>'shiftId','openingSen',(args->>'openingSen')::integer,
+                              'practice',true,'status','open');
+  END IF;
   IF op='consume' THEN
     -- Single-use external fence. A lost response permanently holds this attempt.
     PERFORM FROM station_quotes sq JOIN station_devices d USING(site_id,fingerprint)

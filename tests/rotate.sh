@@ -195,7 +195,9 @@ JS
   node tests/table-lab.mjs
   test "$(sql -c "SELECT count(*),sum(amount),count(distinct receipt) FROM table_lab.allocations")" = "3|8500|3"
   test "$(sql -c "SELECT count(*),sum(amount) FROM table_lab.payments")" = "1|8500"
-  node tests/drawer.mjs
+  report_day=$(sql -c "SELECT business_date FROM checkouts WHERE shift_id='shift-synthetic-001' AND status='paid' ORDER BY paid_at DESC LIMIT 1")
+  test -n "$report_day"
+  REPORT_DAY="$report_day" node tests/drawer.mjs
   sql <tests/shift-check.sql
   RESOLVE=yes node tests/drawer.mjs
   sql <tests/check-resolved.sql

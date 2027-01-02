@@ -10,7 +10,8 @@
 <body>
 <header><img src="/tauke-receipt-logo.svg" width="148" alt="Tauke"><span id="scope">Manager access</span>
 <button hidden id="lock" type="button">Sign out</button></header>
-<main>
+<main id="role-main" tabindex="-1">
+  <aside id="uncertain" role="alert" hidden style="overflow-wrap:anywhere">Drawer outcome uncertain. Do not repeat. Verify the event record: <span id="reference"></span></aside>
   <section id="access">
     <p class="label">Manager · Owner</p>
     <h1>Sales overview</h1>
@@ -21,13 +22,39 @@
     </form>
   </section>
   <section id="workspace" hidden>
-    <div class="row"><div><p class="label">Kuala Lumpur · MYT</p><h1>Daily sales</h1></div>
+    <div class="row"><div><p class="label">Kuala Lumpur · MYT</p><h1>Daily counter sales</h1></div>
     <label>Business date<input type="date" id="day" required></label></div>
     <div class="row"><span id="updated"></span><div class="actions"><button id="refresh">Refresh</button><button id="export">Export CSV</button></div></div>
     <dl id="totals" aria-live="polite"></dl>
+    <article>
+      <h2>Transactions</h2>
+      <label>Find receipt ID or order number<input id="filter" autocomplete="off" type="search"></label>
+      <p id="matches" role="status"></p>
+      <p id="counter-note" hidden>Counter receipts only. Table payments are separate. Use Cash drawer for the combined shift total.</p>
+      <div id="history"></div>
+    </article>
+    <article id="drawer" hidden>
+      <p class="label">Shift · independent of date filter</p>
+      <h2>Cash drawer</h2>
+      <p>Use the cashier’s shift ID. Verify the original float against the opening record. Never use a movement to hide a discrepancy.</p>
+      <form id="load-drawer" autocomplete="off">
+        <label>Shift ID<input id="shift" required maxlength="100"></label><button>Check drawer</button>
+      </form>
+      <p id="drawer-status" role="status"></p>
+      <dl id="drawer-values" hidden></dl>
+      <button type="button" hidden id="reconcile-drawer">I verified the event record and physical cash</button>
+      <form id="drawer-event" hidden autocomplete="off">
+        <label>Verified opening float (RM)<input id="float" inputmode="decimal" required></label>
+        <label>Action<select id="kind" required><option value="">Choose action</option><option value="in">Cash in</option><option value="out">Cash out</option><option value="count">Final count &amp; close</option></select></label>
+        <label>Amount (RM)<input id="amount" inputmode="decimal" required></label>
+        <label>Evidence · no personal details<input id="note" minlength="8" maxlength="240" required></label>
+        <output id="preview" aria-live="polite"></output>
+        <button>Review action</button>
+      </form>
+    </article>
     <section id="balance" hidden>
       <h2>Daily cash check</h2>
-      <p>Count sales cash for the whole outlet on the selected date. Exclude the opening float and unrelated cash movements. This comparison is temporary and cannot clear a hold.</p>
+      <p>Compare only counter sales for the selected date. Exclude table payments, the opening float and cash movements. If the cash is mixed, use Cash drawer instead. This comparison is temporary and cannot clear a hold.</p>
       <label>Counted sales cash (RM)<input id="counted" inputmode="decimal" autocomplete="off" placeholder="0.00"></label>
       <output id="variance" for="counted" aria-live="polite"></output>
     </section>
@@ -36,7 +63,7 @@
       <p>Search any business date at this outlet. A receipt cannot prove the cashier took cash or gave change.</p>
       <form id="search" autocomplete="off">
         <label>Checkout ID<input id="checkout" required maxlength="128" placeholder="From the till"></label>
-        <label>Expected receipt ID (required to confirm)<input id="expected" maxlength="128" placeholder="Compare with saved receipt"></label>
+        <label><span id="expected-label">Expected receipt ID (required to confirm)</span><input id="expected" maxlength="128" placeholder="Compare with saved receipt"></label>
         <button>Check receipt</button>
       </form>
       <div id="result" role="status"></div>

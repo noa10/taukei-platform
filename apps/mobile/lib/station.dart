@@ -4,13 +4,24 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+import 'opening.dart';
 import 'release_profile.dart';
 
 /// Original checkout values retained by the caller before submission.
 typedef PracticeAmounts = ({int totalSen, int tenderedSen});
 typedef MenuOption = ({String id, String name, int price});
-typedef MenuProduct = ({MenuOption item, List<MenuOption> options});
+typedef MenuProduct = ({
+  String category,
+  MenuOption item,
+  List<MenuOption> options,
+});
 typedef PracticeReceipt = ({String receiptId, int totalSen, int changeSen});
+
+class OpeningRefused implements Exception {
+  final int status;
+  final String? code;
+  const OpeningRefused(this.status, [this.code]);
+}
 
 /// Qualification only. No settlement or automatic retries.
 class StationClient {
@@ -31,12 +42,51 @@ class StationClient {
 
   void close() => _http?.close(force: true);
 
+  static const _openingOps = {
+    'opening-scope',
+    'opening',
+    'opening-lookup',
+    'opening-reconcile',
+  };
+
+  static ({int status, String? code})? _refusal(Object? details) {
+    if (details is int) return (status: details, code: null);
+    if (details is Map) {
+      final status = details['status'];
+      final code = details['code'];
+      if (status is int && (code == null || code is String)) {
+        return (status: status, code: code as String?);
+      }
+    }
+    return null;
+  }
+
+  static String? _errorCode(String text) {
+    try {
+      final body = jsonDecode(text);
+      if (body is Map && body['code'] is String) return body['code'] as String;
+    } on FormatException {
+      // Non-JSON refusal bodies carry no typed code.
+    }
+    return null;
+  }
+
+  static Never _refused(String path, int status, String? code) {
+    if (_openingOps.contains(path)) throw OpeningRefused(status, code);
+    if (path == 'open' && (status == 403 || status == 409)) {
+      throw OpeningRefused(status);
+    }
+    throw HttpException('Station refused request ($status)');
+  }
+
   Future<Map<String, dynamic>> _send(
     String bearer,
     String path,
-    Map<String, dynamic> data,
-  ) async {
+    Map<String, dynamic> data, {
+    String? expectedFingerprint,
+  }) async {
     final client = _http;
+    final isGet = path == 'catalog' || path == 'opening-scope';
     final String text;
     if (client == null) {
       try {
@@ -46,28 +96,47 @@ class StationClient {
               'host': profile.origin.host,
               'op': path,
               'bearer': bearer,
-              'body': utf8.encode(jsonEncode(data)),
+              'expectedFingerprint': ?expectedFingerprint,
+              'body': utf8.encode(
+                jsonEncode(isGet ? const <String, dynamic>{} : data),
+              ),
             })
             .timeout(const Duration(seconds: 16));
         if (response == null) throw const HttpException('Station unavailable');
         text = response;
       } on MissingPluginException {
         throw const HttpException('Station unavailable');
-      } on PlatformException {
+      } on PlatformException catch (error) {
+        if (error.code == 'REFUSED') {
+          final refusal = _refusal(error.details);
+          if (refusal != null) _refused(path, refusal.status, refusal.code);
+        }
         throw const HttpException('Station unavailable');
       } on TimeoutException {
         throw const HttpException('Station unavailable');
       }
     } else {
-      final request = path == 'catalog'
-          ? await client.getUrl(profile.origin.resolve('/api/v1/catalog'))
-          : await client.postUrl(
-              profile.origin.resolve('/api/v1/catalog/$path'),
-            );
+      final request = switch (path) {
+        'catalog' => await client.getUrl(
+          profile.origin.resolve('/api/v1/catalog'),
+        ),
+        'opening-scope' => await client.getUrl(
+          profile.origin.resolve('/api/v1/catalog/opening/scope'),
+        ),
+        'opening-lookup' => await client.postUrl(
+          profile.origin.resolve('/api/v1/catalog/opening/lookup'),
+        ),
+        'opening-reconcile' => await client.postUrl(
+          profile.origin.resolve('/api/v1/catalog/opening/reconcile'),
+        ),
+        _ => await client.postUrl(
+          profile.origin.resolve('/api/v1/catalog/$path'),
+        ),
+      };
       request.followRedirects = false;
       request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $bearer');
       request.headers.contentType = ContentType.json;
-      if (path != 'catalog') request.add(utf8.encode(jsonEncode(data)));
+      if (!isGet) request.add(utf8.encode(jsonEncode(data)));
       final response = await request.close().timeout(
         const Duration(seconds: 8),
       );
@@ -76,7 +145,7 @@ class StationClient {
           .join()
           .timeout(const Duration(seconds: 8));
       if (response.statusCode != 200) {
-        throw HttpException('Station refused request (${response.statusCode})');
+        _refused(path, response.statusCode, _errorCode(text));
       }
     }
     final result = jsonDecode(text);
@@ -85,6 +154,120 @@ class StationClient {
       throw const FormatException('Wrong installation');
     }
     return result;
+  }
+
+  void _requirePracticeOpening() {
+    if (const String.fromEnvironment('TAUKEI_CASH_LAB') != 'synthetic') {
+      throw const FormatException('Practice disabled');
+    }
+  }
+
+  /// Authenticated read-only scope. Every bound identity field is server
+  /// derived and validated before any opening intent may be persisted.
+  Future<OpeningScope> openingScope(String bearer) async {
+    _requirePracticeOpening();
+    if (bearer.trim().isEmpty) {
+      throw const FormatException('Invalid opening scope');
+    }
+    final result = await _send(bearer, 'opening-scope', const {});
+    return OpeningScope.parse(result, profile);
+  }
+
+  /// Preserve the original tokenless binding across every typed operation.
+  /// The request-only scope excludes the GET response envelope.
+  Map<String, dynamic> _openingBody(OpeningScope scope, OpeningIntent intent) {
+    OpeningScope.parse(scope.toJson(), profile);
+    OpeningIntent.fromMap(intent.toJson());
+    return {
+      ...intent.toJson(),
+      'expectedScope': scope.toExpectedScope(),
+    };
+  }
+
+  /// Submit the exact persisted opening intent. A refusal status is not proof
+  /// of non-commitment; resolve only through exact lookup or reconciliation.
+  Future<OpeningEvidence> submitOpening(
+    String bearer,
+    OpeningScope scope,
+    OpeningIntent intent,
+  ) async {
+    _requirePracticeOpening();
+    if (bearer.trim().isEmpty) {
+      throw const FormatException('Invalid opening intent');
+    }
+    final result = await _send(
+      bearer,
+      'opening',
+      _openingBody(scope, intent),
+      expectedFingerprint: scope.deviceFingerprint,
+    );
+    return OpeningEvidence.verify(result, scope: scope, intent: intent);
+  }
+
+  /// Strictly read-only exact lookup for the persisted binding.
+  Future<OpeningEvidence> lookupOpening(
+    String bearer,
+    OpeningScope scope,
+    OpeningIntent intent,
+  ) async {
+    _requirePracticeOpening();
+    if (bearer.trim().isEmpty) {
+      throw const FormatException('Invalid opening intent');
+    }
+    final result = await _send(
+      bearer,
+      'opening-lookup',
+      _openingBody(scope, intent),
+      expectedFingerprint: scope.deviceFingerprint,
+    );
+    return OpeningEvidence.verify(result, scope: scope, intent: intent);
+  }
+
+  /// Explicit reconciliation: may record an immutable no-opening fence.
+  Future<OpeningEvidence> reconcileOpening(
+    String bearer,
+    OpeningScope scope,
+    OpeningIntent intent,
+  ) async {
+    _requirePracticeOpening();
+    if (bearer.trim().isEmpty) {
+      throw const FormatException('Invalid opening intent');
+    }
+    final result = await _send(
+      bearer,
+      'opening-reconcile',
+      _openingBody(scope, intent),
+      expectedFingerprint: scope.deviceFingerprint,
+    );
+    return OpeningEvidence.verify(result, scope: scope, intent: intent);
+  }
+
+  Future<void> openPractice(
+    String bearer,
+    String shiftId,
+    int openingSen,
+  ) async {
+    if (const String.fromEnvironment('TAUKEI_CASH_LAB') != 'synthetic') {
+      throw const FormatException('Practice disabled');
+    }
+    if (bearer.trim().isEmpty ||
+        !_shift.hasMatch(shiftId) ||
+        openingSen < 0 ||
+        openingSen > 99999999) {
+      throw const FormatException('Invalid practice opening');
+    }
+    final result = await _send(bearer, 'open', {
+      'shiftId': shiftId,
+      'openingSen': openingSen,
+    });
+    if (result['outletId'] != 'outlet-${profile.installation}' ||
+        result['shiftId'] != shiftId ||
+        result['openingSen'] is! int ||
+        result['openingSen'] != openingSen ||
+        result['practice'] != true ||
+        result['status'] != 'open') {
+      throw const FormatException('Unconfirmed practice opening');
+    }
   }
 
   Future<List<({String name, int price})>> catalog(String bearer) async => [
@@ -119,10 +302,19 @@ class StationClient {
     for (final raw in data['products'] as List) {
       final item = parse(raw, ids);
       final options = <String>{};
-      if (raw['modifiers'] is! List || item.price == 0) {
+      final category = raw.containsKey('category')
+          ? raw['category']
+          : 'General';
+      if (category is! String ||
+          category.trim().isEmpty ||
+          category.runes.length > 48 ||
+          RegExp(r'[\x00-\x1f\x7f]').hasMatch(category) ||
+          raw['modifiers'] is! List ||
+          item.price == 0) {
         throw const FormatException('Invalid product');
       }
       products.add((
+        category: category.trim(),
         item: item,
         options: [
           for (final option in raw['modifiers'] as List) parse(option, options),
@@ -436,7 +628,15 @@ class StationClient {
     String requestId,
     String shiftId,
     List<Map<String, dynamic>> items,
-  ) async {
+  ) async => (await quoteDetails(bearer, requestId, shiftId, items)).total;
+
+  Future<({int total, DateTime expiry, Object? lines})> quoteDetails(
+    String bearer,
+    String requestId,
+    String shiftId,
+    List<Map<String, dynamic>> items, {
+    DateTime Function()? now,
+  }) async {
     final result = await _send(bearer, 'quote', {
       'requestId': requestId,
       'shiftId': shiftId,
@@ -453,9 +653,9 @@ class StationClient {
         total <= 0 ||
         !_money(total) ||
         expiry == null ||
-        !expiry.isAfter(DateTime.now())) {
+        !expiry.isAfter(now?.call() ?? DateTime.now())) {
       throw const FormatException('Quote unavailable');
     }
-    return total;
+    return (total: total, expiry: expiry, lines: result['items']);
   }
 }

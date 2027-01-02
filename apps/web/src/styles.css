@@ -238,11 +238,6 @@ code {
   letter-spacing: -0.035em;
 }
 
-.bill-panel h1 em {
-  color: var(--color-pandan);
-  font-style: normal;
-}
-
 .lede {
   max-width: 36rem;
   margin: 0 0 var(--pos-space-6);
@@ -377,56 +372,6 @@ code {
   font: 700 var(--pos-total)/1.2 var(--font-sans);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-.shift-strip {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--pos-space-2) var(--pos-space-4);
-  padding-top: var(--pos-space-4);
-  color: var(--muted-ink);
-  font-size: var(--pos-label);
-  line-height: 1.5;
-}
-
-.shift-strip > span {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--pos-space-2);
-}
-
-.shift-strip strong {
-  color: var(--color-pandan);
-}
-
-.shift-strip code {
-  padding: var(--pos-space-1) var(--pos-space-2);
-  border-radius: var(--pos-radius);
-  background: var(--color-sage);
-  color: var(--body-ink);
-  font-size: var(--pos-label);
-}
-
-.scope-note {
-  margin-top: var(--pos-space-4);
-  padding: var(--pos-space-4);
-  border: 1px solid var(--line);
-  border-radius: var(--pos-panel);
-  background: var(--sage-light);
-}
-
-.scope-note h3 {
-  margin: 0 0 var(--pos-space-1);
-  color: var(--color-ink);
-  font: 700 var(--pos-label)/1.4 var(--font-sans);
-}
-
-.scope-note p {
-  margin: 0;
-  color: var(--body-ink);
-  font: 450 var(--pos-label)/1.55 var(--font-sans);
 }
 
 .checkout-panel {
@@ -1145,7 +1090,17 @@ code {
   }
 
   .bill-panel h1 {
-    font-size: clamp(2.35rem, 12vw, 3.25rem);
+    font-size: clamp(2rem, 9vw, 3rem);
+    margin-bottom: var(--pos-space-2);
+  }
+
+  .lede {
+    margin-bottom: var(--pos-space-3);
+  }
+
+  .till-layout {
+    padding-top: var(--pos-space-4);
+    gap: var(--pos-space-4);
   }
 
   .panel-head {
