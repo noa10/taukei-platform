@@ -37,6 +37,10 @@ class _AccessState extends State<StationAccess> with WidgetsBindingObserver {
   int generation = 0;
   List<MenuProduct> products = [];
   String staff = '';
+  Database? authenticatedPracticeJournal;
+  late final practiceDatabase = widget.practiceJournal == null
+      ? openPracticeJournal()
+      : Future.value(widget.practiceJournal!);
   Map<String, String> get site => {'site': widget.profile.installation};
 
   @override
@@ -66,6 +70,7 @@ class _AccessState extends State<StationAccess> with WidgetsBindingObserver {
     input.clear();
     products = [];
     staff = '';
+    authenticatedPracticeJournal = null;
     busy = false;
     view = StepView.checking;
     run(check);
@@ -87,7 +92,7 @@ class _AccessState extends State<StationAccess> with WidgetsBindingObserver {
     });
     try {
       await action(id);
-    } on Exception {
+    } catch (_) {
       if (current(id)) {
         message = switch (view) {
           StepView.enroll => 'Enrollment unconfirmed. Try staff sign-in before requesting a new code.',
@@ -143,11 +148,34 @@ class _AccessState extends State<StationAccess> with WidgetsBindingObserver {
           message = 'Enter your staff token.';
           return;
         }
-        final menu = await station.menu(bearer);
-        if (current(id)) {
-          if (practiceEnabled) staff = bearer;
-          products = menu;
-          view = StepView.menu;
+        if (practiceEnabled) {
+          // Inspect obligations before any read-only authentication request.
+          // A bound opening uses the opening scope; only an older sale with
+          // no bound opening may use catalog authority for receipt recovery.
+          final db = await practiceDatabase;
+          final legacySale = await db.transaction(
+            (txn) async =>
+                (await txn.query('pending', limit: 1)).isNotEmpty &&
+                (await txn.query('opening_intent', limit: 1)).isEmpty,
+          );
+          if (!current(id)) return;
+          if (legacySale) {
+            await station.menu(bearer); // authenticate outlet, discard menu
+          } else {
+            await station.openingScope(bearer);
+          }
+          if (current(id)) {
+            authenticatedPracticeJournal = db;
+            staff = bearer;
+            products = [];
+            view = StepView.menu;
+          }
+        } else {
+          final menu = await station.menu(bearer);
+          if (current(id)) {
+            products = menu;
+            view = StepView.menu;
+          }
         }
       case StepView.menu:
         lock();
@@ -178,6 +206,7 @@ class _AccessState extends State<StationAccess> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final accessGeneration = generation;
     final (title, detail, action) = switch (view) {
       StepView.checking => (
         'Checking till',
@@ -366,7 +395,10 @@ class _AccessState extends State<StationAccess> with WidgetsBindingObserver {
                       station,
                       staff,
                       products,
-                      journal: widget.practiceJournal,
+                      key: ValueKey(accessGeneration),
+                      journal: authenticatedPracticeJournal,
+                      isCurrent: () =>
+                          current(accessGeneration) && view == StepView.menu,
                     )
                   else if (view == StepView.menu && products.isEmpty)
                     const Text('No items available'),

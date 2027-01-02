@@ -149,3 +149,93 @@ For the browser test, run the web dev server on port 5197 with the approved
 site A target. Set SITE_A and SITE_B to the two disposable directories printed
 by the native launcher. From apps/web run `node tests/manager.mjs` with Chrome
 installed. Setup makes one synthetic sale. The test also records one explicit manager confirmation.
+
+For an installation that only exposes the read-only manager API, build or serve
+the web app with `VITE_TAUKEI_MANAGER_MODE=read-only`. This keeps the daily
+sales report, CSV export and scoped receipt lookup, but hides the cash drawer,
+cash count, hold warning and all confirmation or release controls. Lookup never
+calls the legacy cash review or intent routes. Leave the variable unset (or
+`legacy`) to preserve the existing manager behaviour; a defined empty or other
+value locks the page. Read-only mode deliberately leaves any pre-existing
+legacy `drawer-pending:<installation>` localStorage entry untouched as recovery
+evidence; it never reads, acts on or clears it, and keeps the drawer and
+reconciliation controls hidden. The client UI is not an authorization boundary:
+the API must omit the legacy cash, intent, review and drawer routes and enforce
+report and receipt roles and outlet scope. Report, CSV and receipt responses
+are `Cache-Control: no-store`.
+
+For browser checks from apps/web with Chrome installed:
+- `node tests/manager-readonly.mjs` runs the mocked read-only contract.
+- `node tests/manager-mode-gate.mjs` verifies empty and unsupported modes fail
+  closed.
+- `node tests/manager-drawer.mjs` keeps the existing legacy drawer contract.
+- From the repository root, `./tests/bakaris-synthetic-manager-browser.sh` runs
+  a disposable private PostgreSQL, HTTPS/mTLS API and built read-only bundle,
+  exercising the real manager report, CSV and receipt lookup plus cashier
+  denial. It builds with Vite `mode: 'synthetic-test'`; the exact synthetic
+  staff identity and host are allowed only by that test-only Vite build guard.
+  Never use this mode for a production bundle. In `scripts/check-candidate.sh`,
+  `TAUKEI_CANDIDATE_SYNTHETIC=1` runs the synthetic HTTP/sales suites without
+  browser dependencies, while `TAUKEI_CANDIDATE_SYNTHETIC_BROWSER=1` runs this
+  manager browser suite.
+
+### Typed synthetic practice opening journal
+
+For a synthetic practice build the **Open a practice shift** action now requires
+an enabled opening-evidence server and a fresh authenticated `/catalog/opening/scope`
+response. It never falls back to the legacy `/catalog/open` POST when the new
+profile is disabled. The browser persists a versioned, tokenless intent under
+its station Web Lock before submission. Recovery checks that exact intent with
+fresh matching scope; a refusal or unknown result remains held. Only an explicit
+reconciliation after an incomplete exact lookup can request a durable fence.
+Legacy/unreadable storage is held for manager review. A committed, currently
+open decision can continue; a closed or fenced decision cannot start checkout.
+Existing sale recovery remains a separate path, including ordinary Connect.
+The presence of any saved sale quote, pending key or amounts key (even an empty
+value), or an unreadable sale journal, blocks a new practice opening; none is
+cleared by this guard.
+
+Each typed opening, lookup and reconcile POST now carries the exact saved
+intent ID, shift ID, float and expectedScope (installation, outlet, staff,
+session version and uppercase SHA-256 device fingerprint). The scope is an
+equality precondition, not authentication authority. The server must reject a
+valid expectedScope that differs from the current authenticated binding before
+writes and after serialization waits. The browser does not replace the saved
+scope, clear a journal on a status-only refusal, or fall back to legacy open.
+The disposable real mTLS test switches from a valid scope on one enrolled
+certificate to another enrolled certificate for the first opening POST: it
+requires a 403, unchanged shift/intent/finance rows and sequences, the original
+journal held without checkout, and explicit recovery only on the original
+scope. It does not qualify a persistent gateway or physical release build.
+
+From the repository root, after the frozen dependency install, run `pnpm build`,
+`pnpm --filter @taukei/web typecheck`, `pnpm --filter @taukei/web test`,
+`(cd apps/web && pnpm exec node tests/station-open.mjs)` and
+`bash apps/web/tests/station-opening-live.sh`. The last probe creates its own
+private disposable PostgreSQL cluster, test TLS identities and loopback API;
+it checks actual server decisions against independent database rows and real
+Chromium browser recovery. It must never use existing outlet or gateway data.
+The default-off/no-practice browser path and legacy server contract remain
+separate. The old UI released its first exact fresh record after a complete
+legacy `/open` refusal (400/403/409), but that is not a typed disposition.
+Typed requests retain even a first status-only refusal until exact current
+lookup or an explicitly requested fence; no automatic replay or legacy fallback.
+With `CATALOG_TLS_TEST=yes CASH_BROWSER_TEST=yes bash tests/enroll.sh`, the
+legacy server's `/open` races, exact replay and no-write refusal snapshots are
+checked independently. The `PRACTICE_SALE=yes` browser scenario explicitly
+uses its preopened legacy shift: the new typed UI first receives a real 404
+scope response, sends neither opening POST, then uses ordinary Connect to
+exercise the existing sale, lost reply, receipt, concurrency and cleanup gates.
+This is not qualification of the removed legacy opening UI. Build the Central
+synthetic bundle first with `VITE_TAUKEI_INSTALLATION_ID=central
+VITE_TAUKEI_STAFF_HOST=pos.example.org VITE_TAUKEI_CASH_LAB=synthetic`.
+
+For the separate integrated typed synthetic day, run
+`bash tests/bakaris-shift-close-journey.sh --typed-day` after `pnpm build`. It
+requires private PostgreSQL 18+, Chrome and real test mTLS enrollment; opens
+RM200 through the typed browser, recovers a committed opening and lost sale
+reply, verifies three sales totaling RM37.50 against actual finance, receipt,
+kitchen revision, manager JSON/CSV and simulated RM237.50 close records. A
+separate zero-sale shift proves a one-sen variance hold. It does not qualify
+physical cash or strict witnessed drawer reconciliation. No live sales or
+production qualification are implied.

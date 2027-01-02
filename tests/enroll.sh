@@ -176,10 +176,28 @@ if [[ ${CASH_BROWSER_TEST:-} == yes ]]; then
   start_child api env NODE_ENV=test TAUKEI_CASH_LAB=synthetic node apps/api/dist/main.js >"$dir/open.log" 2>&1
   for i in {1..50};do grep -q api_started "$dir/open.log" && break; sleep .1;done
   grep -q api_started "$dir/open.log"
+  # Legacy /open is qualified independently of the typed UI. Compare all
+  # business rows and sequence state across first refusals and later conflict.
+  opening_snapshot(){
+    psql -XAt -v ON_ERROR_STOP=1 <<'SQL'
+SELECT jsonb_build_object('shifts',(SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM shifts s),
+ 'quotes',(SELECT jsonb_agg(to_jsonb(s) ORDER BY to_jsonb(s)) FROM station_quotes s),
+ 'orders',(SELECT jsonb_agg(to_jsonb(s) ORDER BY to_jsonb(s)) FROM orders s),
+ 'payments',(SELECT jsonb_agg(to_jsonb(s) ORDER BY to_jsonb(s)) FROM payments s),
+ 'receipts',(SELECT jsonb_agg(to_jsonb(s) ORDER BY to_jsonb(s)) FROM receipts s),
+ 'allocations',(SELECT jsonb_agg(to_jsonb(s) ORDER BY to_jsonb(s)) FROM payment_allocations s),
+ 'outbox',(SELECT jsonb_agg(to_jsonb(s) ORDER BY to_jsonb(s)) FROM outbox_events s),
+ 'orderSeq',(SELECT jsonb_build_object('last_value',last_value,'is_called',is_called) FROM order_number_seq),
+ 'receiptSeq',(SELECT jsonb_build_object('last_value',last_value,'is_called',is_called) FROM receipt_number_seq),
+ 'typedIntentsAbsent',to_regclass('public.practice_opening_intents') IS NULL);
+SQL
+  }
+  before_refusal=$(opening_snapshot)
   printf %s "${opening/20000/0.5}" >"$dir/body"
   expect_status 400 till pos.example.org
   printf %s "$opening" >"$dir/body"
   expect_status 403 other pos.example.org
+  [[ $(opening_snapshot) == "$before_refusal" ]]
   sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM shifts') || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
   [[ $sql_result == 0 ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
   # Different shift IDs must serialize so a cashier cannot have two open shifts.
@@ -201,10 +219,18 @@ if [[ ${CASH_BROWSER_TEST:-} == yes ]]; then
   [[ $(cat "$dir/status1" "$dir/status2") == 200200 ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
   cmp "$dir/op1" "$dir/op2"
   jq -e '.=={installationId:"central",outletId:"outlet-central",shiftId:"morning",openingSen:20000,practice:true,status:"open"}' "$dir/op1" >/dev/null
+  after_open=$(opening_snapshot)
+  # Intentionally ignore the first committed response at the caller boundary;
+  # the same payload recovers the exact original response without new rows.
+  expect_status 200 till pos.example.org
+  cmp "$dir/op1" "$dir/resp"
+  [[ $(opening_snapshot) == "$after_open" ]]
   printf %s "${opening/20000/20001}" >"$dir/body"
   expect_status 409 till pos.example.org
   printf %s "${opening/morning/another}" >"$dir/body"
   expect_status 409 till pos.example.org
+  [[ $(opening_snapshot) == "$after_open" ]]
+  echo 'Legacy /open initial 400/403 and later 409: unchanged business rows/sequences; exact original replay, no typed intent table'
   sql_result=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT id,opening_float_sen FROM shifts') || { echo "SQL assertion query failed at line $LINENO" >&2; exit 1; }
   [[ $sql_result == 'morning|20000' ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }
   stop_child "$api"
@@ -421,8 +447,8 @@ DO $$ BEGIN
 END $$;
 SQL
   echo "Pair failure rolled back sale and publications"
-  PRACTICE_SALE=yes timeout -k 5 30 node apps/web/tests/station.mjs "$dir"
-  STATION_HARNESS_FAULT=while-gated PRACTICE_SALE=yes timeout -k 5 30 node apps/web/tests/station.mjs "$dir"
+  STATION_OPENING_PROFILE=legacy-preopened PRACTICE_SALE=yes timeout -k 5 40 node apps/web/tests/station.mjs "$dir"
+  STATION_OPENING_PROFILE=legacy-preopened STATION_HARNESS_FAULT=while-gated PRACTICE_SALE=yes timeout -k 5 40 node apps/web/tests/station.mjs "$dir"
   rid=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT request_id FROM practice_receipts') || { echo "SQL query failed at line $LINENO" >&2; exit 1; }
   abandoned=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT request_id FROM practice_abandonments') || { echo "SQL query failed at line $LINENO" >&2; exit 1; }
   [[ -n $abandoned && $abandoned != "$rid" ]] || { echo "Assertion failed at line $LINENO" >&2; exit 1; }

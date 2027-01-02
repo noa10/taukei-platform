@@ -9,6 +9,9 @@ import {combineHarnessFailures,readStationFixtures} from '../../../scripts/stati
 const fixtures=readStationFixtures(process.argv[2])
 const fixture=name=>fixtures[name]
 const fault=process.env.STATION_HARNESS_FAULT
+const practiceSale=process.env.PRACTICE_SALE==='yes'
+if(practiceSale)assert.equal(process.env.STATION_OPENING_PROFILE,'legacy-preopened',
+  'The legacy cash fixture opens morning through its independently tested server API')
 const reconciliationDropped=Promise.withResolvers()
 reconciliationDropped.promise.catch(()=>{})
 let browser,server,upstream,failure,cleanupFailure,forwardedPractice=0
@@ -28,7 +31,7 @@ try {
   const reconciles=[]
   const practiceRequests=[]
   const quoteRequests=[]
-  let lookups=0, dropPractice=false, dropReconciliation=true
+  let lookups=0, dropPractice=false, dropReconciliation=true, scopeReads=0
   const routeHandler=async route=>{
     const r=route.request(), url=new URL(r.url())
     try {
@@ -36,7 +39,14 @@ try {
       if(/^\/(station\.html|tauke-receipt-logo\.svg|assets\/[\w.-]+)$/.test(url.pathname)){
         return await route.fulfill({path:new URL('../dist'+url.pathname,import.meta.url).pathname})
       }
-      if(!['/api/v1/catalog','/api/v1/catalog/open','/api/v1/catalog/quote','/api/v1/catalog/recover','/api/v1/catalog/practice','/api/v1/catalog/receipt','/api/v1/catalog/reconcile'].includes(url.pathname))return await route.abort()
+      if(url.pathname==='/api/v1/catalog/opening/scope'){
+        assert.ok(practiceSale);assert.equal(r.method(),'GET');scopeReads++
+        const result=await upstream.forward({pathname:url.pathname,method:r.method(),targetHost:url.hostname,authorization:r.headers().authorization})
+        assert.equal(result.status,404);return await route.fulfill(result)
+      }
+      assert.ok(!['/api/v1/catalog/open','/api/v1/catalog/opening','/api/v1/catalog/opening/lookup','/api/v1/catalog/opening/reconcile'].includes(url.pathname),
+        'Legacy preopened browser must never fall back or submit a typed opening without scope')
+      if(!['/api/v1/catalog','/api/v1/catalog/quote','/api/v1/catalog/recover','/api/v1/catalog/practice','/api/v1/catalog/receipt','/api/v1/catalog/reconcile'].includes(url.pathname))return await route.abort()
       if(url.pathname.endsWith('/receipt'))receipts.push(r.postDataJSON())
       if(url.pathname.endsWith('/reconcile'))reconciles.push(r.postDataJSON())
       if(url.pathname.endsWith('/practice'))practiceRequests.push(r.postDataJSON())
@@ -86,9 +96,22 @@ try {
   await page.goto('https://pos.example.org/station.html')
   const ownerToken=fixture('h').toString().trim().split(' ').at(-1)
   await page.fill('#shift','morning')
-  if(process.env.PRACTICE_SALE==='yes'){
+  if(practiceSale){
+    // Existing legacy fixture has already opened morning through /open. Prove
+    // the replacement typed UI refuses the disabled scope without fallback,
+    // then explicitly use ordinary Connect for the existing shift.
     await page.check('#openShift')
     await page.fill('#opening','200.00')
+    await page.fill('#token',ownerToken)
+    await page.click('#connect')
+    await page.getByText(/Practice opening not sent/).waitFor()
+    await waitForStationLockRelease(page)
+    assert.equal(scopeReads,1)
+    assert.equal(await page.evaluate(()=>localStorage.getItem('taukei.opening.central')),null)
+    assert.equal(await page.isVisible('#workspace'),false)
+    await page.uncheck('#openShift')
+    await page.fill('#shift','morning')
+    console.log('Actual legacy profile disabled typed opening; no opening POST/fallback, ordinary Connect to independently opened shift')
   }
   await page.fill('#token',ownerToken)
   await page.click('#connect')
@@ -137,7 +160,7 @@ try {
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     if(process.env.STATION_PREVIEW)await page.screenshot({path:process.env.STATION_PREVIEW+width+'.png',fullPage:true})
   }
-  if(process.env.PRACTICE_SALE==='yes'){
+  if(practiceSale){
     const clone=await context.newPage()
     clone.setDefaultTimeout(5000)
     await clone.goto(page.url())

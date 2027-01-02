@@ -1,4 +1,4 @@
-import { checkProduction } from "./config";
+import { checkProduction, syntheticIntegratedEnabled } from "./config";
 import { deviceGate } from "./device";
 import "reflect-metadata";
 import { ValidationPipe } from "@nestjs/common";
@@ -12,7 +12,7 @@ import { ProblemFilter } from "./errors";
 async function bootstrap(): Promise<void> {
   checkProduction(process.env, false);
   const gate = deviceGate(process.env);
-  if ((process.env.TAUKEI_REQUIRE_TLS || process.env.TAUKEI_DRAWER === "synthetic") && !gate)
+  if ((syntheticIntegratedEnabled || process.env.TAUKEI_REQUIRE_TLS || process.env.TAUKEI_DRAWER === "synthetic") && !gate)
     throw new Error("Client TLS credentials required");
   const app = await NestFactory.create(AppModule, {
     logger: ["log", "warn", "error"],

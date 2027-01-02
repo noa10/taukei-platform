@@ -51,6 +51,7 @@ class MainActivity : FlutterActivity() {
             val op = args?.get("op") as? String
             val bearer = args?.get("bearer") as? String
             val body = args?.get("body") as? ByteArray
+            val expectedFingerprint = args?.get("expectedFingerprint") as? String
             if (site == null || host == null || op == null || bearer == null || body == null) {
                 result.error("INVALID","Malformed station request",null)
                 return@setMethodCallHandler
@@ -59,10 +60,10 @@ class MainActivity : FlutterActivity() {
             try {
                 stationWorkers.execute {
                     try {
-                        val response = StationTransport.post(noBackupFilesDir, site, host, op, bearer, body, started)
+                        val response = StationTransport.post(noBackupFilesDir, site, host, op, bearer, body, started, expectedFingerprint)
                         runOnUiThread { result.success(response) }
                     } catch (failure: StationRefused) {
-                        runOnUiThread { result.error("REFUSED", "Station refused opening", failure.status) }
+                        runOnUiThread { result.error("REFUSED", "Station refused opening", mapOf("status" to failure.status, "code" to failure.code)) }
                     } catch (failure: Exception) {
                         // Record only the exception type. Never log bearers or request bodies.
                         Log.w("TaukeiStation", "Station request failed: ${failure.javaClass.simpleName}")

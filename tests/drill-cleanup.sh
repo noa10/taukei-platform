@@ -6,10 +6,20 @@ clusters=()
 start_child() {
   local name=$1
   shift
-  local pid pgid= i
+  local pid pgid= i pending_signal=0
+  # Defer exit until the freshly launched child is recorded, even if a signal
+  # arrives between the asynchronous launch and the next shell command.
+  trap 'pending_signal=130' INT
+  trap 'pending_signal=143' TERM
+  trap 'pending_signal=129' HUP
   # Keep the group leader waitable. A detached grandchild always yields 127.
   perl -MPOSIX -e 'POSIX::setsid() or die "setsid: $!"; exec @ARGV or exit 127' -- "$@" &
   pid=$!
+  printf -v "$name" '%s' "$pid"
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  [ "$pending_signal" = 0 ] || exit "$pending_signal"
   for i in {1..100}; do
     kill -0 "$pid" 2>/dev/null || break
     pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ') || true
@@ -21,7 +31,6 @@ start_child() {
     echo "ALERT child $pid did not establish its own process group (pgid=$pgid)" >&2
     return 1
   fi
-  printf -v "$name" '%s' "$pid"
 }
 
 group_running() {
@@ -49,10 +58,43 @@ group_signalable() {
 
 # stop_child PID [GRACE_SECONDS]. A nested drill needs longer to stop its own children.
 stop_child() {
-  local child=${1:-} grace=${2:-5} status=0 escalated=0 i
+  local child=${1:-} grace=${2:-5} status=0 escalated=0 i state=live direct=0
   [ -n "$child" ] || return 0
   case "$stopped_pids" in *" $child "*) return 0 ;; esac
   stopped_pids="$stopped_pids$child "
+  # During startup the child may not have called setsid yet. Stop that
+  # owned PID directly, then also check for a group created during the race.
+  if ! group_signalable "$child" && kill -0 "$child" 2>/dev/null; then
+    direct=1
+    kill -TERM "$child" 2>/dev/null || true
+    for ((i=0; i<grace*10; i++)); do
+      group_signalable "$child" && break
+      state=$(ps -o stat= -p "$child" 2>/dev/null) || {
+        # ps can return nonzero when the child has already exited.
+        if kill -0 "$child" 2>/dev/null; then
+          failed_stop=1
+          echo "ALERT cannot observe child $child" >&2
+          return 1
+        fi
+        state=
+      }
+      state=${state//[[:space:]]/}
+      if [ -z "$state" ] && kill -0 "$child" 2>/dev/null; then
+        failed_stop=1
+        echo "ALERT cannot observe child $child" >&2
+        return 1
+      fi
+      case "$state" in ''|Z*) break ;; [A-Z?]*) ;; *)
+        failed_stop=1
+        echo "ALERT cannot interpret state of child $child" >&2
+        return 1 ;;
+      esac
+      sleep 0.1
+    done
+    if [[ $state != Z* && -n $state ]] && ! group_signalable "$child" && kill -0 "$child" 2>/dev/null; then
+      if kill -KILL "$child" 2>/dev/null; then escalated=1; fi
+    fi
+  fi
   if group_signalable "$child"; then
     kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
     for ((i=0; i<grace*10; i++)); do
@@ -80,6 +122,37 @@ stop_child() {
     failed_stop=1
     echo "ALERT cannot verify group $child" >&2
     return 1
+  fi
+  # A pre-session leader is not covered by group_running. Verify that it is
+  # dead (or a waitable zombie) with a deadline before calling wait.
+  if [ "$direct" = 1 ]; then
+    for i in {1..20}; do
+      state=$(ps -o stat= -p "$child" 2>/dev/null) || {
+        if kill -0 "$child" 2>/dev/null; then
+          failed_stop=1
+          echo "ALERT cannot verify child $child" >&2
+          return 1
+        fi
+        state=
+      }
+      state=${state//[[:space:]]/}
+      if [ -z "$state" ] && kill -0 "$child" 2>/dev/null; then
+        failed_stop=1
+        echo "ALERT cannot observe child $child" >&2
+        return 1
+      fi
+      case "$state" in ''|Z*) break ;; [A-Z?]*) ;; *)
+        failed_stop=1
+        echo "ALERT cannot interpret state of child $child" >&2
+        return 1 ;;
+      esac
+      sleep 0.1
+    done
+    case "$state" in ''|Z*) ;; *)
+      failed_stop=1
+      echo "ALERT child $child survived stop" >&2
+      return 1 ;;
+    esac
   fi
   # The drills run with errexit, so a SIGTERM status must not abort them here.
   wait "$child" 2>/dev/null || status=$?
@@ -137,7 +210,7 @@ start_cluster() {
 cleanup_drill() {
   local rc=$? dir state
   trap - EXIT
-  trap '' INT TERM
+  trap '' INT TERM HUP
   set +e
   stop_child "$monitor" || true
   stop_child "$drill" 90 || true
@@ -162,16 +235,16 @@ cleanup_drill() {
   done
   if [ "$failed_stop" -ne 0 ]; then
     echo "ALERT retained scratch $scratch" >&2
-    # 130 and 143 tell a parent drill that this one stopped cleanly.
-    case "$rc" in 0|130|143) rc=1 ;; esac
+    # Signal exit codes tell a parent drill that this one stopped cleanly.
+    case "$rc" in 0|129|130|143) rc=1 ;; esac
   else
-    rm -rf -- "$scratch" || { failed_stop=1; case "$rc" in 0|130|143) rc=1 ;; esac; }
+    rm -rf -- "$scratch" || { failed_stop=1; case "$rc" in 0|129|130|143) rc=1 ;; esac; }
   fi
   if [[ -n ${alert_id:-} ]]; then
     if [[ $failed_stop != 0 ]]; then alert_phase=cleanup; fi
     if ! node tests/drill-alert.mjs finish "${SITE:-a}" "$alert_id" "$alert_phase" "$rc"; then
       echo "ALERT cannot persist drill result $alert_id" >&2
-      case "$rc" in 0|130|143) rc=1 ;; esac
+      case "$rc" in 0|129|130|143) rc=1 ;; esac
     elif [[ $rc != 0 && -n ${TAUKEI_DRILL_TELEGRAM_FILE:-} ]]; then
       if ! node scripts/telegram-drill.mjs "${SITE:-a}" "$alert_id"; then
         echo "ALERT Telegram delivery unconfirmed for $alert_id. Inspect before retry." >&2
@@ -184,3 +257,4 @@ cleanup_drill() {
 trap cleanup_drill EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP

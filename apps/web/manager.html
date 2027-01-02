@@ -30,10 +30,10 @@
       <h2>Transactions</h2>
       <label>Find receipt ID or order number<input id="filter" autocomplete="off" type="search"></label>
       <p id="matches" role="status"></p>
-      <p>Counter receipts only. Table payments are separate. Use Cash drawer for the combined shift total.</p>
+      <p id="counter-note" hidden>Counter receipts only. Table payments are separate. Use Cash drawer for the combined shift total.</p>
       <div id="history"></div>
     </article>
-    <article>
+    <article id="drawer" hidden>
       <p class="label">Shift · independent of date filter</p>
       <h2>Cash drawer</h2>
       <p>Use the cashier’s shift ID. Verify the original float against the opening record. Never use a movement to hide a discrepancy.</p>
@@ -63,7 +63,7 @@
       <p>Search any business date at this outlet. A receipt cannot prove the cashier took cash or gave change.</p>
       <form id="search" autocomplete="off">
         <label>Checkout ID<input id="checkout" required maxlength="128" placeholder="From the till"></label>
-        <label>Expected receipt ID (required to confirm)<input id="expected" maxlength="128" placeholder="Compare with saved receipt"></label>
+        <label><span id="expected-label">Expected receipt ID (required to confirm)</span><input id="expected" maxlength="128" placeholder="Compare with saved receipt"></label>
         <button>Check receipt</button>
       </form>
       <div id="result" role="status"></div>

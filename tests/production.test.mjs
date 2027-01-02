@@ -33,6 +33,41 @@ test('practice cash cannot boot outside test mode, including workers',()=>{
     }
   }
 })
+test('opening evidence requires the exact combined test profile and rejects guest processes',()=>{
+  const opening={NODE_ENV:'test',TAUKEI_STAFF_CATALOG:'enabled',TAUKEI_CASH_LAB:'synthetic',TAUKEI_OPENING_EVIDENCE:'enabled'}
+  for(const worker of [false,true]){
+    checkProduction(opening,worker)
+    for(const change of [
+      {TAUKEI_STAFF_CATALOG:undefined},{TAUKEI_STAFF_CATALOG:'false'},
+      {TAUKEI_CASH_LAB:undefined},{TAUKEI_CASH_LAB:'practice'},
+      {NODE_ENV:'production'},{NODE_ENV:'development'},{NODE_ENV:undefined},
+      {TAUKEI_OPENING_EVIDENCE:''},{TAUKEI_OPENING_EVIDENCE:'true'},{TAUKEI_OPENING_EVIDENCE:'disabled'}
+    ]) assert.throws(()=>checkProduction({...opening,...change},worker),/Opening evidence|Practice cash|NODE_ENV/)
+  }
+  assert.throws(()=>checkProduction({...valid,TAUKEI_OPENING_EVIDENCE:'enabled'}),/Opening evidence/)
+  for(const [key,value] of [
+    ['TAUKEI_OPENING_EVIDENCE','enabled'],['TAUKEI_SYNTHETIC_INTEGRATED','enabled'],
+    ['TAUKEI_SYNTHETIC_SHIFT_CLOSE','enabled'],['TAUKEI_OPENING_EVIDENCE','']
+  ]) assert.throws(()=>checkGuestProduction({...valid,GUEST_PORT:'14352',[key]:value},'central','guest.example.org'),/unavailable to guest|Opening evidence|Invalid/)
+  assert.throws(()=>checkGuestProduction({NODE_ENV:'test',TAUKEI_OPENING_EVIDENCE:'enabled'},'central','guest.example.org'),/unavailable to guest/)
+})
+test('synthetic integrated flags fail closed unless the exact site profile is selected',()=>{
+  const integrated={NODE_ENV:'test',TAUKEI_SYNTHETIC_INTEGRATED:'enabled',TAUKEI_STAFF_CATALOG:'enabled'}
+  const site={...integrated,INSTALLATION_ID:'bakaris-synthetic',API_ALLOWED_HOSTS:'pos.bakaris-synthetic.test',API_HOST:'127.0.0.1'}
+  checkProduction(site)
+  checkProduction({...site,TAUKEI_SYNTHETIC_INTEGRATED:'enabled',TAUKEI_OPENING_EVIDENCE:'enabled',TAUKEI_CASH_LAB:'synthetic',TAUKEI_STAFF_CATALOG:'enabled'})
+  const close={...site,TAUKEI_SYNTHETIC_SHIFT_CLOSE:'enabled'}
+  checkProduction(close)
+  for(const change of [
+    {TAUKEI_SYNTHETIC_INTEGRATED:'true'},{TAUKEI_SYNTHETIC_INTEGRATED:''},{NODE_ENV:'production'},
+    {TAUKEI_STAFF_CATALOG:undefined},{INSTALLATION_ID:'central'},{API_ALLOWED_HOSTS:'pos.example.org'},
+    {API_HOST:'0.0.0.0'},{API_ALLOWED_HOSTS:'pos.bakaris-synthetic.test,evil.test'}
+  ]) assert.throws(()=>checkProduction({...site,...change}))
+  for(const change of [
+    {TAUKEI_SYNTHETIC_SHIFT_CLOSE:'true'},{TAUKEI_SYNTHETIC_SHIFT_CLOSE:''},
+    {TAUKEI_SYNTHETIC_INTEGRATED:undefined},{NODE_ENV:'production'},{TAUKEI_STAFF_CATALOG:undefined}
+  ]) assert.throws(()=>checkProduction({...close,...change}),/Synthetic shift close|Invalid synthetic integrated/)
+})
 test('production refuses ambiguous catalog selection and insecure cookie values',()=>{
   for(const TAUKEI_STAFF_CATALOG of [' enabled','Enabled','false','']){
     assert.throws(()=>checkProduction({...valid,TAUKEI_STAFF_CATALOG}))

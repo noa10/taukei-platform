@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { Inject, Injectable } from "@nestjs/common";
 import { API_PREFIX } from "@taukei/contracts";
 import { ApiProblem } from "./errors";
-import { APP_CONFIG, AppConfig } from "./config";
+import { APP_CONFIG, AppConfig, strictCatalogCashEnabled } from "./config";
 import { DatabaseService } from "./database.service";
 
 export type StaffRole = "cashier" | "manager" | "owner";
@@ -42,6 +42,14 @@ export interface AuthedStaff extends ContextFromDb {
   authMethod: "bearer" | "cookie";
   sessionHash: string | null;
   csrfToken?: string;
+}
+
+// Private, identity-keyed evidence from the already authenticated bearer.
+// No property is added to the principal, no token is retained, and there is
+// no setter or value derived from a header/body/query or a second JWT parse.
+const verifiedBearerExpiries = new WeakMap<AuthedStaff, number>();
+export function verifiedBearerExpiry(staff: AuthedStaff | undefined): number | undefined {
+  return staff?.authMethod === "bearer" ? verifiedBearerExpiries.get(staff) : undefined;
 }
 
 export interface SessionIdentity {
@@ -124,13 +132,15 @@ export class AuthService {
       [this.config.installationId, host, claims.sub, claims.sv, this.now().toISOString()],
     );
     const context = this.parseContext(rows[0]?.context);
-    return {
+    const staff: AuthedStaff = {
       ...context,
       id: context.staffId,
       host,
       authMethod: "bearer",
       sessionHash: null,
     };
+    if (strictCatalogCashEnabled) verifiedBearerExpiries.set(staff, claims.exp);
+    return staff;
   }
 
   private async authenticateCookie(

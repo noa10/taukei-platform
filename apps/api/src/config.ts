@@ -2,9 +2,21 @@ import { randomUUID } from "node:crypto";
 
 // Route registration and schema checks must agree for this process lifetime.
 export const staffCatalogEnabled = process.env.TAUKEI_STAFF_CATALOG === "enabled";
+export const syntheticIntegratedEnabled = process.env.TAUKEI_SYNTHETIC_INTEGRATED === "enabled";
+export const strictCatalogEnabled = process.env.TAUKEI_STRICT_CATALOG === "enabled";
+export const strictCatalogDrawerWitnessEnabled = process.env.TAUKEI_STRICT_CATALOG_DRAWER_WITNESS === "enabled";
+export const strictCatalogDrawerCountEnabled = process.env.TAUKEI_STRICT_CATALOG_DRAWER_COUNT === "enabled";
+export const strictCatalogDrawerReadEnabled = process.env.TAUKEI_STRICT_CATALOG_DRAWER_READ === "enabled";
+export const strictCatalogPostingEnabled = process.env.TAUKEI_STRICT_CATALOG_POSTING === "enabled";
+export const strictCatalogSettlementEnabled = process.env.TAUKEI_STRICT_CATALOG_SETTLEMENT === "enabled";
+export const strictCatalogPrepareEnabled = process.env.TAUKEI_STRICT_CATALOG_PREPARE === "enabled";
+export const strictCatalogCashEnabled = process.env.TAUKEI_STRICT_CATALOG_CASH === "enabled";
 
 export const practiceCashEnabled = staffCatalogEnabled &&
   process.env.NODE_ENV === "test" && process.env.TAUKEI_CASH_LAB === "synthetic";
+
+export const openingEvidenceEnabled = practiceCashEnabled &&
+  process.env.TAUKEI_OPENING_EVIDENCE === "enabled";
 
 export interface AppConfig {
   nodeEnv: string;
@@ -120,6 +132,65 @@ export function validStationAddress(site: string, host: string): boolean {
 // Enforce at bootstrap, including production workers that have no HTTP listener.
 export function checkProduction(env: NodeJS.ProcessEnv, worker = false): void {
   const nodeEnv = normalizedNodeEnv(env);
+  if (env.TAUKEI_STRICT_CATALOG_DRAWER_WITNESS !== undefined &&
+      (env.TAUKEI_STRICT_CATALOG_DRAWER_WITNESS !== "enabled" || env.TAUKEI_STRICT_CATALOG_CASH !== "enabled" ||
+        env.TAUKEI_STRICT_CATALOG !== "enabled" || env.TAUKEI_STRICT_CATALOG_PREPARE !== undefined ||
+        env.TAUKEI_STRICT_CATALOG_SETTLEMENT !== undefined || env.TAUKEI_STRICT_CATALOG_POSTING !== undefined ||
+        env.TAUKEI_STRICT_CATALOG_DRAWER_READ !== undefined || env.TAUKEI_STRICT_CATALOG_DRAWER_COUNT !== undefined))
+    throw Error("Strict drawer witness C03 requires exact A+B0 and a newly seeded private C02 fixture, without other profile flags");
+  if (env.TAUKEI_STRICT_CATALOG_DRAWER_COUNT !== undefined &&
+      (env.TAUKEI_STRICT_CATALOG_DRAWER_COUNT !== "enabled" || env.TAUKEI_STRICT_CATALOG_CASH !== "enabled" ||
+        env.TAUKEI_STRICT_CATALOG !== "enabled" || env.TAUKEI_STRICT_CATALOG_PREPARE !== undefined ||
+        env.TAUKEI_STRICT_CATALOG_SETTLEMENT !== undefined || env.TAUKEI_STRICT_CATALOG_POSTING !== undefined ||
+        env.TAUKEI_STRICT_CATALOG_DRAWER_READ !== undefined))
+    throw Error("Strict drawer count C02 requires exact A+B0 and a fresh private C01 fixture, without other profile flags");
+  if (env.TAUKEI_STRICT_CATALOG_DRAWER_READ !== undefined &&
+      (env.TAUKEI_STRICT_CATALOG_DRAWER_READ !== "enabled" || env.TAUKEI_STRICT_CATALOG_CASH !== "enabled" ||
+        env.TAUKEI_STRICT_CATALOG !== "enabled" || env.TAUKEI_STRICT_CATALOG_PREPARE !== undefined ||
+        env.TAUKEI_STRICT_CATALOG_SETTLEMENT !== undefined || env.TAUKEI_STRICT_CATALOG_POSTING !== undefined))
+    throw Error("Strict drawer read C01 requires exact A+B0 and fresh private B2b fixture, without other profile flags");
+  if (env.TAUKEI_STRICT_CATALOG_POSTING !== undefined &&
+      (env.TAUKEI_STRICT_CATALOG_POSTING !== "enabled" || env.TAUKEI_STRICT_CATALOG_CASH !== "enabled" ||
+        env.TAUKEI_STRICT_CATALOG !== "enabled" || env.TAUKEI_STRICT_CATALOG_PREPARE !== undefined ||
+        env.TAUKEI_STRICT_CATALOG_SETTLEMENT !== undefined))
+    throw Error("Strict posting B2b requires the exact strict cash B0 sibling profile, without B1 or B2a");
+  if (env.TAUKEI_STRICT_CATALOG_SETTLEMENT !== undefined &&
+      (env.TAUKEI_STRICT_CATALOG_SETTLEMENT !== "enabled" || env.TAUKEI_STRICT_CATALOG_CASH !== "enabled" ||
+        env.TAUKEI_STRICT_CATALOG !== "enabled" || env.TAUKEI_STRICT_CATALOG_PREPARE !== undefined))
+    throw Error("Strict settlement B2a requires the exact strict cash B0 sibling profile, without B1");
+  if (env.TAUKEI_STRICT_CATALOG_PREPARE !== undefined &&
+      (env.TAUKEI_STRICT_CATALOG_PREPARE !== "enabled" || env.TAUKEI_STRICT_CATALOG_CASH !== "enabled" || env.TAUKEI_STRICT_CATALOG !== "enabled"))
+    throw Error("Strict prepare B1 requires the exact strict cash B0 test profile");
+  if (env.TAUKEI_STRICT_CATALOG_CASH !== undefined &&
+      (env.TAUKEI_STRICT_CATALOG_CASH !== "enabled" || env.TAUKEI_STRICT_CATALOG !== "enabled"))
+    throw Error("Strict cash B0 requires the exact strict catalog test profile");
+  if (env.TAUKEI_STRICT_CATALOG !== undefined) {
+    const pins = env.TAUKEI_MTLS_PINS?.split(",") ?? [];
+    if (worker || env.TAUKEI_STRICT_CATALOG !== "enabled" || env.NODE_ENV !== "test" ||
+        env.TAUKEI_SYNTHETIC_INTEGRATED !== "enabled" || env.TAUKEI_STAFF_CATALOG !== "enabled" ||
+        env.TAUKEI_CASH_LAB !== "synthetic" || env.TAUKEI_OPENING_EVIDENCE !== "enabled" ||
+        env.INSTALLATION_ID !== "bakaris-synthetic" || env.API_HOST !== "127.0.0.1" ||
+        env.API_ALLOWED_HOSTS !== "pos.bakaris-synthetic.test" ||
+        ["TAUKEI_STRICT","TAUKEI_DRAWER","TAUKEI_TABLE_LAB","TAUKEI_SYNTHETIC_SHIFT_CLOSE",
+         "TAUKEI_OWNER_PRICES","TAUKEI_TEST_CLOCK_ISO"].some(key => env[key] !== undefined) ||
+        pins.length !== 3 || new Set(pins).size !== 3 ||
+        pins.some(pin => pin.length !== 95 || !/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/.test(pin)) ||
+        !env.TAUKEI_MTLS_KEY?.trim() || !env.TAUKEI_MTLS_CERT?.trim() || !env.TAUKEI_MTLS_CA?.trim())
+      throw Error("Invalid read-only strict catalog test profile");
+  }
+  if (env.TAUKEI_SYNTHETIC_INTEGRATED !== undefined && (
+    env.TAUKEI_SYNTHETIC_INTEGRATED !== "enabled" || nodeEnv !== "test" ||
+    env.TAUKEI_STAFF_CATALOG !== "enabled" || env.INSTALLATION_ID !== "bakaris-synthetic" ||
+    env.API_HOST !== "127.0.0.1" ||
+    parseAllowedHosts(env).join(",") !== "pos.bakaris-synthetic.test"
+  )) throw Error("Invalid synthetic integrated site configuration");
+  if (env.TAUKEI_SYNTHETIC_SHIFT_CLOSE !== undefined &&
+    (env.TAUKEI_SYNTHETIC_SHIFT_CLOSE !== "enabled" || env.TAUKEI_SYNTHETIC_INTEGRATED !== "enabled" || nodeEnv !== "test"))
+    throw Error("Synthetic shift close requires the integrated test profile");
+  if (env.TAUKEI_OPENING_EVIDENCE !== undefined && (
+    env.TAUKEI_OPENING_EVIDENCE !== "enabled" || nodeEnv !== "test" ||
+    env.TAUKEI_STAFF_CATALOG !== "enabled" || env.TAUKEI_CASH_LAB !== "synthetic"
+  )) throw Error("Opening evidence requires test mode, staff catalogue and practice cash");
   if (env.TAUKEI_CASH_LAB && nodeEnv !== "test")
     throw Error("Practice cash requires test mode");
   if (nodeEnv !== "production") return;
@@ -143,10 +214,101 @@ export function checkProduction(env: NodeJS.ProcessEnv, worker = false): void {
     throw Error("Production requires local binding, device TLS, issuer, audience and secure cookies");
 }
 
+// Controllers recheck this at request time so a misregistered route still fails closed.
+export function syntheticShiftCloseEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.TAUKEI_SYNTHETIC_SHIFT_CLOSE !== "enabled" ||
+      env.TAUKEI_SYNTHETIC_INTEGRATED !== "enabled" ||
+      env.TAUKEI_STAFF_CATALOG !== "enabled" ||
+      env.NODE_ENV !== "test") return false;
+  try {
+    checkProduction(env);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function strictCatalogActive(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.TAUKEI_STRICT_CATALOG !== "enabled") return false;
+  try {
+    checkProduction(env);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// B0 is an independent read-only expiry-carrier profile.
+export function strictCatalogCashActive(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.TAUKEI_STRICT_CATALOG_CASH === "enabled" && strictCatalogActive(env);
+}
+
+export function strictCatalogPrepareActive(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.TAUKEI_STRICT_CATALOG_PREPARE === "enabled" && strictCatalogCashActive(env);
+}
+
+// B2a is a separate pre-settlement sibling; the flag is not cash authority.
+export function strictCatalogSettlementActive(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.TAUKEI_STRICT_CATALOG_SETTLEMENT === "enabled" &&
+    env.TAUKEI_STRICT_CATALOG_PREPARE === undefined && strictCatalogCashActive(env);
+}
+
+// B2b is a separate disposable synthetic posting sibling, never cash authority.
+export function strictCatalogPostingActive(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.TAUKEI_STRICT_CATALOG_POSTING === "enabled" &&
+    env.TAUKEI_STRICT_CATALOG_PREPARE === undefined && env.TAUKEI_STRICT_CATALOG_SETTLEMENT === undefined &&
+    strictCatalogCashActive(env);
+}
+
+// C01 adds only a read-only whole-shift basis over the exact private B2b fixture.
+export function strictCatalogDrawerReadActive(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.TAUKEI_STRICT_CATALOG_DRAWER_READ === "enabled" &&
+    env.TAUKEI_STRICT_CATALOG_PREPARE === undefined && env.TAUKEI_STRICT_CATALOG_SETTLEMENT === undefined &&
+    env.TAUKEI_STRICT_CATALOG_POSTING === undefined && strictCatalogCashActive(env);
+}
+
+// C02 adds a synthetic count hold, but never grants closure or cash authority.
+export function strictCatalogDrawerCountActive(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.TAUKEI_STRICT_CATALOG_DRAWER_COUNT === "enabled" &&
+    env.TAUKEI_STRICT_CATALOG_DRAWER_READ === undefined && env.TAUKEI_STRICT_CATALOG_PREPARE === undefined &&
+    env.TAUKEI_STRICT_CATALOG_SETTLEMENT === undefined && env.TAUKEI_STRICT_CATALOG_POSTING === undefined && strictCatalogCashActive(env);
+}
+
+// C03 is a separate synthetic witness-only profile over one frozen count.
+export function strictCatalogDrawerWitnessActive(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.TAUKEI_STRICT_CATALOG_DRAWER_WITNESS === "enabled" &&
+    env.TAUKEI_STRICT_CATALOG_DRAWER_COUNT === undefined && env.TAUKEI_STRICT_CATALOG_DRAWER_READ === undefined &&
+    env.TAUKEI_STRICT_CATALOG_PREPARE === undefined && env.TAUKEI_STRICT_CATALOG_SETTLEMENT === undefined &&
+    env.TAUKEI_STRICT_CATALOG_POSTING === undefined && strictCatalogCashActive(env);
+}
+
+// Opening evidence authority is re-derived at request time; anything other
+// than the exact tested profile fails closed.
+export function openingEvidenceActive(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.TAUKEI_OPENING_EVIDENCE !== "enabled" ||
+      env.TAUKEI_STAFF_CATALOG !== "enabled" ||
+      env.TAUKEI_CASH_LAB !== "synthetic" ||
+      env.NODE_ENV !== "test") return false;
+  try {
+    checkProduction(env);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // The public menu is a separate process with a guest hostname. It still may
 // not silently inherit production mode or rehearsal switches.
 export function checkGuestProduction(env: NodeJS.ProcessEnv, site: string, host: string): void {
   const nodeEnv = normalizedNodeEnv(env);
+  if (env.TAUKEI_STRICT_CATALOG !== undefined || env.TAUKEI_STRICT_CATALOG_CASH !== undefined || env.TAUKEI_STRICT_CATALOG_PREPARE !== undefined || env.TAUKEI_STRICT_CATALOG_SETTLEMENT !== undefined || env.TAUKEI_STRICT_CATALOG_POSTING !== undefined || env.TAUKEI_STRICT_CATALOG_DRAWER_READ !== undefined || env.TAUKEI_STRICT_CATALOG_DRAWER_COUNT !== undefined || env.TAUKEI_STRICT_CATALOG_DRAWER_WITNESS !== undefined)
+    throw Error("Strict catalog mode is unavailable to guest processes");
+  if (env.TAUKEI_SYNTHETIC_INTEGRATED !== undefined)
+    throw Error("Synthetic integrated mode is unavailable to guest processes");
+  if (env.TAUKEI_SYNTHETIC_SHIFT_CLOSE !== undefined)
+    throw Error("Synthetic shift close is unavailable to guest processes");
+  if (env.TAUKEI_OPENING_EVIDENCE !== undefined)
+    throw Error("Opening evidence is unavailable to guest processes");
   if (env.TAUKEI_CASH_LAB && nodeEnv !== "test")
     throw Error("Practice cash requires test mode");
   if (nodeEnv !== "production") return;
